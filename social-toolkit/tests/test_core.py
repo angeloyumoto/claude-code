@@ -55,7 +55,11 @@ def test_corrupt_settings_file_falls_back_to_defaults():
 
 # ----------------------------------------------------------------------------- errors
 
-def test_friendly_messages():
+def test_friendly_messages(monkeypatch):
+    from toolkit import ytdlp_utils
+
+    # The bot-check hint depends on YouTube's JavaScript helper being installed (see the YouTube login tests).
+    monkeypatch.setattr(ytdlp_utils, "js_runtime_available", lambda: True)
     msg, hint = errors.friendly(Exception(
         "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you're not a bot. Use --cookies-from-browser"))
     assert msg.startswith("Sign in to confirm") and "login check" in hint

@@ -31,6 +31,10 @@ except ImportError:  # the app still runs; there's just no sound timeline
     np = None
 
 SR = 16000
+# Puts sample 0 at the video's 0:00, where the frames count from. The sound can start after the picture (a
+# trimmed copy, some phone and screen recordings): ffmpeg would start at the first sound, so every time would be
+# early by that gap. This fills the gap (and any gap later on) with silence.
+SYNC_TO_VIDEO = "aresample=async=1:first_pts=0"
 BLOCK = 0.1  # seconds per loudness block
 SILENCE_DB, SILENCE_MIN = -45.0, 0.7  # quieter than this (dB below full scale) for this long is a silence
 # A sudden loud sound: the loudness over 0.4 s jumps this much above the usual level of the 2 s before it, to
@@ -49,6 +53,7 @@ MODEL_NAME, LABELS_NAME = "model.int8.onnx", "class_labels_indices.csv"
 MODEL_MB = 48  # the download; 10 MB is kept
 
 # AudioSet classes (the classifier's 527 labels) by number.
+CLASSES = 527
 # Speech, Male/Female/Child speech, Conversation, Narration, Babbling, Speech synthesizer (it fires on human
 # readers too), Whispering and Hubbub: the transcript covers the words.
 SPEECH = {*range(0, 8), 15, 70}
@@ -106,9 +111,9 @@ def _download_model(d: Path, job, progress) -> None:
     d.mkdir(parents=True, exist_ok=True)
     lo, hi = progress
     proxy = settings.load().get("proxy") or None
-    fd, name = tempfile.mkstemp(prefix="sound-tagger-", suffix=".tar.bz2.part", dir=settings.TEMP_DIR)
+    fd, tmp_name = tempfile.mkstemp(prefix="sound-tagger-", suffix=".tar.bz2.part", dir=settings.TEMP_DIR)
     os.close(fd)
-    tmp = Path(name)
+    tmp = Path(tmp_name)
     try:
         with requests.get(MODEL_URL, stream=True, timeout=30,
                           proxies={"http": proxy, "https": proxy} if proxy else None) as r:
@@ -143,7 +148,7 @@ def _download_model(d: Path, job, progress) -> None:
                                        "Try again later.")
                 os.replace(part, d / name)
                 wanted.discard(name)
-                if not wanted:  # the rest is the big model and test sounds: no need to unpack them
+                if not wanted:  # what's left (the 39 MB full-size model) isn't needed: don't unpack it
                     break
         if wanted:
             raise ToolkitError("The sound recognizer download was incomplete.", "Try again later.")
@@ -207,9 +212,7 @@ class Tagger:
         opts.log_severity_level = 3
         self.session = ort.InferenceSession(str(folder / MODEL_NAME), opts, providers=["CPUExecutionProvider"])
         self.input = self.session.get_inputs()[0].name
-        with open(folder / LABELS_NAME, encoding="utf-8", newline="") as fh:
-            rows = list(csv.reader(fh))[1:]
-        self.labels = [r[2] for r in rows]
+        self.labels = _labels(folder)
 
     def __call__(self, x):
         return self.batch(features(x))[0]
@@ -217,6 +220,44 @@ class Tagger:
     def batch(self, feats):
         """Likelihoods of the 527 sounds for each window: feats (windows, 64, frames) -> (windows, 527)."""
         return self.session.run(None, {self.input: feats})[0]
+
+
+def _labels(folder: Path) -> list[str]:
+    with open(folder / LABELS_NAME, encoding="utf-8", newline="") as fh:
+        labels = [r[2] for r in list(csv.reader(fh))[1:]]
+    if len(labels) != CLASSES:
+        raise ValueError(f"{LABELS_NAME} has {len(labels)} sound names instead of {CLASSES}")
+    return labels
+
+
+def _start_tagger():
+    """(the classifier, None), or (None, why it couldn't start): the levels are measured without it."""
+    try:
+        return Tagger(model_dir()), None
+    except Exception:  # noqa: BLE001 - e.g. "DLL load failed" on Windows, or a damaged model file
+        applog.exception("The sound recognizer couldn't start")
+        if not _model_intact():
+            _forget_model()
+            return None, "the sound recognizer's files were damaged (they'll be downloaded again next time)"
+        return None, "the sound recognizer couldn't start on this computer"
+
+
+def _model_intact() -> bool:
+    """The model is the file that was downloaded and the list of sound names is whole."""
+    d = model_dir()
+    try:
+        return hashlib.sha256((d / MODEL_NAME).read_bytes()).hexdigest() == MODEL_SHA256 and bool(_labels(d))
+    except (OSError, ValueError, IndexError, csv.Error):
+        return False
+
+
+def _forget_model() -> None:
+    """Remove a damaged model: model_ready() then says no, and the next video downloads it again."""
+    for name in (MODEL_NAME, LABELS_NAME):
+        try:
+            (model_dir() / name).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 # --------------------------------------------------------------------------- one pass over the soundtrack
@@ -230,17 +271,18 @@ def _block_db(x):
 
 
 def analyse(path: str, duration: float | None = None, job=None, progress=(0.0, 1.0), tag: bool = True) -> dict:
-    """{"sounds": cues sorted by time, "tagged": whether the classifier ran}. Empty without numpy."""
+    """{"sounds": cues sorted by time, "tagged": whether the classifier ran over all of it, "tag_problem": why it
+    didn't although it's installed (or None)}. Empty without numpy. Times count from the video's 0:00."""
     if np is None:
-        return {"sounds": [], "tagged": False}
-    tagger = None
+        return {"sounds": [], "tagged": False, "tag_problem": None}
+    tagger, problem = None, None
     if tag and tagger_installed() and model_ready():
-        tagger = Tagger(model_dir())
+        tagger, problem = _start_tagger()
     ffmpeg = ffmpeg_path()
     if not ffmpeg:
         raise ToolkitError("ffmpeg is missing, so the sound can't be measured.")
-    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-i", path, "-map", "0:a:0", "-vn", "-ac", "1",
-           "-ar", str(SR), "-f", "f32le", "pipe:1"]
+    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-i", path, "-map", "0:a:0", "-vn",
+           "-af", SYNC_TO_VIDEO, "-ac", "1", "-ar", str(SR), "-f", "f32le", "pipe:1"]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                             creationflags=_NO_WINDOW)
     stop = threading.Event()
@@ -270,9 +312,17 @@ def analyse(path: str, duration: float | None = None, job=None, progress=(0.0, 1
 
     def tag_windows(samples, count):
         """Run `count` full windows from the start of `samples`: the features are worked out once for all."""
+        nonlocal tagger, problem
         feats = features(samples[: (count - 1) * hop + window])[0]
         batch = np.stack([feats[:, k * hop_frames: k * hop_frames + win_frames] for k in range(count)])
-        for k, p in enumerate(tagger.batch(batch)):
+        try:
+            probs = tagger.batch(batch)
+        except Exception:  # noqa: BLE001 - e.g. out of memory: the levels go on without it
+            applog.exception("The sound recognizer stopped")
+            tagger, problem = None, "the sound recognizer stopped partway through"
+            windows.clear()  # half a video's music would read as no music in the rest
+            return
+        for k, p in enumerate(probs):
             windows.append((buf_start + k * TAG_HOP, buf_start + k * TAG_HOP + TAG_WINDOW, p))
 
     try:
@@ -306,14 +356,18 @@ def analyse(path: str, duration: float | None = None, job=None, progress=(0.0, 1
                 ran_to = buf_start + (full - 1) * TAG_HOP + TAG_WINDOW
             tail = buf[full * hop:] if full else buf
             tail_start = buf_start + full * TAG_HOP
-            if len(tail) >= SR // 2 and tail_start + len(tail) / SR > ran_to + 0.3:
+            if tagger is not None and len(tail) >= SR // 2 and tail_start + len(tail) / SR > ran_to + 0.3:
                 try:  # the last stretch, shorter than a full window
                     windows.append((tail_start, tail_start + len(tail) / SR, tagger(tail)))
                 except Exception:  # noqa: BLE001 - a very short tail may be too short for the classifier
                     pass
+        code = proc.wait()
     finally:
         stop.set()
-        code = proc.wait()
+        if proc.poll() is None:  # left early (Cancel or an error): ffmpeg may be stuck writing to the full pipe
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
         drainer.join(timeout=5)
     if job is not None:
         job.check_cancel()
@@ -322,7 +376,7 @@ def analyse(path: str, duration: float | None = None, job=None, progress=(0.0, 1
     total = read_s or duration or 0.0
     cues = level_cues(levels) + (tag_cues(windows, tagger.labels, total) if tagger is not None else [])
     cues.sort(key=lambda c: (c["start"], c["end"]))
-    return {"sounds": cues, "tagged": tagger is not None}
+    return {"sounds": cues, "tagged": tagger is not None, "tag_problem": problem}
 
 
 def level_cues(levels: list[float]) -> list[dict]:

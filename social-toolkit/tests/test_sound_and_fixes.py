@@ -461,3 +461,231 @@ def test_gemini_listen_setting():
     settings._cache = None
     assert settings.load()["gemini_listen"] is True
     assert settings.public_view()["gemini_listen"] is True
+
+
+# --------------------------------------------------------------------------- third review: the sound pass
+
+@pytest.fixture
+def ffmpeg_runs(monkeypatch):
+    """The ffmpeg processes started during the test; any still running at the end are stopped."""
+    started = []
+    real = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    yield started
+    for proc in started:
+        if proc.poll() is None:
+            proc.kill()
+
+
+def _within(seconds, fn):
+    """Run fn in a thread: ("returned", value), ("raised", exception), or ("still running", None) after `seconds`."""
+    import threading
+
+    out = []
+
+    def go():
+        try:
+            out.append(("returned", fn()))
+        except BaseException as exc:  # noqa: BLE001
+            out.append(("raised", exc))
+
+    thread = threading.Thread(target=go, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return out[0] if out else ("still running", None)
+
+
+@needs_numpy
+@pytest.mark.parametrize("trouble", ["cancel", "error"])
+def test_leaving_the_sound_pass_early_stops_ffmpeg(sound_media, fake_job, ffmpeg_runs, trouble):
+    from toolkit.jobs import JobCancelled
+
+    class Job(fake_job):
+        def update(self, progress=..., stage=None):  # after the first second of a 30 s soundtrack
+            if trouble == "error":
+                raise RuntimeError("something broke")
+            self.cancel()
+
+    how, what = _within(10, lambda: sounds.analyse(str(sound_media["long"]), 30.0, Job(), tag=False))
+    assert how == "raised" and isinstance(what, JobCancelled if trouble == "cancel" else RuntimeError)
+    assert ffmpeg_runs and all(p.poll() is not None for p in ffmpeg_runs)  # not left stuck on a full pipe
+
+
+def _install_model(model: bytes, labels: int | None = None) -> None:
+    d = sounds.model_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / sounds.MODEL_NAME).write_bytes(model)
+    rows = ["index,mid,display_name", *(f'{i},/m/{i},"Sound {i}"' for i in range(labels or sounds.CLASSES))]
+    (d / sounds.LABELS_NAME).write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+@needs_numpy
+def test_a_recognizer_that_cannot_start_keeps_the_silences_and_loud_sounds(sound_media, fake_job, monkeypatch):
+    from toolkit import applog
+
+    class Broken:
+        def __init__(self, folder):  # as onnxruntime on Windows without its system files
+            raise ImportError("DLL load failed while importing onnxruntime_pybind11_state")
+
+    _install_model(b"the model")
+    monkeypatch.setattr(sounds, "MODEL_SHA256", hashlib.sha256(b"the model").hexdigest())
+    monkeypatch.setattr(sounds, "tagger_installed", lambda: True)
+    monkeypatch.setattr(sounds, "Tagger", Broken)
+    levels = sound_media["long"].parent / "levels.mp4"
+    r = sounds.analyse(str(levels), 8.0, fake_job())
+    assert r["tagged"] is False and r["tag_problem"] == "the sound recognizer couldn't start on this computer"
+    assert [c["kind"] for c in r["sounds"]] == ["silence", "loud"]
+    assert sounds.model_ready()  # its files are fine: nothing to download again
+    assert "DLL load failed" in applog.log_path().read_text(encoding="utf-8")  # the details are in the log
+
+    notes: list[str] = []
+    cues, tagged = describe._measure_sounds(fake_job(), str(levels), 8.0, notes)
+    assert [c["kind"] for c in cues] == ["silence", "loud"] and tagged is False
+    assert notes == ["Music and sound effects weren't identified because the sound recognizer couldn't start on "
+                     "this computer. Silences and sudden loud sounds were still measured."]
+
+
+@needs_numpy
+@pytest.mark.parametrize("damaged", ["model", "labels"])
+def test_damaged_recognizer_files_are_removed_to_download_again(sound_media, fake_job, monkeypatch, damaged):
+    good = b"the model"
+
+    class Loads:  # as the real one: the model first, then the sound names
+        def __init__(self, folder):
+            if (folder / sounds.MODEL_NAME).read_bytes() != good:
+                raise RuntimeError("[ONNXRuntimeError] : 7 : INVALID_PROTOBUF : Load model failed")
+            self.labels = sounds._labels(folder)
+
+    _install_model(good[:4] if damaged == "model" else good, labels=200 if damaged == "labels" else None)
+    monkeypatch.setattr(sounds, "MODEL_SHA256", hashlib.sha256(good).hexdigest())
+    monkeypatch.setattr(sounds, "tagger_installed", lambda: True)
+    monkeypatch.setattr(sounds, "Tagger", Loads)
+    r = sounds.analyse(str(sound_media["long"].parent / "levels.mp4"), 8.0, fake_job())
+    assert r["tagged"] is False
+    assert r["tag_problem"] == "the sound recognizer's files were damaged (they'll be downloaded again next time)"
+    assert [c["kind"] for c in r["sounds"]] == ["silence", "loud"]
+    assert not sounds.model_ready()  # so the next Describe downloads it again
+
+
+@needs_numpy
+def test_a_recognizer_that_stops_partway_keeps_measuring(tmp_path, fake_job, fake_tagger, monkeypatch, ffmpeg_runs):
+    wav = tmp_path / "long.wav"
+    _ffmpeg("-f", "lavfi", "-i", "aevalsrc='if(gt(t,68),0,0.03)*sin(2*PI*440*t)':s=16000:d=70", str(wav))
+    original, calls = fake_tagger.batch, []
+
+    def batch(self, feats):
+        calls.append(len(feats))
+        if len(calls) == 2:
+            raise RuntimeError("onnxruntime: out of memory")
+        return original(self, feats)
+
+    monkeypatch.setattr(fake_tagger, "batch", batch)
+    how, r = _within(20, lambda: sounds.analyse(str(wav), 70.0, fake_job()))
+    assert how == "returned", r
+    assert r["tagged"] is False and r["tag_problem"] == "the sound recognizer stopped partway through"
+    assert calls == [32, 32]  # 33 s and 65 s in; then no more
+    # Not "Sound 400" for the first half only; the silence in the last 2 s was still measured.
+    assert [(c["kind"], c["start"]) for c in r["sounds"]] == [("silence", pytest.approx(68.0, abs=0.15))]
+
+
+def test_two_videos_getting_the_recognizer_at_once_download_it_once(monkeypatch, fake_job):
+    import threading
+
+    import requests
+
+    model = b"fake onnx model"
+    body = _tarball({"pkg/model.int8.onnx": model, "pkg/class_labels_indices.csv": b"index,mid,display_name\n"})
+    monkeypatch.setattr(sounds, "MODEL_SHA256", hashlib.sha256(model).hexdigest())
+    downloading, second_came = threading.Event(), threading.Event()
+    asked = []
+
+    class Slow(_FakeResponse):
+        def iter_content(self, size):
+            yield self.body[:10]
+            second_came.wait(5)  # still downloading when the second video asks for it
+            yield self.body[10:]
+
+    def get(url, **kw):
+        asked.append(url)
+        (second_came if len(asked) > 1 else downloading).set()
+        return Slow(body)
+
+    class Job(fake_job):
+        def update(self, progress=..., stage=None):
+            super().update(progress, stage)
+            if stage and stage.startswith("Waiting for the sound recognizer"):
+                second_came.set()
+
+    monkeypatch.setattr(requests, "get", get)
+    jobs, got = [Job(), Job()], {}
+
+    def ensure(i):
+        try:
+            got[i] = sounds.ensure_model.real(jobs[i])
+        except Exception as exc:  # noqa: BLE001
+            got[i] = exc
+
+    first = threading.Thread(target=ensure, args=(0,))
+    first.start()
+    assert downloading.wait(5)
+    second = threading.Thread(target=ensure, args=(1,))
+    second.start()
+    first.join(10)
+    second.join(10)
+    assert got == {0: sounds.model_dir(), 1: sounds.model_dir()}
+    assert len(asked) == 1  # the second video waited for the first one's download
+    assert "Waiting for the sound recognizer, which another video is getting…" in jobs[1].stages
+    assert sounds.model_ready() and not list(settings.TEMP_DIR.iterdir())
+
+
+def test_cancel_while_waiting_for_the_other_videos_download(fake_job):
+    from toolkit.jobs import JobCancelled
+
+    job = fake_job()
+    job.cancel()
+    with sounds._model_lock:  # another video is getting it
+        how, what = _within(5, lambda: sounds.ensure_model.real(job))
+    assert how == "raised" and isinstance(what, JobCancelled)
+    assert job.stages == ["Waiting for the sound recognizer, which another video is getting…"]
+
+
+@pytest.fixture(scope="module")
+def shifted_media(sound_media, tmp_path_factory):
+    """The levels soundtrack (silence 3-5 s, a bang at 6.5 s) starting 2 s after a 10 s picture, and the usual
+    levels video as a .ts file, whose times start at 1.4 s."""
+    d = tmp_path_factory.mktemp("shifted")
+    folder = sound_media["long"].parent
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=d=10:s=160x120:r=10", "-itsoffset", "2", "-i", str(folder / "levels.wav"),
+            "-map", "0:v", "-map", "1:a", *H264, "-c:a", "aac", str(d / "late.mp4"))
+    _ffmpeg("-i", str(folder / "levels.mp4"), "-c", "copy", "-f", "mpegts", str(d / "levels.ts"))
+    return {"late": d / "late.mp4", "ts": d / "levels.ts"}
+
+
+@needs_numpy
+def test_sound_that_starts_after_the_picture_keeps_the_videos_times(shifted_media, tmp_path):
+    np = sounds.np
+    r = sounds.analyse(str(shifted_media["late"]), 10.0, tag=False)
+    silences = [(c["start"], c["end"]) for c in r["sounds"] if c["kind"] == "silence"]
+    assert silences == [(0.0, pytest.approx(2.0, abs=0.15)), pytest.approx((5.0, 7.0), abs=0.15)]
+    assert [c["start"] for c in r["sounds"] if c["kind"] == "loud"] == [pytest.approx(8.4, abs=0.25)]
+
+    # Gemini hears each part's own stretch: the bang is in the part at 8-9.5 s, not in the silent one before.
+    mp3 = describe._soundtrack(str(shifted_media["late"]), str(tmp_path))
+
+    def loudest(span):
+        clip = describe._audio_clip(mp3, span)
+        raw = subprocess.run([ffmpeg_path(), "-v", "error", "-i", "pipe:0", "-ac", "1", "-f", "f32le", "pipe:1"],
+                             input=clip or b"", capture_output=True).stdout
+        return float(np.abs(np.frombuffer(raw[: len(raw) // 4 * 4], dtype="<f4")).max(initial=0.0))
+
+    assert loudest((8.0, 9.5)) > 0.5
+    assert loudest((5.2, 6.8)) < 0.1
+
+    # A .ts file's 1.4 s start is already 0:00 for the frames: no silence is added in front.
+    r = sounds.analyse(str(shifted_media["ts"]), 8.0, tag=False)
+    assert [(c["kind"], c["start"]) for c in r["sounds"]][:1] == [("silence", pytest.approx(3.0, abs=0.15))]

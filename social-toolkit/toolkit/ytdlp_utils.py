@@ -16,7 +16,8 @@ from pathlib import Path
 import yt_dlp
 
 from . import settings
-from .errors import COOKIE_HINT, COOKIE_READ_HINT, ToolkitError, clean_message, friendly, hint_for
+from .errors import (CAPTCHA_HINT, CAPTCHA_LOGIN_SET_HINT, COOKIE_HINT, COOKIE_READ_HINT, ToolkitError,
+                     clean_message, friendly, hint_for)
 from .platforms import PLATFORM_NAMES, classify
 
 
@@ -293,6 +294,8 @@ def login_summary(report: dict) -> str:
         who = BROWSER_NAMES.get(report.get("browser") or "", report.get("browser") or "Your browser")
         if report.get("profile"):
             who += f" (profile {report['profile']})"
+    if report.get("error"):  # nothing was read, so nothing is known about the sites
+        return f"{who} couldn't be read." if report.get("source") == "file" else f"{who}'s logins couldn't be read."
     names = {site: PLATFORM_NAMES.get(site, site).split(" /")[0] for site in LOGIN_COOKIES}
     yes = [names[s] for s, ok in (report.get("sites") or {}).items() if ok]
     no = [names[s] for s, ok in (report.get("sites") or {}).items() if not ok]
@@ -316,19 +319,20 @@ def check_login() -> dict:
 
 
 def explain_login_trouble(url: str, hint: str | None) -> str | None:
-    """A better hint when a site still asks for a login although one is set in Settings."""
-    if not hint or COOKIE_HINT not in hint or not login_configured():
+    """A better hint when a site still asks for a login (or a robot check) although one is set in Settings."""
+    if not hint or (COOKIE_HINT not in hint and hint != CAPTCHA_HINT) or not login_configured():
         return hint
     report = _cached_report()
     forget_login()  # the user may log in now; read the browser again on the next try
     if report and report.get("problem"):
         return report["problem"]
-    site = PLATFORM_NAMES.get(classify(url).platform, "This site").split(" /")[0] if url else "The site"
-    if site in ("Web", "Your file"):
-        site = "The site"
+    if hint == CAPTCHA_HINT:  # the login was tried too (see _retry_kind)
+        return CAPTCHA_LOGIN_SET_HINT
+    name = PLATFORM_NAMES.get(classify(url).platform, "").split(" /")[0] if url else ""
+    site = name if name and name not in ("Web", "Your file") else "the site"
     if settings.COOKIES_FILE.exists():
         return (f"Your cookies.txt file is set, but {site} still wants a login. Press Check login in Settings to "
-                f"see if the file has a {site} login. If it does, {site} may be blocking your internet "
+                f"see if the file has a login for {site}. If it does, {site} may be blocking your internet "
                 "connection for a while: try again in an hour.")
     browser = BROWSER_NAMES.get(settings.load().get("cookies_browser") or "", "browser")
     return (f"Your {browser} login is set, but {site} still wants a login. Press Check login in Settings to see "
@@ -386,12 +390,16 @@ def make_ydl(extra: dict | None = None, cookies: bool = True):
 
 # --------------------------------------------------------------------------- when to send the login
 
-LOGIN_UNREADABLE_NOTE = "Your browser login couldn't be read, so the link was opened without it."
-WITHOUT_LOGIN_NOTE = "This worked without your browser login."
+LOGIN_UNREADABLE_NOTE = "Your {login} couldn't be read, so the link was opened without it."
+WITHOUT_LOGIN_NOTE = "This worked without your {login}."
 # YouTube asking for a login: every such yt-dlp message ends with "Use --cookies-from-browser or --cookies…".
 _NEEDS_LOGIN = re.compile(r"--cookies|sign in|members.only|join this channel|login required|log ?in to|"
                           r"private video", re.I)
-_BOT_CHECK = re.compile(r"not a bot", re.I)
+# What a YouTube try without the login is retried for: a login request, or a robot check a login may get past.
+_LOGIN_MAY_HELP = re.compile(_NEEDS_LOGIN.pattern + r"|captcha", re.I)
+_BOT_CHECK = re.compile(r"not a bot|captcha", re.I)
+# One video of a whole YouTube playlist that yt-dlp skipped (and logged): "ERROR: [youtube] <id>: <reason>".
+_SKIPPED_VIDEO = re.compile(r"(?:ERROR:\s*)?\[youtube\]\s+([\w-]+):\s*(.*)", re.S)
 # The login itself couldn't be read (a locked, encrypted or missing cookie store).
 _COOKIE_READ = re.compile(r"failed to load cookies|could not find .* cookies|failed to decrypt|could not copy .* "
                           r"cookie|cookie database|keyring|unsupported platform|operation not permitted.*cookie",
@@ -418,7 +426,7 @@ def cookie_order(url: str) -> list[bool]:
 def _retry_kind(with_login: bool, platform: str, text: str) -> str | None:
     """Why the next try (with the login switched) may work, or None when it won't."""
     if not with_login:
-        return "login" if platform == "youtube" and _NEEDS_LOGIN.search(text) else None
+        return "login" if platform == "youtube" and _LOGIN_MAY_HELP.search(text) else None
     if _COOKIE_READ.search(text):
         return "unreadable"
     if platform in ("tiktok", "facebook") and not _NO_RETRY.search(text):
@@ -460,8 +468,23 @@ def _try_link(url, extra, download, with_login, done):
         return stack, ydl, info, None
     stack.close()  # yt-dlp skipped the errors (whole playlists) and nothing came of it: the reasons are logged
     errors = ydl.params["logger"].errors
-    return None, ydl, info, yt_dlp.utils.DownloadError(errors[-1] if errors else
-                                                       "Nothing could be downloaded from this link.")
+    reason = errors[-1] if errors else _login_warning(ydl) or "Nothing could be downloaded from this link."
+    return None, ydl, info, yt_dlp.utils.DownloadError(reason)
+
+
+def _login_warning(ydl) -> str | None:
+    """YouTube's login request when yt-dlp was told to go on without video formats: it's only a warning then."""
+    for warning in getattr(ydl.params.get("logger"), "warnings", None) or []:
+        if warning.startswith("[youtube]") and _LOGIN_MAY_HELP.search(warning):
+            return warning
+    return None
+
+
+def _unless_login_warning(done):
+    """`done`, but a YouTube login request that came as a warning counts as a failure (so the login is tried)."""
+    def check(ydl, info):
+        return done(ydl, info) and not _login_warning(ydl)
+    return check
 
 
 def _attempt_text(ydl, exc) -> str:
@@ -471,21 +494,25 @@ def _attempt_text(ydl, exc) -> str:
 
 @contextmanager
 def open_link(url: str, extra: dict | None = None, download: bool = False, notes: list | None = None,
-              done=None):
+              done=None, order: list[bool] | None = None):
     """make_ydl plus extract_info(url): yields (ydl, info), sending the user's login only when it helps.
 
-    See cookie_order. A YouTube login request is retried with the login; a login that can't be read, or a
-    TikTok/Facebook failure with it, is retried without it, and `notes` says so. Failures raise ToolkitError.
-    `done(ydl, info)` says whether it worked (by default: any info). When yt-dlp is told to skip errors (whole
-    playlists), pass a test that also checks something was downloaded.
+    See cookie_order (or pass `order`). A YouTube login request is retried with the login; a login that can't
+    be read, or a TikTok/Facebook failure with it, is retried without it, and `notes` says so. Failures raise
+    ToolkitError. `done(ydl, info)` says whether it worked (by default: any info). When yt-dlp is told to skip
+    errors (whole playlists), pass a test that also checks something was downloaded.
     """
     global _youtube_login_until
     done = done or (lambda ydl, info: info is not None)
     platform = classify(url).platform
-    order = cookie_order(url)
+    order = order or cookie_order(url)
     first = None  # (ydl, error, kind) of a first try that is worth retrying
     for index, with_login in enumerate(order):
-        stack, ydl, info, error = _try_link(url, extra, download, with_login, done)
+        check = done
+        if (platform == "youtube" and not with_login and index + 1 < len(order)
+                and (extra or {}).get("ignore_no_formats_error")):
+            check = _unless_login_warning(done)
+        stack, ydl, info, error = _try_link(url, extra, download, with_login, check)
         if error is None:
             break
         text = _attempt_text(ydl, error)
@@ -505,9 +532,30 @@ def open_link(url: str, extra: dict | None = None, download: bool = False, notes
         if kind == "login" and _BOT_CHECK.search(_attempt_text(first_ydl, first_error)):
             _youtube_login_until = time.time() + 3600  # this connection is bot-checked: log in straight away
         elif kind in ("unreadable", "without") and notes is not None:
-            notes.append(LOGIN_UNREADABLE_NOTE if kind == "unreadable" else WITHOUT_LOGIN_NOTE)
+            note = LOGIN_UNREADABLE_NOTE if kind == "unreadable" else WITHOUT_LOGIN_NOTE
+            notes.append(note.format(login=login_words()))
     with stack:
         yield ydl, info
+
+
+def login_words() -> str:
+    """The login set in Settings, as the user knows it (a cookies.txt file wins over a browser)."""
+    return "cookies.txt file" if settings.COOKIES_FILE.exists() else "browser login"
+
+
+def skipped_for_login(ydl) -> list[str]:
+    """The YouTube videos a whole-playlist download skipped because YouTube wanted a login for them."""
+    ids: list[str] = []
+    for error in getattr(ydl.params.get("logger"), "errors", None) or []:
+        found = _SKIPPED_VIDEO.match(error.strip())
+        if found and _LOGIN_MAY_HELP.search(found.group(2)) and found.group(1) not in ids:
+            ids.append(found.group(1))
+    return ids
+
+
+def sent_login(ydl) -> bool:
+    """Whether this yt-dlp instance had the user's login."""
+    return bool(ydl.params.get("cookiefile"))
 
 
 def extract(url: str, extra: dict | None = None, download: bool = False, notes: list | None = None) -> dict:

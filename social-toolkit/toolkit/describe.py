@@ -392,6 +392,9 @@ def _measure_sounds(job, path: str, duration: float | None, notes: list[str]) ->
         message, _ = friendly(exc)
         notes.append(f"The sound couldn't be measured: {message}")
         return [], False
+    if r.get("tag_problem"):
+        notes.append(f"Music and sound effects weren't identified because {r['tag_problem']}. Silences and sudden "
+                     "loud sounds were still measured.")
     return r["sounds"], r["tagged"]
 
 
@@ -609,11 +612,12 @@ def _ocr_hint(fr: dict, before: dict | None) -> str | None:
 
 
 def _soundtrack(path: str, workdir: str) -> str | None:
-    """The sound as a small MP3 (16 kHz mono, about 240 KB a minute), for an AI that can listen."""
+    """The sound as a small MP3 (16 kHz mono, about 240 KB a minute), for an AI that can listen. Its 0:00 is the
+    video's, so a part's clip is cut at the part's own times."""
     out = os.path.join(workdir, "sound.mp3")
     try:
         subprocess.run([ffmpeg_path() or "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0:a:0",
-                        "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", out],
+                        "-vn", "-af", sounds.SYNC_TO_VIDEO, "-ac", "1", "-ar", "16000", "-b:a", "32k", out],
                        check=True, capture_output=True, timeout=1800, creationflags=_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return None

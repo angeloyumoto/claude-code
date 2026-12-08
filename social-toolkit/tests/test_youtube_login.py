@@ -31,6 +31,8 @@ IG = "https://www.instagram.com/p/ABCdef123/"
 TT = "https://www.tiktok.com/@someone/video/7300000000000000000"
 FB = "https://www.facebook.com/reel/1234567890"
 REPORT = bug_reports_message()  # "; please report this issue on ... yt-dlp -U"
+BROWSER_UNREADABLE = "Your browser login couldn't be read, so the link was opened without it."
+WITHOUT_BROWSER = "This worked without your browser login."
 
 
 def yt_login_hint() -> str:
@@ -158,7 +160,7 @@ def test_windows_chrome_lock_says_use_firefox_not_close_the_browser(raw):
 def test_cookie_read_failures_get_the_login_hint():
     for raw in ("failed to load cookies", 'could not find firefox cookies database in "/home/x/.mozilla"'):
         assert errors.friendly(yt_dlp.cookies.CookieLoadError(raw))[1] == errors.COOKIE_READ_HINT
-    assert not any("Close that browser" in h for _, h in errors._HINTS)
+    assert not any("Close that browser" in h for _, h, *_ in errors._HINTS)
 
 
 @pytest.mark.parametrize("raw, hint", [
@@ -202,6 +204,8 @@ class FakeYDL:
     def __init__(self, behave, with_login):
         self.behave, self.with_login = behave, with_login
         self.params = {"logger": ytdlp_utils._QuietLogger()}
+        if with_login:  # what make_ydl gives yt-dlp with the login
+            self.params["cookiefile"] = io.StringIO(COOKIES_TXT)
         self.closed = False
 
     def extract_info(self, url, download=False):
@@ -310,7 +314,7 @@ def test_unreadable_login_opens_the_link_without_it_and_says_so(fake_ydl):
     tries = fake_ydl(lambda ydl, url, with_login: {"id": "p"}, unreadable=True)
     notes: list[str] = []
     assert ytdlp_utils.extract(IG, notes=notes) == {"id": "p"}
-    assert tries == [False] and notes == [ytdlp_utils.LOGIN_UNREADABLE_NOTE]
+    assert tries == [False] and notes == [BROWSER_UNREADABLE]
 
 
 def test_any_unreadable_login_is_retried_without_it(monkeypatch):
@@ -327,7 +331,7 @@ def test_any_unreadable_login_is_retried_without_it(monkeypatch):
     monkeypatch.setattr(ytdlp_utils, "make_ydl", fake_make_ydl)
     notes: list[str] = []
     assert ytdlp_utils.extract("https://www.reddit.com/r/videos/comments/abc/x/", notes=notes) == {"id": "r"}
-    assert tries == [True, False] and notes == [ytdlp_utils.LOGIN_UNREADABLE_NOTE]
+    assert tries == [True, False] and notes == [BROWSER_UNREADABLE]
 
 
 def test_unreadable_login_on_a_post_that_needs_one_shows_the_login_problem(fake_ydl):
@@ -351,7 +355,7 @@ def test_yt_dlp_cookie_load_error_retries_without_the_login(fake_ydl):
     tries = fake_ydl(behave)
     notes: list[str] = []
     ytdlp_utils.extract(IG, notes=notes)
-    assert tries == [True, False] and notes == [ytdlp_utils.LOGIN_UNREADABLE_NOTE]
+    assert tries == [True, False] and notes == [BROWSER_UNREADABLE]
 
 
 def test_cookie_load_error_shows_the_logged_cause():
@@ -376,7 +380,7 @@ def test_tiktok_and_facebook_retry_without_the_login(fake_ydl, url, message):
     tries = fake_ydl(behave)
     notes: list[str] = []
     ytdlp_utils.extract(url, notes=notes)
-    assert tries == [True, False] and notes == [ytdlp_utils.WITHOUT_LOGIN_NOTE]
+    assert tries == [True, False] and notes == [WITHOUT_BROWSER]
 
 
 def test_tiktok_private_post_is_not_retried_without_the_login(fake_ydl):
@@ -464,11 +468,11 @@ def test_downloader_paces_youtube_channels_and_returns_notes(monkeypatch, fake_j
     @contextmanager
     def fake_open_link(url, extra=None, download=False, notes=None, done=None):
         seen.update(extra=extra, download=download)
-        notes.append(ytdlp_utils.WITHOUT_LOGIN_NOTE)
+        notes.append(WITHOUT_BROWSER)
         path = settings.download_dir() / "a.mp4"
         path.write_bytes(b"x")
         extra["post_hooks"][0](str(path))
-        yield None, {"title": "A", "extractor_key": "Youtube"}
+        yield FakeYDL(None, False), {"title": "A", "extractor_key": "Youtube"}
 
     monkeypatch.setattr(downloader, "open_link", fake_open_link)
     job = fake_job("https://www.youtube.com/@someone", {"allow_playlist": True, "max_items": 5})
@@ -476,7 +480,7 @@ def test_downloader_paces_youtube_channels_and_returns_notes(monkeypatch, fake_j
     assert seen["extra"]["sleep_interval"] == 5 and seen["extra"]["max_sleep_interval"] == 10
     assert seen["extra"]["sleep_interval_requests"] == 0.75 and seen["download"] is True
     assert "pausing a few seconds" in job.stage
-    assert result["notes"] == [ytdlp_utils.WITHOUT_LOGIN_NOTE] and result["files"][0]["name"] == "a.mp4"
+    assert result["notes"] == [WITHOUT_BROWSER] and result["files"][0]["name"] == "a.mp4"
 
     job = fake_job("https://www.tiktok.com/@someone", {"allow_playlist": True})
     downloader.run(job)
@@ -988,3 +992,257 @@ def test_yt_dlp_fallback_uses_original_captions_when_the_translation_is_refused(
     assert asked == [base + "&tlang=de", base]
     assert result["text"].startswith("Hola desde el video") and result["language"] == "es"
     assert result["notes"] == [transcripts.original_language_note("Spanish")]
+
+
+# ============================================================================= fixes after the independent check
+
+def patch_youtube(monkeypatch, behave):
+    """Real yt-dlp with YouTube's page reading replaced: `behave(ie, video_id, logged_in)` gives the info.
+
+    Returns the (video id, logged in) of each time YouTube was opened.
+    """
+    from yt_dlp.extractor.youtube import YoutubeIE
+
+    seen: list[tuple[str, bool]] = []
+
+    def fake_extract(self, url):
+        video_id = self._match_id(url)
+        logged_in = bool(self._get_cookies("https://www.youtube.com").get("LOGIN_INFO"))
+        seen.append((video_id, logged_in))
+        return behave(self, video_id, logged_in)
+
+    monkeypatch.setattr(YoutubeIE, "_real_initialize", lambda self: None)
+    monkeypatch.setattr(YoutubeIE, "_real_extract", fake_extract)
+    return seen
+
+
+def bot_checked_unless_logged_in(ie, video_id, logged_in):
+    if not logged_in:
+        # YouTube's own code; with ignore_no_formats_error (Analytics) yt-dlp only warns about it
+        ie.raise_no_formats(f"Sign in to confirm you’re not a bot. {ie._youtube_login_hint}", expected=True)
+        return {"id": video_id, "title": video_id, "formats": []}
+    return {"id": video_id, "title": "Real title", "view_count": 1234, "like_count": 5,
+            "formats": [{"url": "http://127.0.0.1:9/x.mp4", "ext": "mp4", "format_id": "18"}]}
+
+
+def test_analytics_post_gets_the_login_when_youtube_asks_in_a_warning(monkeypatch, fake_job):
+    from toolkit import analytics
+    from toolkit.platforms import classify
+
+    write_cookies()
+    seen = patch_youtube(monkeypatch, bot_checked_unless_logged_in)
+    out = analytics.single_post(fake_job(YT), classify(YT))
+    assert seen == [("dQw4w9WgXcQ", False), ("dQw4w9WgXcQ", True)]
+    assert out["title"] == "Real title"
+    assert {m["label"]: m["value"] for m in out["metrics"]}["Views"] == 1234
+    assert ytdlp_utils.cookie_order(YT) == [True, False]  # bot-checked: the login goes first for an hour
+
+
+def test_analytics_post_without_a_login_keeps_what_youtube_gave(monkeypatch, fake_job):
+    """No login to try: the warning stays a warning (a members-only video still shows its title and numbers)."""
+    from toolkit import analytics
+    from toolkit.platforms import classify
+
+    seen = patch_youtube(monkeypatch, bot_checked_unless_logged_in)
+    out = analytics.single_post(fake_job(YT), classify(YT))
+    assert seen == [("dQw4w9WgXcQ", False)] and out["title"] == "dQw4w9WgXcQ"
+
+
+@pytest.fixture
+def media_server():
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"\0" * 4096
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+PLAYLIST = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]  # the last one is age-restricted
+
+
+def download_playlist(monkeypatch, fake_job, media_server, refused_even_logged_in=False):
+    """A real yt-dlp download of a 3-video YouTube playlist; YouTube's pages are stand-ins."""
+    from yt_dlp.extractor.common import ExtractorError
+    from yt_dlp.extractor.youtube import YoutubeTabIE
+
+    monkeypatch.setattr(YoutubeTabIE, "_real_initialize", lambda self: None)
+    monkeypatch.setattr(YoutubeTabIE, "_real_extract", lambda self, url: self.playlist_result(
+        [self.url_result(f"https://www.youtube.com/watch?v={v}", "Youtube", v) for v in PLAYLIST], "PLx", "A list"))
+
+    def behave(ie, video_id, logged_in):
+        if video_id == PLAYLIST[2] and (refused_even_logged_in or not logged_in):
+            raise ExtractorError("Sign in to confirm your age. This video may be inappropriate for some users. "
+                                 + ie._youtube_login_hint, expected=True)
+        return {"id": video_id, "title": f"Video {video_id[0]}", "uploader": "Someone",
+                "formats": [{"url": f"{media_server}/{video_id}.mp4", "ext": "mp4", "format_id": "18",
+                             "vcodec": "avc1", "acodec": "mp4a"}]}
+
+    seen = patch_youtube(monkeypatch, behave)
+    real_make_ydl = ytdlp_utils.make_ydl
+
+    @contextmanager
+    def no_pauses(extra=None, cookies=True):  # the 5-10 s between YouTube videos
+        with real_make_ydl({k: v for k, v in (extra or {}).items() if "sleep" not in k}, cookies) as ydl:
+            yield ydl
+
+    monkeypatch.setattr(ytdlp_utils, "make_ydl", no_pauses)
+    job = fake_job("https://www.youtube.com/playlist?list=PLabcdefabcdefabcdef", {"allow_playlist": True})
+    result = downloader.run(job)
+    return seen, sorted(f["name"] for f in result["files"]), result["notes"]
+
+
+def test_youtube_playlist_gets_the_videos_that_need_a_login_with_it(monkeypatch, fake_job, media_server):
+    write_cookies()
+    before = settings.COOKIES_FILE.read_bytes()
+    seen, files, notes = download_playlist(monkeypatch, fake_job, media_server)
+    a, b, c = PLAYLIST
+    assert seen == [(a, False), (b, False), (c, False), (c, True)]  # only the age-restricted one gets the login
+    assert files == [f"Someone - Video {v[0]} [{v}].mp4" for v in PLAYLIST] and notes == []
+    assert settings.COOKIES_FILE.read_bytes() == before
+
+
+def test_youtube_playlist_without_a_login_says_what_was_skipped(monkeypatch, fake_job, media_server):
+    seen, files, notes = download_playlist(monkeypatch, fake_job, media_server)
+    assert len(seen) == 3 and len(files) == 2
+    assert notes == ["Skipped 1 video that YouTube wanted a login for. To get them, set your browser login in "
+                     "Settings and try again."]
+
+
+def test_youtube_playlist_video_refused_even_with_the_login(monkeypatch, fake_job, media_server):
+    write_cookies()
+    seen, files, notes = download_playlist(monkeypatch, fake_job, media_server, refused_even_logged_in=True)
+    assert seen[-1] == (PLAYLIST[2], True) and len(files) == 2
+    assert notes == ["Skipped 1 video that YouTube wouldn't give even with your login."]
+
+
+def test_youtube_playlist_with_the_login_from_the_start_is_not_retried(monkeypatch, fake_job, media_server):
+    write_cookies()
+    monkeypatch.setattr(ytdlp_utils, "_youtube_login_until", time.time() + 600)  # bot-checked a moment ago
+    seen, files, notes = download_playlist(monkeypatch, fake_job, media_server, refused_even_logged_in=True)
+    assert seen == [(v, True) for v in PLAYLIST] and len(files) == 2
+    assert notes == ["Skipped 1 video that YouTube wouldn't give even with your login."]
+
+
+def test_youtube_playlist_with_an_unreadable_login_says_so(monkeypatch, fake_job, media_server):
+    FakeBrowser(monkeypatch, fail=FileNotFoundError('could not find firefox cookies database in "/x"'))
+    settings.save({"cookies_browser": "firefox"})
+    seen, files, notes = download_playlist(monkeypatch, fake_job, media_server)
+    assert len(seen) == 3 and len(files) == 2
+    assert notes == ["Skipped 1 video that YouTube wanted a login for, because your browser login couldn't be "
+                     "read. Press Check login in Settings to see why."]
+
+
+CAPTCHA = "ERROR: [youtube] x: Video unavailable. YouTube is requiring a captcha challenge before playback"
+
+
+def test_youtube_robot_check_is_retried_with_the_login_and_remembered(fake_ydl):
+    settings.save({"cookies_browser": "firefox"})
+    tries = fake_ydl(fails_unless_logged_in(CAPTCHA))
+    ytdlp_utils.extract(YT)
+    assert tries == [False, True] and ytdlp_utils.cookie_order(YT) == [True, False]
+
+
+def test_robot_check_hint_once_the_login_was_tried(fake_ydl):
+    settings.save({"cookies_browser": "firefox"})
+    tries = fake_ydl(lambda ydl, url, with_login: (_ for _ in ()).throw(DownloadError(CAPTCHA)))
+    with pytest.raises(ToolkitError) as caught:
+        ytdlp_utils.extract(YT)
+    assert tries == [False, True] and caught.value.hint == errors.CAPTCHA_HINT
+    assert ytdlp_utils.explain_login_trouble(YT, caught.value.hint) == errors.CAPTCHA_LOGIN_SET_HINT
+    settings.save({"cookies_browser": ""})
+    assert ytdlp_utils.explain_login_trouble(YT, errors.CAPTCHA_HINT) == errors.CAPTCHA_HINT
+
+
+def facebook_age_error() -> str:
+    from yt_dlp.extractor.facebook import FacebookIE
+
+    try:
+        FacebookIE().raise_login_required("This video is age-restricted and requires authentication")
+    except yt_dlp.utils.ExtractorError as exc:
+        return f"ERROR: [facebook] 1234: {exc.msg}"
+    raise AssertionError("yt-dlp didn't raise")
+
+
+@pytest.mark.parametrize("raw, start", [
+    (facebook_age_error(), "This video is age-restricted, so the site needs you to be logged in."),
+    (login_text("Sign in to confirm your age"), "This video is age-restricted, so YouTube needs a login."),
+    ("ERROR: [facebook:reel] 1: No video found", "Facebook didn't hand over the video"),
+    ("ERROR: [Steam] 1: No video found", None),
+    ("ERROR: [vk] 1: VK is requiring a captcha", "The site wants a robot check"),
+    ("ERROR: [Instagram] AB: There is no video in this post", "This Instagram post is a photo"),
+    ("ERROR: [vm.tiktok] 1: Your IP address is blocked from accessing this post", "TikTok is blocking"),
+    ("ERROR: [twitter] 1: Your IP address is blocked from accessing this post", None),
+    ("No video found", "Facebook didn't hand over the video"),  # a text without the site keeps its hint
+])
+def test_hints_that_name_a_site_only_go_to_that_sites_errors(raw, start):
+    hint = errors.friendly(DownloadError(raw))[1]
+    assert hint == start if start is None else hint.startswith(start)
+
+
+def test_age_hint_for_other_sites_is_still_a_login_hint():
+    hint = errors.friendly(DownloadError(facebook_age_error()))[1]
+    assert errors.COOKIE_HINT in hint and "YouTube" not in hint
+
+
+def test_login_trouble_on_another_site_reads_well():
+    settings.save({"cookies_browser": "firefox"})
+    hint = "This site wants you to be logged in. " + errors.COOKIE_HINT
+    assert ytdlp_utils.explain_login_trouble("https://example.com/video/1", hint) == (
+        "Your Firefox login is set, but the site still wants a login. Press Check login in Settings to see if "
+        "Firefox is logged in to the site. If it is, the site may be blocking your internet connection for a "
+        "while: try again in an hour.")
+    write_cookies()
+    assert ytdlp_utils.explain_login_trouble("", hint).startswith(
+        "Your cookies.txt file is set, but the site still wants a login. Press Check login in Settings to see if "
+        "the file has a login for the site. If it does, the site may")
+    assert "has a login for Instagram" in ytdlp_utils.explain_login_trouble(IG, hint)
+
+
+def test_unreadable_cookies_file_note_names_the_file(monkeypatch):
+    write_cookies('{"not": "netscape"}')  # a JSON export: yt-dlp can't read it
+    with pytest.raises(ytdlp_utils.LoginReadError) as caught:
+        ytdlp_utils.load_login(force=True)
+    assert str(caught.value).startswith("Your cookies.txt file couldn't be read")
+    tries = []
+
+    @contextmanager
+    def reads_the_login(extra=None, cookies=True):
+        ytdlp_utils.base_options(cookies=cookies)  # reads the login as make_ydl does
+        tries.append(cookies)
+        yield FakeYDL(lambda ydl, url, with_login: {"id": "p"}, cookies)
+
+    monkeypatch.setattr(ytdlp_utils, "make_ydl", reads_the_login)
+    notes: list[str] = []
+    ytdlp_utils.extract(IG, notes=notes)
+    assert tries == [False] and notes == ["Your cookies.txt file couldn't be read, so the link was opened without it."]
+
+
+def test_without_login_note_names_the_cookies_file(fake_ydl):
+    write_cookies()
+    fake_ydl(lambda ydl, url, with_login: (_ for _ in ()).throw(DownloadError("ERROR: [TikTok] 7: HTTP Error 403"))
+             if with_login else {"id": "t"})
+    notes: list[str] = []
+    ytdlp_utils.extract(TT, notes=notes)
+    assert notes == ["This worked without your cookies.txt file."]
+
+
+def test_check_login_summary_when_the_login_cant_be_read(monkeypatch):
+    FakeBrowser(monkeypatch, fail=FileNotFoundError('could not find firefox cookies database in "/x"'))
+    settings.save({"cookies_browser": "firefox"})
+    report = ytdlp_utils.check_login()
+    assert report["summary"] == "Firefox's logins couldn't be read."
+    assert report["problem"].startswith("Firefox isn't installed")
+    write_cookies('{"not": "netscape"}')
+    report = ytdlp_utils.check_login()
+    assert report["summary"] == "Your cookies.txt file couldn't be read." and report["ok"] is False

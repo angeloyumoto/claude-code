@@ -9,7 +9,8 @@ from urllib.parse import quote
 from . import settings
 from .errors import ToolkitError
 from .platforms import PLATFORM_NAMES, classify
-from .ytdlp_utils import open_link, platform_from_info
+from .ytdlp_utils import (LoginReadError, login_configured, login_words, open_link, platform_from_info, sent_login,
+                          skipped_for_login)
 
 # Each preset: (format, format_sort, audio_codec_or_None)
 # H.264 MP4 is preferred because it opens everywhere (Windows, Mac, CapCut, Premiere, phones).
@@ -66,6 +67,33 @@ def stream_share(info: dict, audio_only: bool) -> tuple[str, float, float]:
     if info.get("vcodec") == "none":
         return "audio", *((0.87, 0.08) if split else (0.02, 0.93))
     return "video", *((0.02, 0.85) if split else (0.02, 0.93))
+
+
+def _videos(count: int) -> str:
+    return f"{count} video" + ("" if count == 1 else "s")
+
+
+def _download_with_login(job, ids: list[str], extra: dict, notes: list[str]) -> None:
+    """Get, with the login, the videos of a YouTube playlist that YouTube wanted a login for.
+
+    A whole playlist goes without the login (see cookie_order), and yt-dlp skips the videos that need one.
+    """
+    single = {**extra, "noplaylist": True, "ignoreerrors": False}
+    job.update(stage=f"Downloading {_videos(len(ids))} that need your login…")
+    failed = 0
+    for index, video_id in enumerate(ids):
+        job.check_cancel()
+        try:
+            with open_link(f"https://www.youtube.com/watch?v={video_id}", single, download=True, order=[True]):
+                pass
+        except LoginReadError:
+            notes.append(f"Skipped {_videos(len(ids) - index)} that YouTube wanted a login for, because your "
+                         f"{login_words()} couldn't be read. Press Check login in Settings to see why.")
+            break
+        except ToolkitError:
+            failed += 1
+    if failed:
+        notes.append(f"Skipped {_videos(failed)} that YouTube wouldn't give even with your login.")
 
 
 def run(job) -> dict:
@@ -174,8 +202,16 @@ def run(job) -> dict:
         # With whole playlists allowed, yt-dlp logs errors instead of raising; open_link shows the last one.
         return bool(finished) or (info is not None and not ydl.params["logger"].errors)
 
-    with open_link(job.url, extra, download=True, notes=notes, done=got_something) as (_ydl, info):
-        pass
+    with open_link(job.url, extra, download=True, notes=notes, done=got_something) as (ydl, info):
+        skipped = skipped_for_login(ydl) if allow_playlist and link.platform == "youtube" else []
+    if skipped:
+        if sent_login(ydl):
+            notes.append(f"Skipped {_videos(len(skipped))} that YouTube wouldn't give even with your login.")
+        elif login_configured():
+            _download_with_login(job, skipped, extra, notes)
+        else:
+            notes.append(f"Skipped {_videos(len(skipped))} that YouTube wanted a login for. To get them, set your "
+                         "browser login in Settings and try again.")
 
     files, seen = [], set()
     for path in finished:

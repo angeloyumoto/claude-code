@@ -42,6 +42,14 @@ MAC_FOLDER_HINT = (
     "or choose another download folder in Settings."
 )
 BOT_CHECK_HINT = "YouTube wants a login check. " + COOKIE_HINT
+CAPTCHA_HINT = (
+    "YouTube wants a robot check from this network. Wait a while or try another network; setting your "
+    "browser login in Settings can also help."
+)
+CAPTCHA_LOGIN_SET_HINT = (
+    "YouTube wants a robot check from this network, even with your login. Wait an hour or so, or try "
+    "another network."
+)
 JS_RUNTIME_HINT = (
     "The YouTube helper isn't installed, which makes YouTube ask for a login. Close the app and run the "
     "Start file again (it reinstalls the helper)."
@@ -53,8 +61,9 @@ SITE_CHANGED_HINT = (
 )
 
 # Checked in order, so the specific ones come before the general login, 403 and "not found" ones
-# (a Facebook or Instagram text also says "logged-in").
-_HINTS: list[tuple[str, str]] = [
+# (a Facebook or Instagram text also says "logged-in"). A hint that names a site has a third part, the site's
+# name in yt-dlp's "[site]" tag: other sites use the same words ("No video found", "age-restricted").
+_HINTS: list[tuple] = [
     (r"operation not permitted.*(com\.apple\.safari|cookies\.binarycookies)|could not find safari cookies",
      SAFARI_HINT),
     (r"operation not permitted.*/(downloads|desktop|documents)\b", MAC_FOLDER_HINT),
@@ -65,24 +74,26 @@ _HINTS: list[tuple[str, str]] = [
      COOKIE_READ_HINT),
     (r"isn.t available, try again later|rate-limited by youtube",
      "YouTube is limiting this computer for now (too many videos in a short time). Wait about an hour, "
-     "then try again with fewer videos at once."),
-    (r"captcha",
-     "YouTube wants a robot check from this network. Wait a while or try another network; setting your "
-     "browser login in Settings can also help."),
+     "then try again with fewer videos at once.", "youtube"),
+    (r"captcha", CAPTCHA_HINT, "youtube"),
+    (r"captcha", "The site wants a robot check from this network. Wait a while or try another network."),
     (r"confirm your age|age-restricted",
-     "This video is age-restricted, so YouTube needs a login. " + COOKIE_HINT),
-    (r"confirm you.?re not a bot|sign in to confirm", BOT_CHECK_HINT),
+     "This video is age-restricted, so YouTube needs a login. " + COOKIE_HINT, "youtube"),
+    (r"confirm your age|age-restricted",
+     "This video is age-restricted, so the site needs you to be logged in. " + COOKIE_HINT),
+    (r"confirm you.?re not a bot|sign in to confirm", BOT_CHECK_HINT, "youtube"),
     (r"status code 10231|not available from your location",
      "This video is blocked in your country. A VPN set to another country may work."),
     (r"your ip address is blocked",
-     "TikTok is blocking your network for this post. Try again later or on another network."),
+     "TikTok is blocking your network for this post. Try again later or on another network.", "tiktok"),
     (r"no video found|cannot parse data",
      "Facebook didn't hand over the video. Check it plays in a private browser window; private or "
-     "friends-only posts can't be read."),
-    (r"there is no video in this post", "This Instagram post is a photo, so there's no video or sound."),
+     "friends-only posts can't be read.", "facebook"),
+    (r"there is no video in this post", "This Instagram post is a photo, so there's no video or sound.",
+     "instagram"),
     (r"empty media response",
      "Instagram didn't send this post. If it plays in a private browser window, wait a while and try again; "
-     "otherwise set your browser login in Settings."),
+     "otherwise set your browser login in Settings.", "instagram"),
     (r"\[instagram:user\].*unable to extract data",
      "Whole Instagram profiles can't be read this way; use the Analytics tab."),
     (r"login required|rate-?limit reached|requested content is not available|checkpoint|log ?in to|logged.in|"
@@ -114,6 +125,8 @@ _SITE_CHANGED = re.compile(r"please report this issue|unable to extract|unable t
                            r"cannot parse data", re.I)
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# The site an error came from: yt-dlp starts its messages with "[youtube] …", "[facebook:reel] …" and so on.
+_SITE_TAG = re.compile(r"(?:error:\s*)*\[([\w.:-]+)\]")
 
 # Command-line advice yt-dlp adds to its messages, which means nothing to someone using the app.
 _CLI_ADVICE = (
@@ -149,7 +162,10 @@ def _js_runtime_missing() -> bool:
 
 def hint_for(text: str) -> str | None:
     lowered = text.lower()
-    for pattern, hint in _HINTS:
+    tag = _SITE_TAG.match(lowered.strip())
+    for pattern, hint, *site in _HINTS:
+        if site and tag and site[0] not in tag.group(1):
+            continue  # another site's error: a text without the tag gets the hint
         if re.search(pattern, lowered):
             # Without its JavaScript helper yt-dlp falls back to a client YouTube bot-checks: a login won't fix it.
             if hint is BOT_CHECK_HINT and _js_runtime_missing():
