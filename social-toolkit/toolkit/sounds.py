@@ -17,10 +17,11 @@ import importlib.util
 import os
 import subprocess
 import tarfile
+import tempfile
 import threading
 from pathlib import Path
 
-from . import settings
+from . import applog, settings
 from .errors import ToolkitError
 from .ytdlp_utils import ffmpeg_path
 
@@ -76,18 +77,38 @@ def model_ready() -> bool:
     return (d / MODEL_NAME).is_file() and (d / LABELS_NAME).is_file()
 
 
+_model_lock = threading.Lock()  # Describe jobs run side by side: only one of them downloads the classifier
+
+
 def ensure_model(job=None, progress=(0.0, 1.0)) -> Path:
     """Download the sound classifier once (48 MB) and keep only the two files it needs (10 MB)."""
-    import requests
-
     d = model_dir()
     if model_ready():
         return d
+    if not _model_lock.acquire(blocking=False):
+        if job is not None:
+            job.update(stage="Waiting for the sound recognizer, which another video is getting…")
+        while not _model_lock.acquire(timeout=0.5):
+            if job is not None:
+                job.check_cancel()
+    try:
+        if not model_ready():  # the other video may have got it while this one waited
+            _download_model(d, job, progress)
+    finally:
+        _model_lock.release()
+    return d
+
+
+def _download_model(d: Path, job, progress) -> None:
+    import requests
+
     settings.ensure_dirs()
     d.mkdir(parents=True, exist_ok=True)
     lo, hi = progress
     proxy = settings.load().get("proxy") or None
-    tmp = settings.TEMP_DIR / "sound-tagger.tar.bz2.part"
+    fd, name = tempfile.mkstemp(prefix="sound-tagger-", suffix=".tar.bz2.part", dir=settings.TEMP_DIR)
+    os.close(fd)
+    tmp = Path(name)
     try:
         with requests.get(MODEL_URL, stream=True, timeout=30,
                           proxies={"http": proxy, "https": proxy} if proxy else None) as r:
@@ -122,6 +143,8 @@ def ensure_model(job=None, progress=(0.0, 1.0)) -> Path:
                                        "Try again later.")
                 os.replace(part, d / name)
                 wanted.discard(name)
+                if not wanted:  # the rest is the big model and test sounds: no need to unpack them
+                    break
         if wanted:
             raise ToolkitError("The sound recognizer download was incomplete.", "Try again later.")
     finally:
@@ -129,7 +152,6 @@ def ensure_model(job=None, progress=(0.0, 1.0)) -> Path:
             tmp.unlink()
         except OSError:
             pass
-    return d
 
 
 # --------------------------------------------------------------------------- the classifier
