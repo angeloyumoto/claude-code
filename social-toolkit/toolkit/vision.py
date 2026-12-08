@@ -12,6 +12,8 @@ import re
 import threading
 import time
 
+from urllib.parse import urlparse
+
 import requests
 
 from . import settings
@@ -595,13 +597,28 @@ class OpenAIProvider(Provider):
 
 # --------------------------------------------------------------------------- Ollama (local)
 
+def ollama_base(url: str | None) -> str:
+    """Ollama's address without the /v1 or /api that other tools' docs show after it."""
+    base = (url or "http://127.0.0.1:11434").strip().rstrip("/")
+    return re.sub(r"/(?:v1|api)(?:/.*)?$", "", base) or "http://127.0.0.1:11434"
+
+
+def _ollama_session(base: str) -> requests.Session:
+    """Ollama on this computer must not go through a proxy set for the internet (system or HTTP_PROXY)."""
+    session = requests.Session()
+    host = (urlparse(base).hostname or "").lower()
+    if host in ("localhost", "::1") or host.startswith("127."):
+        session.trust_env = False
+    return session
+
+
 class OllamaProvider(Provider):
     name = "ollama"
     batch_frames = BATCH_FRAMES["ollama"]
 
     def __init__(self, model: str, base_url: str):
         super().__init__(model)
-        self.base = (base_url or "http://127.0.0.1:11434").rstrip("/")
+        self.base = ollama_base(base_url)
 
     @property
     def label(self) -> str:
@@ -627,7 +644,8 @@ class OllamaProvider(Provider):
             "options": {"num_ctx": 32768, "num_predict": max_tokens},
         }
         try:
-            r = cancellable(lambda: requests.post(f"{self.base}/api/chat", json=body, timeout=3600), job)
+            r = cancellable(lambda: _ollama_session(self.base).post(f"{self.base}/api/chat", json=body,
+                                                                   timeout=3600), job)
         except requests.ConnectionError as exc:
             raise ToolkitError(f"Ollama isn't running at {self.base}.",
                                "Install Ollama from ollama.com and start it, then download a vision model, "
@@ -635,8 +653,12 @@ class OllamaProvider(Provider):
         except requests.RequestException as exc:
             raise ToolkitError(f"Ollama didn't answer: {exc}") from exc
         if r.status_code == 404:
-            raise ToolkitError(f"Ollama doesn't have the model '{self.model}'.",
-                               f"Download it first: open a terminal and run  ollama pull {self.model}")
+            if "model" in _error_text(r).lower():
+                raise ToolkitError(f"Ollama doesn't have the model '{self.model}'.",
+                                   f"Download it first: open a terminal and run  ollama pull {self.model}")
+            raise ToolkitError(f"Nothing at {self.base} answers like Ollama.",
+                               "Check the Ollama address in " + SETTINGS_HINT + " It is usually "
+                               "http://127.0.0.1:11434 (without /v1 or /api at the end).")
         if r.status_code >= 400:
             raise ToolkitError(f"Ollama returned an error ({r.status_code}): {_error_text(r)}",
                                "Make sure the model can read pictures (a 'vision' model such as qwen3-vl).")
@@ -651,7 +673,8 @@ class OllamaProvider(Provider):
 def ollama_models(base_url: str) -> list[str]:
     """Models installed in Ollama, for the Settings page. Empty if Ollama isn't running."""
     try:
-        r = requests.get((base_url or "http://127.0.0.1:11434").rstrip("/") + "/api/tags", timeout=3)
+        base = ollama_base(base_url)
+        r = _ollama_session(base).get(base + "/api/tags", timeout=3)
         r.raise_for_status()
         return sorted(m.get("name") for m in r.json().get("models") or [] if m.get("name"))
     except (requests.RequestException, ValueError, AttributeError):

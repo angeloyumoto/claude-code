@@ -157,3 +157,41 @@ def test_prices_match_whole_model_names():
     assert vision.claude_request_cost("claude-opus-5-5", "claude-opus-5-5", one) == 4.0
     assert vision.claude_request_cost("claude-opus-5", "claude-opus-5-5", one) == 5.0
     assert vision.claude_request_cost("claude-opus-5-20261001", "claude-opus-5-5", one) == 5.0
+
+
+def test_local_ollama_skips_internet_proxies_and_extra_paths(monkeypatch):
+    import http.server
+    import json
+    import threading
+
+    class Ollama(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            body = json.dumps({"models": [{"name": "qwen3-vl:latest"}]}).encode() if self.path == "/api/tags" else b""
+            self.send_response(200 if body else 404)
+            self.end_headers()
+            self.wfile.write(body or b"404 page not found")
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ollama)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+        monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        assert vision.ollama_models(base) == ["qwen3-vl:latest"]
+        assert vision.ollama_models(base + "/v1") == ["qwen3-vl:latest"]
+        assert vision.OllamaProvider("qwen3-vl", base + "/api/").base == base
+    finally:
+        httpd.shutdown()
+
+
+def test_ollama_404_without_a_model_message_points_at_the_address(monkeypatch):
+    monkeypatch.setattr(vision, "cancellable", lambda work, job: Resp(404, {}, "404 page not found"))
+    with pytest.raises(ToolkitError, match="answers like Ollama"):
+        vision.OllamaProvider("qwen3-vl", "http://127.0.0.1:11434").generate("s", [("text", "x")], {}, 10)
+    monkeypatch.setattr(vision, "cancellable",
+                        lambda work, job: Resp(404, {"error": "model 'qwen3-vl' not found"}))
+    with pytest.raises(ToolkitError, match="doesn't have the model"):
+        vision.OllamaProvider("qwen3-vl", "http://127.0.0.1:11434").generate("s", [("text", "x")], {}, 10)
