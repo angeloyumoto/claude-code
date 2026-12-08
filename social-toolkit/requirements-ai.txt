@@ -1,0 +1,2 @@
+# Optional: free AI transcription that runs on this computer
+faster-whisper>=1.1

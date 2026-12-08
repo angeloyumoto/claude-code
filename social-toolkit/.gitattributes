@@ -1,0 +1,4 @@
+# Keep Windows and Mac/Linux launchers working whatever system checks them out
+*.bat text eol=crlf
+*.sh text eol=lf
+*.command text eol=lf

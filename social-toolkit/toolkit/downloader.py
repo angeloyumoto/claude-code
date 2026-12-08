@@ -1,0 +1,195 @@
+"""Download videos (or just the audio) from any site yt-dlp supports."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from urllib.parse import quote
+
+import yt_dlp
+
+from . import settings
+from .errors import ToolkitError, friendly
+from .platforms import PLATFORM_NAMES, classify
+from .ytdlp_utils import make_ydl, platform_from_info
+
+# Each preset: (format, format_sort, audio_codec_or_None)
+# H.264 MP4 is preferred because it opens everywhere (Windows, Mac, CapCut, Premiere, phones).
+QUALITY_PRESETS = {
+    "best": ("bv*+ba/b", ["vcodec:h264", "res", "acodec:aac"], None),
+    "max": ("bv*+ba/b", [], None),
+    "1080": ("bv*+ba/b", ["res:1080", "vcodec:h264", "acodec:aac"], None),
+    "720": ("bv*+ba/b", ["res:720", "vcodec:h264", "acodec:aac"], None),
+    "480": ("bv*+ba/b", ["res:480", "vcodec:h264", "acodec:aac"], None),
+    "mp3": ("ba/b", [], "mp3"),
+    "m4a": ("ba[ext=m4a]/ba/b", [], "m4a"),
+}
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def _human_size(n: float | None) -> str:
+    if not n:
+        return ""
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024:
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+def _eta(seconds) -> str:
+    if not seconds:
+        return ""
+    seconds = int(seconds)
+    return f"{seconds // 60}m {seconds % 60:02d}s left" if seconds >= 60 else f"{seconds}s left"
+
+
+def file_entry(path: str, base: Path) -> dict:
+    p = Path(path)
+    rel = p.resolve().relative_to(base.resolve()).as_posix()
+    return {
+        "name": p.name,
+        "path": rel,
+        "size": p.stat().st_size if p.exists() else None,
+        "url": "/api/files/" + quote(rel),
+        "kind": "image" if p.suffix.lower() in IMAGE_EXTS else
+                "audio" if p.suffix.lower() in (".mp3", ".m4a", ".opus", ".ogg", ".wav", ".aac") else "video",
+    }
+
+
+def run(job) -> dict:
+    opts = job.options or {}
+    quality = opts.get("quality") or "best"
+    if quality not in QUALITY_PRESETS:
+        quality = "best"
+    fmt, sort, audio_codec = QUALITY_PRESETS[quality]
+    allow_playlist = bool(opts.get("allow_playlist"))
+    try:
+        max_items = max(1, min(int(opts.get("max_items") or 25), 500))
+    except (TypeError, ValueError):
+        max_items = 25
+
+    link = classify(job.url)
+    if link.kind in ("channel", "playlist", "subreddit", "reddit_user") and not allow_playlist:
+        raise ToolkitError(
+            "That's a channel, profile or playlist link.",
+            "Tick \"Allow whole playlists / profiles\" to download several videos from it, or paste links to "
+            "single videos.")
+
+    out_dir = settings.download_dir()
+    settings.ensure_dirs()
+    finished: list[str] = []
+    state = {"item": 0, "title": ""}
+
+    def progress_hook(d):
+        job.check_cancel()
+        info = d.get("info_dict") or {}
+        index = info.get("playlist_index")
+        prefix = f"Video {index}: " if allow_playlist and index else ""
+        if d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            done = d.get("downloaded_bytes") or 0
+            split = len(info.get("requested_formats") or []) > 1  # separate video + audio streams
+            if info.get("vcodec") == "none":
+                part = "audio"
+                start, span = (0.87, 0.08) if split else (0.02, 0.93)
+            else:
+                part = "video"
+                start, span = (0.02, 0.85) if split else (0.02, 0.93)
+            bits = [f"{prefix}Downloading {part}"]
+            if total:
+                frac = min(done / total, 1.0)
+                bits[0] += f"… {int(frac * 100)}%"
+                bits.append(f"{_human_size(done)} of {_human_size(total)}")
+                if not allow_playlist:
+                    job.update(start + span * frac)
+            else:
+                bits[0] += "…"
+                if done:
+                    bits.append(_human_size(done))
+            if d.get("speed"):
+                bits.append(f"{_human_size(d['speed'])}/s")
+            if d.get("eta"):
+                bits.append(_eta(d["eta"]))
+            job.update(stage=" · ".join(bits))
+        elif d.get("status") == "finished":
+            job.update(stage=f"{prefix}Finishing…")
+
+    def pp_hook(d):
+        job.check_cancel()
+        if d.get("status") == "started":
+            name = d.get("postprocessor") or ""
+            label = {"Merger": "Joining video and audio…", "ExtractAudio": "Converting audio…",
+                     "FFmpegThumbnailsConvertor": "Saving thumbnail…"}.get(name, "Processing…")
+            job.update(stage=label)
+
+    def done_hook(filename):
+        finished.append(filename)
+        if allow_playlist:
+            state["item"] += 1
+            job.update(min(0.98, state["item"] / max_items), f"Downloaded {state['item']} file(s)…")
+
+    extra = {
+        "format": fmt,
+        "outtmpl": {"default": "%(uploader,channel,creator,uploader_id|Unknown).50B - %(title).90B [%(id)s].%(ext)s"},
+        "paths": {"home": str(out_dir), "temp": str(settings.TEMP_DIR)},
+        "progress_hooks": [progress_hook],
+        "postprocessor_hooks": [pp_hook],
+        "post_hooks": [done_hook],
+        "noplaylist": not allow_playlist,
+        "overwrites": False,
+        "continuedl": True,
+        "ignoreerrors": "only_download" if allow_playlist else False,
+        "postprocessors": [],
+    }
+    if sort:
+        extra["format_sort"] = sort
+    if audio_codec:
+        extra["postprocessors"].append({"key": "FFmpegExtractAudio", "preferredcodec": audio_codec,
+                                        "preferredquality": "192"})
+    else:
+        extra["merge_output_format"] = "mp4"
+    if allow_playlist:
+        extra["playlistend"] = max_items
+    if opts.get("thumbnail"):
+        extra["writethumbnail"] = True
+        extra["postprocessors"].append({"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"})
+
+    job.update(0.01, "Reading the page…")
+    try:
+        with make_ydl(extra) as ydl:
+            info = ydl.extract_info(job.url, download=True)
+    except yt_dlp.utils.DownloadError as exc:
+        raise ToolkitError(*friendly(exc)) from exc
+    if info is None and not finished:
+        raise ToolkitError("Nothing could be downloaded from this link.")
+
+    files, seen = [], set()
+    for path in finished:
+        if not path or not os.path.exists(path) or path in seen:
+            continue
+        seen.add(path)
+        files.append(file_entry(path, out_dir))
+        stem = os.path.splitext(path)[0]
+        for ext in IMAGE_EXTS:
+            thumb = stem + ext
+            if os.path.exists(thumb) and thumb not in seen:
+                seen.add(thumb)
+                files.append(file_entry(thumb, out_dir))
+    if not files:
+        raise ToolkitError("The download finished but no file was saved.",
+                           "The video may be private, a photo post, or blocked in your country.")
+    info = info or {}
+    platform = platform_from_info(info, link.platform)
+    return {
+        "url": job.url,
+        "platform": platform,
+        "platform_name": PLATFORM_NAMES.get(platform, "Web"),
+        "title": info.get("title") or files[0]["name"],
+        "author": info.get("uploader") or info.get("channel"),
+        "thumbnail": info.get("thumbnail"),
+        "duration": info.get("duration"),
+        "quality": quality,
+        "folder": str(out_dir),
+        "files": files,
+    }

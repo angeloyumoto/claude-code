@@ -1,0 +1,65 @@
+"""Shared test setup: every test gets its own empty data folder and download folder."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from toolkit import settings  # noqa: E402
+
+
+class FakeJob:
+    """Stands in for jobs.Job inside runner functions."""
+
+    def __init__(self, url: str = "", options: dict | None = None):
+        self.url = url
+        self.options = options or {}
+        self.progress = 0.0
+        self.stage = ""
+        self.stages: list[str] = []
+        self.cancelled = False
+
+    def update(self, progress=..., stage=None):
+        if progress is not ... and progress is not None:
+            self.progress = progress
+        if stage:
+            self.stage = stage
+            self.stages.append(stage)
+
+    def cancel(self):
+        self.cancelled = True
+
+    def check_cancel(self):
+        if self.cancelled:
+            from toolkit.jobs import JobCancelled
+
+            raise JobCancelled()
+
+
+@pytest.fixture(autouse=True)
+def isolated_data(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    downloads = tmp_path / "downloads"
+    monkeypatch.setattr(settings, "DATA_DIR", data)
+    monkeypatch.setattr(settings, "SETTINGS_FILE", data / "settings.json")
+    monkeypatch.setattr(settings, "COOKIES_FILE", data / "cookies.txt")
+    monkeypatch.setattr(settings, "MODELS_DIR", data / "models")
+    monkeypatch.setattr(settings, "TEMP_DIR", data / "tmp")
+    monkeypatch.setattr(settings, "CACHE_DIR", data / "cache")
+    monkeypatch.setitem(settings.DEFAULTS, "download_dir", str(downloads))
+    monkeypatch.setattr(settings, "_cache", None)
+    monkeypatch.setattr(settings, "_cache_mtime", None)
+    yield {"data": data, "downloads": downloads}
+    settings._cache = None
+    settings._cache_mtime = None
+
+
+@pytest.fixture
+def fake_job():
+    return FakeJob

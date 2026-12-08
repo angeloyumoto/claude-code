@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Social Toolkit</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231b64be'/%3E%3Cpath d='M9 11h14M9 16h10M9 21h12' stroke='white' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark"><svg viewBox="0 0 16 16" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round"><path d="M3 4.5h10M3 8h7M3 11.5h8.5"/></svg></span>
+    Social Toolkit
+  </div>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" id="tabbtn-transcripts" data-tab="transcripts" aria-controls="tab-transcripts" aria-selected="true">Transcripts</button>
+    <button role="tab" id="tabbtn-download" data-tab="download" aria-controls="tab-download" aria-selected="false">Download</button>
+    <button role="tab" id="tabbtn-analytics" data-tab="analytics" aria-controls="tab-analytics" aria-selected="false">Analytics</button>
+    <button role="tab" id="tabbtn-settings" data-tab="settings" aria-controls="tab-settings" aria-selected="false">Settings</button>
+  </nav>
+  <div class="status-pill" id="status-pill" title="App status"><span class="dot"></span><span class="label">Starting…</span></div>
+</header>
+
+<main>
+  <!-- ======================= TRANSCRIPTS ======================= -->
+  <section class="panel" id="tab-transcripts" role="tabpanel" aria-labelledby="tabbtn-transcripts">
+    <div class="intro">
+      <h1>Transcripts</h1>
+      <p>Paste one or more links, one per line. Captions are used when they exist; otherwise the audio is transcribed with AI.</p>
+    </div>
+    <form class="card" id="transcript-form">
+      <label for="t-urls" class="muted small">Links</label>
+      <textarea id="t-urls" rows="4" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…&#10;https://www.tiktok.com/@creator/video/…&#10;https://www.instagram.com/reel/…&#10;https://www.reddit.com/r/…/comments/…"></textarea>
+      <div class="options">
+        <label class="field">Language
+          <select id="t-lang">
+            <option value="en">English</option><option value="es">Spanish</option><option value="pt">Portuguese</option>
+            <option value="fr">French</option><option value="de">German</option><option value="it">Italian</option>
+            <option value="nl">Dutch</option><option value="tl">Filipino</option><option value="id">Indonesian</option>
+            <option value="hi">Hindi</option><option value="ar">Arabic</option><option value="tr">Turkish</option>
+            <option value="ru">Russian</option><option value="ja">Japanese</option><option value="ko">Korean</option>
+            <option value="zh">Chinese</option><option value="vi">Vietnamese</option><option value="th">Thai</option>
+          </select>
+        </label>
+        <label class="check" title="If the video is in another language, translate the captions (YouTube) or the AI transcript (English only)."><input type="checkbox" id="t-translate"> Translate if it's in another language</label>
+        <label class="check" title="Ignore the platform's captions and transcribe the audio with AI (slower, sometimes more accurate)."><input type="checkbox" id="t-force-ai"> Always use AI</label>
+        <label class="field">Reddit comments
+          <select id="t-reddit">
+            <option value="0">None</option><option value="10">Top 10</option><option value="20" selected>Top 20</option><option value="50">Top 50</option>
+          </select>
+        </label>
+        <span class="spacer"></span>
+        <button type="submit" class="btn primary">Get transcripts</button>
+      </div>
+      <div class="platform-row" aria-label="Supported sites">
+        <span><i class="platform-dot p-youtube"></i>YouTube</span><span><i class="platform-dot p-tiktok"></i>TikTok</span>
+        <span><i class="platform-dot p-instagram"></i>Instagram</span><span><i class="platform-dot p-reddit"></i>Reddit</span>
+        <span><i class="platform-dot p-facebook"></i>Facebook</span><span><i class="platform-dot p-x"></i>X / Twitter</span>
+        <span><i class="platform-dot p-other"></i>and 1,000+ other sites</span>
+      </div>
+    </form>
+    <div class="results-head" id="t-head" hidden>
+      <h2>Results</h2>
+      <div class="btn-row">
+        <button class="btn small" id="t-copy-all" type="button">Copy all</button>
+        <button class="btn small" id="t-save-all" type="button">Download all (.txt)</button>
+        <button class="btn small ghost" id="t-clear" type="button">Clear</button>
+      </div>
+    </div>
+    <div class="results" id="t-results"></div>
+  </section>
+
+  <!-- ======================= DOWNLOAD ======================= -->
+  <section class="panel" id="tab-download" role="tabpanel" aria-labelledby="tabbtn-download" hidden>
+    <div class="intro">
+      <h1>Download</h1>
+      <p>Save videos or audio from YouTube, TikTok, Instagram, Reddit, Facebook, X and more.</p>
+    </div>
+    <form class="card" id="download-form">
+      <label for="d-urls" class="muted small">Links</label>
+      <textarea id="d-urls" rows="4" spellcheck="false" placeholder="Paste one or more video links, one per line"></textarea>
+      <div class="options">
+        <label class="field">Quality
+          <select id="d-quality">
+            <option value="best">Best MP4 (works everywhere)</option>
+            <option value="max">Maximum quality (up to 4K)</option>
+            <option value="1080">1080p MP4</option>
+            <option value="720">720p MP4</option>
+            <option value="480">480p MP4 (small file)</option>
+            <option value="mp3">Audio only, MP3</option>
+            <option value="m4a">Audio only, M4A</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="d-thumb"> Also save the thumbnail</label>
+        <label class="check" title="Download several videos from a playlist, channel or TikTok profile link."><input type="checkbox" id="d-playlist"> Allow whole playlists / profiles</label>
+        <label class="field" id="d-max-wrap" hidden>up to
+          <select id="d-max"><option>10</option><option selected>25</option><option>50</option><option>100</option><option>250</option></select> videos
+        </label>
+        <span class="spacer"></span>
+        <button type="submit" class="btn primary">Download</button>
+      </div>
+      <div class="folder-line">Files are saved to <code id="d-folder">…</code>
+        <button type="button" class="btn small ghost" id="d-open-folder">Open folder</button>
+      </div>
+    </form>
+    <div class="results-head" id="d-head" hidden>
+      <h2>Downloads</h2>
+      <div class="btn-row"><button class="btn small ghost" id="d-clear" type="button">Clear finished</button></div>
+    </div>
+    <div class="results" id="d-results"></div>
+  </section>
+
+  <!-- ======================= ANALYTICS ======================= -->
+  <section class="panel" id="tab-analytics" role="tabpanel" aria-labelledby="tabbtn-analytics" hidden>
+    <div class="intro">
+      <h1>Analytics</h1>
+      <p>Paste a video or post link for its numbers, or a channel / profile / subreddit link to compare all its posts and spot outliers.</p>
+    </div>
+    <form class="card analytics-form" id="analytics-form">
+      <div class="url-row">
+        <input type="url" id="a-url" spellcheck="false" placeholder="https://www.youtube.com/@channel  ·  https://www.tiktok.com/@creator  ·  https://www.instagram.com/name  ·  https://www.reddit.com/r/sub">
+        <button type="submit" class="btn primary">Analyze</button>
+      </div>
+      <div class="options" style="margin-top:0">
+        <label class="field">Posts to scan
+          <select id="a-limit"><option>12</option><option>30</option><option selected>50</option><option>100</option><option>200</option><option>500</option></select>
+        </label>
+        <label class="field" title="YouTube channels only">YouTube tab
+          <select id="a-tab"><option value="videos">Videos</option><option value="shorts">Shorts</option><option value="streams">Live</option></select>
+        </label>
+        <label class="check" title="YouTube channels: open each video for exact likes, comments and dates (slower)."><input type="checkbox" id="a-deep"> Deep scan (YouTube likes &amp; comments)</label>
+        <label class="field" title="Subreddits and Reddit users">Reddit
+          <select id="a-rsort"><option value="top">Top</option><option value="hot">Hot</option><option value="new">New</option></select>
+          <select id="a-rtime"><option value="week">past week</option><option value="month" selected>past month</option><option value="year">past year</option><option value="all">all time</option></select>
+        </label>
+      </div>
+    </form>
+    <div id="a-results"></div>
+  </section>
+
+  <!-- ======================= SETTINGS ======================= -->
+  <section class="panel" id="tab-settings" role="tabpanel" aria-labelledby="tabbtn-settings" hidden>
+    <div class="intro">
+      <h1>Settings</h1>
+      <p>Everything here is saved only on this computer.</p>
+    </div>
+    <div class="settings-grid">
+      <div class="card setting">
+        <h2>Where downloads go</h2>
+        <div class="row">
+          <input type="text" id="s-download-dir" spellcheck="false">
+          <button type="button" class="btn" id="s-open-folder">Open folder</button>
+        </div>
+      </div>
+
+      <div class="card setting">
+        <h2>AI transcription</h2>
+        <p>Used when a video has no captions (common on Instagram, TikTok, Reddit and Facebook).</p>
+        <div class="radio-cards" role="radiogroup" aria-label="Transcription engine">
+          <label><span class="t"><input type="radio" name="engine" value="local">On this computer</span>
+            <span class="d">Free and private. The model downloads once; slower on older computers.</span></label>
+          <label><span class="t"><input type="radio" name="engine" value="groq">Groq (fast)</span>
+            <span class="d">Very fast, generous free tier. Needs a free key from console.groq.com.</span></label>
+          <label><span class="t"><input type="radio" name="engine" value="openai">OpenAI</span>
+            <span class="d">Paid per minute of audio. Needs a key from platform.openai.com.</span></label>
+        </div>
+        <div class="row" id="s-model-row">
+          <label class="field" for="s-model">Model</label>
+          <select id="s-model">
+            <option value="tiny">Tiny (fastest, rough)</option>
+            <option value="base">Base (fast)</option>
+            <option value="small">Small (recommended)</option>
+            <option value="medium">Medium (accurate, slow)</option>
+            <option value="large-v3-turbo">Large v3 Turbo (most accurate, slowest)</option>
+          </select>
+        </div>
+        <div class="row" id="s-groq-row">
+          <input type="password" id="s-groq-key" autocomplete="off" placeholder="Groq API key (gsk_…)">
+          <button type="button" class="btn ghost small" data-clear="groq_api_key">Remove</button>
+        </div>
+        <div class="row" id="s-openai-row">
+          <input type="password" id="s-openai-key" autocomplete="off" placeholder="OpenAI API key (sk-…)">
+          <button type="button" class="btn ghost small" data-clear="openai_api_key">Remove</button>
+        </div>
+      </div>
+
+      <div class="card setting">
+        <h2>Use my browser login</h2>
+        <p>Instagram, Facebook and some YouTube videos only work when you're logged in. The app can borrow the login from a browser on this computer. Nothing is sent anywhere except to that site.</p>
+        <div class="row">
+          <label class="field" for="s-browser">Browser</label>
+          <select id="s-browser">
+            <option value="">Don't use a browser login</option>
+            <option value="chrome">Chrome</option><option value="edge">Edge</option><option value="firefox">Firefox</option>
+            <option value="safari">Safari</option><option value="brave">Brave</option><option value="opera">Opera</option>
+            <option value="vivaldi">Vivaldi</option><option value="chromium">Chromium</option>
+          </select>
+        </div>
+        <p class="small">On Windows, Chrome and Edge lock their login data while open. Firefox works best, or upload a <b>cookies.txt</b> file (from a browser extension such as "Get cookies.txt LOCALLY"; export only the sites you need).</p>
+        <div class="row">
+          <input type="file" id="s-cookie-file" accept=".txt,text/plain" hidden>
+          <button type="button" class="btn" id="s-cookie-upload">Upload cookies.txt</button>
+          <span class="muted small" id="s-cookie-state"></span>
+          <button type="button" class="btn ghost small" id="s-cookie-remove" hidden>Remove file</button>
+        </div>
+      </div>
+
+      <div class="card setting">
+        <h2>YouTube API key <span class="muted small">(optional)</span></h2>
+        <p>Makes channel analytics exact and fast (likes, comments and dates for hundreds of videos in seconds). Free: in Google Cloud Console create a project, enable <b>YouTube Data API v3</b>, then create an API key.</p>
+        <div class="row">
+          <input type="password" id="s-youtube-key" autocomplete="off" placeholder="YouTube Data API key (AIza…)">
+          <button type="button" class="btn ghost small" data-clear="youtube_api_key">Remove</button>
+        </div>
+      </div>
+
+      <div class="card setting">
+        <h2>Advanced</h2>
+        <div class="row">
+          <label class="field" for="s-lang">Default transcript language</label>
+          <select id="s-lang"></select>
+        </div>
+        <div class="row">
+          <input type="text" id="s-proxy" spellcheck="false" placeholder="Proxy (optional), e.g. http://user:pass@host:port">
+        </div>
+      </div>
+
+      <div class="save-bar">
+        <button type="button" class="btn primary" id="s-save">Save settings</button>
+        <span class="muted small" id="s-saved"></span>
+      </div>
+
+      <div class="card setting">
+        <h2>About this computer's setup</h2>
+        <dl class="status-list" id="s-status"></dl>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
