@@ -308,3 +308,18 @@ def test_playlist_download_shows_the_real_error(site, fake_job):
     with pytest.raises(ToolkitError) as err:
         downloader.run(fake_job(f"{site}/missing.html", {"allow_playlist": True}))
     assert "404" in str(err.value) and err.value.hint
+
+
+def test_describe_download_reads_hls_captions(site, fake_job, tmp_path):
+    from toolkit import describe
+
+    d = describe._download(fake_job(), f"{site}/master.m3u8", str(tmp_path), "en", False)
+    assert captions.to_plain_text(d["transcript"]["segments"]) == "Hello from the stream. In 1969, it worked."
+    assert d["path"] and not d["path"].endswith(".vtt")
+
+
+def test_describe_download_of_a_multi_video_page(site, fake_job, tmp_path):
+    from toolkit import describe
+
+    d = describe._download(fake_job(), f"{site}/two-videos.html", str(tmp_path), "en", True)
+    assert d["path"].endswith(".mp4") and any("several videos" in n for n in d["notes"])

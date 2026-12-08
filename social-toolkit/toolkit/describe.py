@@ -230,14 +230,17 @@ def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
             notes.append("This post has several videos; the first one was described.")
 
         if not force_ai:
-            transcript = _site_captions(job, ydl, url, link, entry, platform, lang)
+            transcript = _site_captions(job, ydl, url, link, entry, platform, lang, workdir)
 
         part.update(0.1, "Downloading the video…")
         try:
             ydl.process_ie_result(ydl.sanitize_info(entry, True), download=True)
-        except yt_dlp.utils.DownloadError as exc:
+        except JobCancelled:
+            raise
+        except yt_dlp.utils.YoutubeDLError as exc:
             if not entry.get("webpage_url"):
                 raise ToolkitError(*friendly(exc)) from exc
+            ydl.params["playlist_items"] = "1"  # a post with several videos: only the first, as above
             try:
                 ydl.extract_info(entry["webpage_url"], download=True)
             except yt_dlp.utils.DownloadError as exc2:
@@ -249,7 +252,7 @@ def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
             "video_id": entry.get("id")}
 
 
-def _site_captions(job, ydl, url, link, entry, platform, lang) -> dict | None:
+def _site_captions(job, ydl, url, link, entry, platform, lang, workdir) -> dict | None:
     """Captions the site already has: faster and usually better than transcribing. None if there are none."""
     if platform == "youtube" and link.kind == "video" and link.id:
         try:
@@ -264,7 +267,7 @@ def _site_captions(job, ydl, url, link, entry, platform, lang) -> dict | None:
         return None
     track, code, kind = picked
     try:
-        raw = track.get("data") or ydl.urlopen(track["url"]).read().decode("utf-8", "replace")
+        raw = transcripts.read_track(ydl, track, workdir)
         segments = captions.clean_segments(captions.parse_any(raw, track.get("ext")))
     except JobCancelled:
         raise

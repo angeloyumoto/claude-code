@@ -315,6 +315,7 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
             except yt_dlp.utils.YoutubeDLError as exc:
                 if not entry.get("webpage_url"):
                     raise ToolkitError(*friendly(exc)) from exc
+                ydl.params["playlist_items"] = "1"  # a post with several videos: only the first, as noted
                 try:
                     ydl.extract_info(entry["webpage_url"], download=True)
                 except yt_dlp.utils.DownloadError as exc2:
