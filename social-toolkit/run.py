@@ -9,8 +9,10 @@ Run it with the Start file for your system rather than directly.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
+import platform
 import socket
 import subprocess
 import sys
@@ -25,10 +27,18 @@ DATA = ROOT / "data"
 STATE_FILE = DATA / "install-state.json"
 FIRST_PORT = 8765
 UPDATE_EVERY_SECONDS = 20 * 3600
+MIN_PYTHON = (3, 11)  # yt-dlp needs 3.11 or newer
+# Checked before trusting the install record: a deleted or rebuilt .venv starts empty. The app's
+# "run the Start file again" hints (ffmpeg, Claude connector) rely on a missing one forcing a reinstall.
+CORE_MODULES = ("yt_dlp", "youtube_transcript_api", "fastapi", "uvicorn", "requests", "anthropic",
+                "imageio_ffmpeg")
+MAX_TRIES = 3
+RETRY_AFTER_SECONDS = 24 * 3600  # after MAX_TRIES failures, try again once a day rather than never
 OPTIONAL_PARTS = (
-    ("deno", ["deno>=2.5"], "the YouTube helper (Deno)",
+    ("deno", ["deno>=2.5"], "deno", "the YouTube helper (Deno)",
      "Some YouTube downloads may not work."),
-    ("ai", ["-r", str(ROOT / "requirements-ai.txt")], "the free AI transcriber (about 350 MB)",
+    ("ai", ["-r", str(ROOT / "requirements-ai.txt")], "faster_whisper",
+     "the free AI transcriber (about 350 MB)",
      "You can still use a free Groq key in Settings for AI transcription."),
 )
 
@@ -64,8 +74,36 @@ def file_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
+def installed(module: str) -> bool:
+    return importlib.util.find_spec(module) is not None
+
+
+def this_python() -> dict:
+    """Which Python environment the install record describes."""
+    return {"prefix": os.path.normcase(sys.prefix), "py": sys.version}  # normcase: C:\ and c:\ are one folder
+
+
+def ai_python() -> str:
+    """Newest Python the AI transcriber's onnxruntime has ready-made packages for (December 2026)."""
+    return "3.13" if sys.platform == "darwin" and platform.machine() == "x86_64" else "3.14"
+
+
+def local_ai_unsupported() -> bool:
+    return sys.version_info[:2] > tuple(map(int, ai_python().split(".")))
+
+
 def ensure_installed() -> bool:
+    if sys.version_info < MIN_PYTHON:
+        need = ".".join(map(str, MIN_PYTHON))
+        say(f"This app needs Python {need} or newer, but it is using Python {sys.version.split()[0]}.")
+        say(f"Install Python {ai_python()} from python.org, delete the .venv folder next to the Start file,")
+        say("then run the Start file again.")
+        return False
     state = load_state()
+    # The record lives in data/, which can outlive .venv (deleted, rebuilt, or data/ copied to a new
+    # version). Only trust it for this same environment and while the core parts are really there.
+    if any(state.get(k) != v for k, v in this_python().items()) or not all(map(installed, CORE_MODULES)):
+        state = this_python()
     core = file_hash(ROOT / "requirements.txt")
     if state.get("core") != core:
         say("Installing the app's components. This needs internet and only happens once...")
@@ -73,20 +111,35 @@ def ensure_installed() -> bool:
         pip_install(["--upgrade", "pip"], quiet=True)
         if not pip_install(["-r", str(ROOT / "requirements.txt")]):
             say()
-            say("Installation failed. Check your internet connection, then run the Start file again.")
+            say("Installation failed (the lines above say why). Most often it's the internet connection:")
+            say("check it, then run the Start file again.")
             return False
         state.update(core=core, last_update=time.time())
+        for name, *_ in OPTIONAL_PARTS:  # a new version gets a fresh chance at the optional parts
+            state.pop(f"{name}_tries", None)
         save_state(state)
-    for name, args, label, fallback in OPTIONAL_PARTS:
-        tries = state.get(f"{name}_tries", 0)
-        if state.get(f"{name}_ok") or tries >= 3:
+    for name, args, module, label, fallback in OPTIONAL_PARTS:
+        if state.get(f"{name}_ok") and installed(module):
             continue
-        say(f"Installing {label}...")
-        ok = pip_install(args, quiet=tries > 0)
-        state[f"{name}_ok"], state[f"{name}_tries"] = ok, tries + 1
-        save_state(state)
-        if not ok:
+        tries = state.get(f"{name}_tries", 0)
+        if tries >= MAX_TRIES and time.time() - state.get(f"{name}_last_try", 0) < RETRY_AFTER_SECONDS:
+            say(f"(Not installing {label} this time: it failed on the last few starts.")
+            say(f" The app will try again tomorrow. {fallback})")
+        else:
+            say(f"Installing {label}...")
+            ok = pip_install(args, quiet=tries > 0)
+            state.update({f"{name}_ok": ok, f"{name}_tries": 0 if ok else tries + 1,
+                          f"{name}_last_try": time.time()})
+            save_state(state)
+            if ok:
+                continue
             say(f"(Skipped: {label} couldn't be installed. {fallback})")
+        # Shown on waiting days too, or the way out is only shown once a day
+        if name == "ai" and local_ai_unsupported():
+            say(f"(The free AI transcriber doesn't work with Python {sys.version_info[0]}.{sys.version_info[1]} "
+                f"yet. To get it, install Python {ai_python()} from python.org,")
+            say(" delete the .venv folder next to the Start file, then run the Start file again.)")
+    importlib.invalidate_caches()  # so modules installed just now are found on import
     return True
 
 

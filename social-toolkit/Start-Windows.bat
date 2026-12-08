@@ -7,14 +7,24 @@ echo   ===========================================
 echo     Social Toolkit
 echo   ===========================================
 echo.
+rem Opened straight from the zip, Windows copies only this file to a temporary folder
+if not exist "%~dp0run.py" goto not_unzipped
 set "VPY=%~dp0.venv\Scripts\python.exe"
 if exist "%VPY%" goto run
 
+rem Prefer versions the free AI transcriber supports. py -3 alone takes the newest Python, which can be too new.
+rem Input from nul stops the Python install manager waiting on a hidden question when a version is missing.
+set "PYTHON_MANAGER_AUTOMATIC_INSTALL=false"
 set "PYCMD="
-py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+for %%V in (3.13 3.12 3.14 3.11) do if not defined PYCMD (
+  py -%%V -c "import sys" <nul >nul 2>&1
+  if not errorlevel 1 set "PYCMD=py -%%V"
+)
+if defined PYCMD goto make_venv
+py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" <nul >nul 2>&1
 if not errorlevel 1 set "PYCMD=py -3"
 if defined PYCMD goto make_venv
-python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" <nul >nul 2>&1
 if not errorlevel 1 set "PYCMD=python"
 if not defined PYCMD goto no_python
 
@@ -36,8 +46,16 @@ echo.
 pause
 exit /b 1
 
+:not_unzipped
+echo   Unzip the whole folder first.
+echo   Right-click the zip file, choose "Extract All", then open Start-Windows.bat
+echo   inside the folder that was extracted.
+echo.
+pause
+exit /b 1
+
 :no_python
-echo   Python 3.10 or newer is needed (3.12 recommended).
+echo   Python 3.11 or newer is needed (3.14 or 3.13 recommended).
 echo.
 echo   1. Install it from https://www.python.org/downloads/
 echo      On the first screen of the installer, tick "Add python.exe to PATH".

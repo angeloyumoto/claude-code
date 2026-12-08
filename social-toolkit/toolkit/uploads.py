@@ -105,3 +105,19 @@ def path_for(upload_id: str) -> Path | None:
 def remove(upload_id: str) -> None:
     if isinstance(upload_id, str) and _ID_RE.match(upload_id):
         shutil.rmtree(upload_root() / upload_id, ignore_errors=True)
+
+
+def remove_old(cutoff: float) -> None:
+    """Delete uploads nobody has touched since `cutoff` (a failed job keeps its file for "Try again")."""
+    try:
+        folders = [f for f in upload_root().iterdir() if f.is_dir()]
+    except OSError:
+        return
+    for folder in folders:
+        try:
+            # The upload's own folder and file times (the shared uploads folder changes with every upload).
+            newest = max([folder.stat().st_mtime, *(p.stat().st_mtime for p in folder.iterdir())])
+        except OSError:
+            continue
+        if newest < cutoff:
+            shutil.rmtree(folder, ignore_errors=True)

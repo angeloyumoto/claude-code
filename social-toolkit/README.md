@@ -19,21 +19,25 @@ one runs free on your own computer).
 
 ## 1. Start it
 
-You need **Python 3.10 or newer** (3.12 is recommended). The first start takes a few minutes because it
-installs what the app needs (about 700 MB on disk, half of it for the free AI transcriber). After that it starts in seconds.
+You need **Python 3.11 or newer**; 3.14 or 3.13 is recommended. The free AI transcriber doesn't work with
+Python 3.15 or newer yet (nor with 3.14 on an older Mac with an Intel processor).
+The first start takes a few minutes because it installs what the app needs (about 700 MB on disk, half of it for the free AI transcriber). After that it starts in seconds.
 
 ### Windows
 
-1. Install Python from [python.org/downloads](https://www.python.org/downloads/).
+1. Install Python 3.14 from [python.org/downloads](https://www.python.org/downloads/). If the big download button
+   offers 3.15 or newer, scroll down to *Looking for a specific release?* and pick the newest 3.14 instead.
    On the first screen of the installer, tick **"Add python.exe to PATH"**.
 2. Unzip the `social-toolkit` folder to a permanent place that OneDrive doesn't sync, for example
    `C:\social-toolkit` (the app installs about 700 MB of files inside this folder).
-3. Double-click **`Start-Windows.bat`**.
+3. Double-click **`Start-Windows.bat`** inside the unzipped folder (not inside the zip).
    If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**.
 
 ### Mac
 
-1. Install Python from [python.org/downloads](https://www.python.org/downloads/) (or `brew install python`).
+1. Install Python 3.14 from [python.org/downloads](https://www.python.org/downloads/) (or `brew install python@3.14`).
+   If the big download button offers 3.15 or newer, scroll down to *Looking for a specific release?* and pick
+   the newest 3.14 instead. On an older Mac with an Intel processor, use 3.13 (`brew install python@3.13`).
 2. Move the `social-toolkit` folder to your home folder (not Desktop or Documents if they sync to iCloud:
    the app installs about 700 MB of files inside this folder).
 3. Right-click **`Start-Mac.command`** and choose **Open**, then **Open** again.
@@ -214,13 +218,14 @@ Most errors show a plain explanation and a suggestion right under them. Common o
 | "Could not copy Chrome cookie database" (Windows) | Close Chrome completely, use Firefox, or upload a cookies.txt file. |
 | A site that used to work suddenly fails | Close the black window and start the app again: it checks for fixes to the download engine once a day. |
 | AI transcription is slow | Choose a smaller model (Settings → Model → *Base*), or use a free Groq key. |
-| AI transcription won't install or start | Use a free Groq key instead (Settings → AI transcription → Groq). |
+| AI transcription won't install or start | Use a free Groq key instead (Settings → AI transcription → Groq). On Python 3.15 or newer it can't install yet: install Python 3.14 (3.13 on an Intel Mac), delete the `.venv` folder inside `social-toolkit` and start again. |
 | "No Claude API key is saved" | Settings → Video descriptions → paste a key, or pick another AI. |
 | "Your Anthropic account is out of credit" | Add credit at platform.claude.com (Billing), or use Gemini's free tier. |
 | Gemini says you've hit your limit | Wait a minute, or use *Standard* detail (fewer frames, fewer requests). |
 | Ollama isn't found | Start the Ollama app, and check the address in Settings (normally `http://127.0.0.1:11434`). |
 | A description has parts marked "Not described" | The AI declined or garbled that part; the notes on the card say which. Try again, or try another AI. |
 | The app won't start after updating Python | Delete the `.venv` folder inside `social-toolkit` and start again. |
+| The black window says "Unzip the whole folder first" | Right-click the zip file, choose **Extract All**, then open `Start-Windows.bat` inside the extracted folder. |
 | The browser didn't open | Open the address shown in the black window, e.g. `http://127.0.0.1:8765`. |
 
 To start completely fresh, delete the `data` folder (this removes your settings, keys and saved login file).

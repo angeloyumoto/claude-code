@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
 from pathlib import Path
 
@@ -43,7 +44,12 @@ DEFAULTS: dict = {
     "ollama_url": "http://127.0.0.1:11434",
     "ollama_model": "qwen3-vl",
     "describe_language": "English",
+    # Folders used for downloads before the current one, so files saved there can still be opened.
+    # Kept by the app itself; never taken from the browser.
+    "past_download_dirs": [],
 }
+INTERNAL_KEYS = ("past_download_dirs",)
+MAX_PAST_DIRS = 10
 
 SECRET_KEYS = ("groq_api_key", "openai_api_key", "youtube_api_key", "anthropic_api_key", "gemini_api_key")
 DESCRIBE_PROVIDERS = ("claude", "gemini", "openai", "ollama", "none")
@@ -51,6 +57,13 @@ CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 ENGINES = ("local", "groq", "openai")
 WHISPER_MODELS = ("tiny", "base", "small", "medium", "large-v3-turbo")
 BROWSERS = ("chrome", "firefox", "edge", "safari", "brave", "opera", "vivaldi", "chromium")
+
+if sys.platform.startswith("win"):
+    _FOLDER_EXAMPLE = r"C:\Users\Name\Videos"
+elif sys.platform == "darwin":
+    _FOLDER_EXAMPLE = "/Users/name/Movies"
+else:
+    _FOLDER_EXAMPLE = "/home/name/Videos"
 
 _lock = threading.Lock()
 _cache: dict | None = None
@@ -119,19 +132,50 @@ def _clean(key: str, value) -> str:
         if len(value) > 40:
             raise ValueError("The description language is too long")
     if key == "download_dir":
-        if not value:
-            value = DEFAULTS["download_dir"]
-        value = os.path.expanduser(value)
+        value = _folder_text(value)
+        if not os.path.isabs(value):
+            raise ValueError(f"Type the full folder path, for example {_FOLDER_EXAMPLE}")
     return value
+
+
+def _folder_text(value: str) -> str:
+    """A folder path as typed or pasted. Windows' "Copy as path" wraps it in quotes, so those are dropped."""
+    value = value.strip() if isinstance(value, str) else ""  # a hand-edited settings file may hold anything
+    while len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    return os.path.expanduser(value or DEFAULTS["download_dir"])
+
+
+def _check_folder(path: str) -> None:
+    """Make sure downloads can go into this folder (it is created if needed)."""
+    folder = Path(path)
+    try:
+        is_file = folder.exists() and not folder.is_dir()
+        if not is_file:
+            folder.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:  # no permission, a drive that isn't connected, a bad character…
+        reason = getattr(exc, "strerror", None) or str(exc)
+        raise ValueError(f"That folder can't be used ({reason}). Check the path, "
+                         "and that the drive is connected.") from exc
+    if is_file:
+        raise ValueError("That is a file, not a folder. Choose a folder for downloads.")
 
 
 def save(updates: dict) -> dict:
     """Validate and store the given settings. Unknown keys are ignored."""
     global _cache, _cache_mtime
     current = load()
+    # Compared as cleaned paths, so a folder saved with quotes by an older version doesn't count as a change.
+    old_folder = _folder_text(current["download_dir"])
     for key, value in updates.items():
-        if key in DEFAULTS:
+        if key in DEFAULTS and key not in INTERNAL_KEYS:
             current[key] = _clean(key, value)
+    new_folder = _folder_text(current["download_dir"])
+    if new_folder != old_folder:
+        # Checked only when it changes, so an unplugged drive doesn't block saving other settings.
+        _check_folder(new_folder)
+        past = [d for d in _past_dirs(current) if _folder_text(d) not in (old_folder, new_folder)]
+        current["past_download_dirs"] = [old_folder, *past][:MAX_PAST_DIRS]
     ensure_dirs()
     with _lock:
         tmp = SETTINGS_FILE.with_suffix(".tmp")
@@ -150,10 +194,22 @@ def public_view(data: dict | None = None) -> dict:
         data[key + "_set"] = bool(value)
         data[key + "_hint"] = ("…" + value[-4:]) if len(value) >= 8 else ("saved" if value else "")
     data["cookies_file"] = COOKIES_FILE.exists()
+    data.pop("past_download_dirs", None)
     return data
 
 
 def download_dir() -> Path:
-    path = Path(os.path.expanduser(load()["download_dir"]))
+    path = Path(_folder_text(load()["download_dir"]))
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _past_dirs(data: dict) -> list[str]:
+    past = data.get("past_download_dirs")
+    return [d for d in past if isinstance(d, str) and d] if isinstance(past, list) else []
+
+
+def download_folders() -> list[Path]:
+    """The current download folder, then earlier ones. Nothing is created here."""
+    data = load()
+    return [Path(_folder_text(d)) for d in [data["download_dir"], *_past_dirs(data)]]

@@ -172,7 +172,7 @@
     </div>
     <form class="card analytics-form" id="analytics-form">
       <div class="url-row">
-        <input type="url" id="a-url" spellcheck="false" placeholder="https://www.youtube.com/@channel  ·  https://www.tiktok.com/@creator  ·  https://www.instagram.com/name  ·  https://www.reddit.com/r/sub">
+        <input type="text" inputmode="url" autocomplete="off" id="a-url" spellcheck="false" placeholder="https://www.youtube.com/@channel  ·  https://www.tiktok.com/@creator  ·  https://www.instagram.com/name  ·  https://www.reddit.com/r/sub">
         <button type="submit" class="btn primary">Analyze</button>
       </div>
       <div class="options" style="margin-top:0">
@@ -182,7 +182,7 @@
         <label class="field" title="YouTube channels only. Auto uses the tab in your link (…/@name/shorts), otherwise Videos.">YouTube tab
           <select id="a-tab"><option value="" selected>Auto (from link)</option><option value="videos">Videos</option><option value="shorts">Shorts</option><option value="streams">Live</option></select>
         </label>
-        <label class="check" title="YouTube channels: open each video for exact likes, comments and dates (slower)."><input type="checkbox" id="a-deep"> Deep scan (YouTube likes &amp; comments)</label>
+        <label class="check" title="YouTube channels: open each video (the newest 100 at most) for exact likes, comments and dates (slower)."><input type="checkbox" id="a-deep"> Deep scan (YouTube likes &amp; comments)</label>
         <label class="field" title="Subreddits and Reddit users. Auto uses the sort in your link, otherwise New for users and Top for subreddits.">Reddit
           <select id="a-rsort"><option value="" selected>Auto</option><option value="top">Top</option><option value="hot">Hot</option><option value="new">New</option></select>
           <select id="a-rtime"><option value="week">past week</option><option value="month" selected>past month</option><option value="year">past year</option><option value="all">all time</option></select>

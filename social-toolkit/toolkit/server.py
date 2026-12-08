@@ -32,6 +32,7 @@ RUNNERS = {"transcript": transcripts.run, "download": downloader.run, "analytics
            "describe": describe.run}
 MAX_URLS = 50
 MAX_DESCRIBE = 10  # each one downloads a video and makes many AI requests
+MAX_POLL_IDS = 200  # the page asks about its jobs in groups of this many (web/app.js poll)
 
 
 
@@ -39,11 +40,15 @@ def _clean_temp() -> None:
     settings.ensure_dirs()
     cutoff = time.time() - 86400
     for entry in settings.TEMP_DIR.iterdir():
+        if entry == uploads.upload_root():
+            continue  # each upload is checked on its own below
         try:
             if entry.stat().st_mtime < cutoff:
                 shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
         except OSError:
             pass
+    # Kept for a day, so a page left open across a restart can still use "Try again".
+    uploads.remove_old(cutoff)
 
 
 @asynccontextmanager
@@ -81,12 +86,18 @@ class JobRequest(BaseModel):
 @app.post("/api/jobs")
 def create_jobs(req: JobRequest):
     text = req.urls if isinstance(req.urls, str) else "\n".join(req.urls)
-    urls = split_urls(text, limit=MAX_URLS)
+    urls = split_urls(text, limit=10 ** 6)  # count them all, so extra links are never dropped without a word
+    if req.type == "analytics" and not req.options.get("multi"):
+        urls = urls[:1]
+    elif req.type != "describe" and len(urls) > MAX_URLS:  # Describe has its own, lower limit below
+        raise HTTPException(400, f"Paste up to {MAX_URLS} links at a time (you pasted {len(urls)}).")
     files = []
     if req.uploads:
         if req.type not in ("transcript", "describe"):
             raise HTTPException(400, "Files can only be used for transcripts and descriptions.")
-        for upload_id in req.uploads[:MAX_URLS]:
+        if len(req.uploads) > MAX_URLS:
+            raise HTTPException(400, f"Choose up to {MAX_URLS} files at a time.")
+        for upload_id in req.uploads:
             path = uploads.path_for(upload_id)
             if not path:
                 raise HTTPException(400, "An uploaded file is missing. Please upload it again.")
@@ -94,8 +105,6 @@ def create_jobs(req: JobRequest):
     if not urls and not files:
         raise HTTPException(400, "Paste at least one link (starting with https://)" +
                             (" or choose a file." if req.type in ("transcript", "describe") else "."))
-    if req.type == "analytics":
-        urls = urls[:1] if not req.options.get("multi") else urls
     if req.type == "describe" and len(urls) + len(files) > MAX_DESCRIBE:
         raise HTTPException(400, f"Describe up to {MAX_DESCRIBE} videos at a time.")
     options = {k: v for k, v in req.options.items() if k != "upload_id"}
@@ -169,7 +178,7 @@ def list_ollama_models():
 
 @app.get("/api/jobs")
 def get_jobs(ids: str = ""):
-    wanted = [i for i in ids.split(",") if i][:200]
+    wanted = [i for i in ids.split(",") if i][:MAX_POLL_IDS]
     return {"jobs": [j.to_dict() for j in jobs.get_many(wanted)]}
 
 
@@ -223,6 +232,10 @@ def delete_cookies():
 @app.get("/api/status")
 def status():
     s = settings.load()
+    try:
+        folder, folder_ok = str(settings.download_dir()), True
+    except (OSError, ValueError):  # a drive that isn't connected, a file in the way…: the app still runs
+        folder, folder_ok = s["download_dir"], False
     return {
         "app": APP_NAME,
         "version": __version__,
@@ -234,7 +247,8 @@ def status():
         "engine": s["transcribe_engine"],
         "claude_connector": _has_module("anthropic"),
         "describe_provider": s.get("describe_provider"),
-        "download_dir": str(settings.download_dir()),
+        "download_dir": folder,
+        "folder_ok": folder_ok,
         "python": sys.version.split()[0],
     }
 
@@ -246,11 +260,16 @@ def _has_module(name: str) -> bool:
 
 
 def _safe_file(rel: str) -> Path:
-    base = settings.download_dir().resolve()
-    target = (base / rel).resolve()
-    if target == base or base not in target.parents or not target.is_file():
-        raise HTTPException(404, "File not found")
-    return target
+    # Earlier download folders count too, so files listed before a folder change still open.
+    for folder in settings.download_folders():
+        try:
+            base = folder.resolve()
+            target = (base / rel).resolve()
+            if target != base and base in target.parents and target.is_file():
+                return target
+        except (OSError, ValueError):  # e.g. a drive that is no longer connected
+            continue
+    raise HTTPException(404, "File not found")
 
 
 # Downloaded files are untrusted. Only types a browser can't run code from are shown in the browser; anything
@@ -311,8 +330,11 @@ class OpenRequest(BaseModel):
 
 @app.post("/api/open-folder")
 def open_folder(req: OpenRequest):
-    folder = settings.download_dir()
     target = _safe_file(req.path) if req.path else None
+    try:
+        folder = target.parent if target else settings.download_dir()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(400, "The download folder can't be used. Choose another one in Settings.") from exc
     try:
         if sys.platform.startswith("win"):
             if target:

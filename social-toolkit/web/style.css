@@ -196,6 +196,8 @@ button.btn:disabled { opacity: 0.5; cursor: default; }
 .file { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: var(--surface-2); border-radius: 8px; }
 .file .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .file svg { width: 18px; height: 18px; color: var(--text-2); flex: none; }
+/* Let these columns shrink below their content, so a long file name ends in … instead of widening the page. */
+.panel, .results, .result, .files { grid-template-columns: minmax(0, 1fr); }
 .folder-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); margin-top: 10px; }
 .folder-line code { background: var(--surface-2); padding: 2px 6px; border-radius: 6px; font-size: 12px; color: var(--text); }
 

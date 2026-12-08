@@ -66,6 +66,7 @@
   const fmt = {
     int: n => (isNum(n) ? nf.format(Math.round(n)) : '–'),
     compact: n => (isNum(n) ? (Math.abs(n) < 10000 ? nf.format(Math.round(n)) : cf.format(n)) : '–'),
+    small: n => (isNum(n) && Math.abs(n) < 10 ? nf.format(Math.round(n * 10) / 10) : fmt.compact(n)), // 2.5 stays 2.5
     pct: x => (isNum(x) ? (x * 100).toFixed(x < 0.1 ? 2 : 1) + '%' : '–'),
     x: x => (isNum(x) ? (x >= 10 ? Math.round(x) : x.toFixed(1)) + '×' : '–'),
     ratio: x => (isNum(x) ? x.toFixed(2) : '–'),
@@ -181,34 +182,46 @@
   const safeName = s => (String(s || 'file').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'file');
 
   // ------------------------------------------------------------------ background jobs
-  const watched = new Map();
+  const watched = new Map(); // job id -> { cb, job: the last state seen }
   const isFinal = j => ['done', 'error', 'cancelled'].includes(j.status);
+  const MAX_LINKS = 50; // links per request (server.py MAX_URLS)
+  const POLL_CHUNK = 200; // ids per status request (server.py MAX_POLL_IDS)
 
   function watch(job, cb) {
     cb(job);
-    if (!isFinal(job)) watched.set(job.id, cb);
+    if (!isFinal(job)) watched.set(job.id, { cb, job });
   }
 
+  let polling = false;
   async function poll() {
-    if (!watched.size) return;
+    if (polling || !watched.size) return; // a slow answer must not overlap the next one
+    polling = true;
     try {
-      const { jobs } = await api.get('/api/jobs?ids=' + [...watched.keys()].join(','));
-      setOnline(true);
-      const seen = new Set();
-      for (const j of jobs) {
-        seen.add(j.id);
-        const cb = watched.get(j.id);
-        if (!cb) continue;
-        if (isFinal(j)) watched.delete(j.id);
-        cb(j);
-      }
-      for (const id of [...watched.keys()]) {
-        if (seen.has(id)) continue;
-        const cb = watched.get(id);
-        watched.delete(id);
-        cb({ id, status: 'error', error: 'This task was lost because the app was restarted.', hint: 'Run it again.' });
+      const ids = [...watched.keys()];
+      for (let i = 0; i < ids.length; i += POLL_CHUNK) {
+        const asked = ids.slice(i, i + POLL_CHUNK);
+        const { jobs } = await api.get('/api/jobs?ids=' + asked.join(','));
+        setOnline(true);
+        const seen = new Set();
+        for (const j of jobs) {
+          seen.add(j.id);
+          const w = watched.get(j.id);
+          if (!w) continue;
+          w.job = j;
+          if (isFinal(j)) watched.delete(j.id);
+          w.cb(j);
+        }
+        // Only ids this answer was asked about; jobs added while it was on its way are checked next time.
+        for (const id of asked) {
+          const w = watched.get(id);
+          if (seen.has(id) || !w) continue;
+          watched.delete(id);
+          // Keep the link and file, so the card still says what failed and "Try again" can run it.
+          w.cb({ ...w.job, status: 'error', result: null, error: 'This task was lost because the app was restarted.', hint: 'Run it again.' });
+        }
       }
     } catch { setOnline(false); }
+    finally { polling = false; }
   }
   setInterval(poll, 900);
 
@@ -422,6 +435,7 @@
       online = true;
       $('#d-folder').textContent = STATUS.download_dir;
       const warnings = [];
+      if (STATUS.folder_ok === false) warnings.push("Download folder can't be used");
       if (!STATUS.ffmpeg) warnings.push('Video converter missing');
       if (STATUS.engine === 'local' && !STATUS.local_ai) warnings.push('AI transcriber not installed');
       const pill = $('#status-pill');
@@ -482,13 +496,17 @@
     $('#t-head').hidden = tCards.size === 0;
   }
 
+  // The old card stays until the new job exists, so a failed retry doesn't lose the link.
   async function retryTranscript(entry) {
-    removeTranscript(entry, true);
+    if (entry.retrying) return;
+    entry.retrying = true;
     try {
       const target = entry.job.upload_id ? { uploads: [entry.job.upload_id] } : { urls: entry.job.url };
       const { jobs } = await api.post('/api/jobs', { type: 'transcript', ...target, options: entry.options });
+      removeTranscript(entry, true);
       jobs.forEach(j => { addTranscriptCard(j, entry.options); remember(j.id, 'transcript', entry.options, j.url); });
     } catch (err) { toast(err.message); }
+    finally { entry.retrying = false; }
   }
 
   function renderTranscript(entry) {
@@ -508,8 +526,18 @@
   }
 
   const tsLabel = sec => fmt.dur(sec);
+  // A Reddit result holds the post and comments, then the video transcript; only the video has timestamps.
+  const VIDEO_DIVIDER = '──────── Video transcript ────────';
+  function threadText(r) {
+    if (r.platform !== 'reddit' || !(r.segments || []).length) return '';
+    if (r.extra && typeof r.extra.thread_text === 'string') return r.extra.thread_text;
+    const at = (r.text || '').lastIndexOf(VIDEO_DIVIDER);
+    return at > 0 ? r.text.slice(0, at).trimEnd() : '';
+  }
   function timestampedText(r) {
-    return (r.segments || []).map(s => `[${tsLabel(s.start)}] ${s.text}`).join('\n');
+    const lines = (r.segments || []).map(s => `[${tsLabel(s.start)}] ${s.text}`).join('\n');
+    const thread = threadText(r);
+    return thread ? `${thread}\n\n${VIDEO_DIVIDER}\n\n${lines}` : lines;
   }
   function srtText(r) {
     const t = sec => {
@@ -533,6 +561,8 @@
     const fillBody = () => {
       body.replaceChildren();
       if (!entry.showTs || !(r.segments || []).length) { body.textContent = r.text || '(empty)'; return; }
+      const thread = threadText(r);
+      if (thread) body.append(`${thread}\n\n${VIDEO_DIVIDER}\n\n`);
       const vid = r.platform === 'youtube' ? youtubeId(r.url) : null;
       for (const s of r.segments) {
         const label = `[${tsLabel(s.start)}]`;
@@ -628,11 +658,14 @@
     $('#d-head').hidden = dCards.size === 0;
   }
   async function retryDownload(entry) {
-    removeDownload(entry);
+    if (entry.retrying) return;
+    entry.retrying = true;
     try {
       const { jobs } = await api.post('/api/jobs', { type: 'download', urls: entry.job.url, options: entry.options });
+      removeDownload(entry);
       jobs.forEach(j => { addDownloadCard(j, entry.options); remember(j.id, 'download', entry.options, j.url); });
     } catch (err) { toast(err.message); }
+    finally { entry.retrying = false; }
   }
   const openFolder = path => api.post('/api/open-folder', path ? { path } : {}).catch(err => toast(err.message));
 
@@ -760,12 +793,15 @@
   }
 
   async function retryDescribe(entry) {
-    removeDescribe(entry, true);
+    if (entry.retrying) return;
+    entry.retrying = true;
     try {
       const target = entry.job.upload_id ? { uploads: [entry.job.upload_id] } : { urls: entry.job.url };
       const { jobs } = await api.post('/api/jobs', { type: 'describe', ...target, options: entry.options });
+      removeDescribe(entry, true);
       jobs.forEach(j => { addDescribeCard(j, entry.options); remember(j.id, 'describe', entry.options, j.url); });
     } catch (err) { toast(err.message); }
+    finally { entry.retrying = false; }
   }
 
   function renderDescribe(entry) {
@@ -934,6 +970,7 @@
 
   // ------------------------------------------------------------------ analytics
   let lastAnalytics = null; // { result, state }
+  let currentAnalyticsId = null; // only this job may draw into the results
 
   $('#analytics-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -954,11 +991,19 @@
   });
 
   function startAnalytics(job, options) {
+    // A newer analysis replaces the one still running, which would otherwise draw over it when it ends.
+    const previous = currentAnalyticsId;
+    if (previous && previous !== job.id && watched.has(previous)) {
+      watched.delete(previous);
+      api.post(`/api/jobs/${previous}/cancel`).catch(() => {});
+    }
+    currentAnalyticsId = job.id;
     const host = $('#a-results');
     const card = h('article', { class: 'card result' }, linkHeader(job.url));
     host.replaceChildren(card);
     lastAnalytics = null;
     watch(job, j => {
+      if (j.id !== currentAnalyticsId) return;
       if (!isFinal(j)) { updateProgress(card, j, () => cancelJob(j.id)); return; }
       if (j.status !== 'done') {
         card.replaceChildren(linkHeader(job.url), errorBox(j, {
@@ -971,12 +1016,13 @@
         }));
         return;
       }
-      j.result.kind === 'profile' ? renderProfile(j.result) : renderPost(j.result);
+      j.result.kind === 'profile' ? renderProfile(j.result, options) : renderPost(j.result);
     });
   }
 
   function sendTo(tab, urls) {
     if (!urls.length) { toast('Tick at least one post first'); return; }
+    if (urls.length > MAX_LINKS) { toast(`Select up to ${MAX_LINKS} posts at a time (you selected ${urls.length}).`); return; }
     showTab(tab);
     const box = tab === 'transcripts' ? $('#t-urls') : $('#d-urls');
     box.value = urls.join('\n');
@@ -1015,7 +1061,7 @@
     return r.platform === 'youtube' ? 'Subscribers' : 'Followers';
   }
 
-  function renderProfile(r) {
+  function renderProfile(r, options = {}) {
     const p = r.profile, sm = r.summary, metric = r.metric, word = METRIC_WORD[metric] || metric;
     const state = { sort: r.items.some(it => it.timestamp) ? 'timestamp' : null, dir: -1, selected: new Set() };
     lastAnalytics = { result: r, state };
@@ -1036,7 +1082,7 @@
       isNum(p.karma) && tile('Karma', fmt.compact(p.karma)),
       isNum(p.total_posts) && tile('Posts on account', fmt.compact(p.total_posts)),
       tile('Posts analyzed', fmt.int(sm.count), sm.first && sm.last ? `${fmt.date(sm.first)} – ${fmt.date(sm.last)}` : null),
-      isNum(sm.average) && tile(`Average ${word}`, fmt.compact(sm.average), isNum(sm.median) ? `median ${fmt.compact(sm.median)}` : null),
+      isNum(sm.average) && tile(`Average ${word}`, fmt.small(sm.average), isNum(sm.median) ? `median ${fmt.small(sm.median)}` : null),
       isNum(sm.avg_engagement) && tile('Average engagement', fmt.pct(sm.avg_engagement),
         sm.engagement_by === 'followers' ? 'likes + comments ÷ followers' : 'interactions ÷ views'),
       isNum(sm.uploads_per_week) && tile('Posts per week', sm.uploads_per_week >= 10 ? fmt.int(sm.uploads_per_week) : sm.uploads_per_week.toFixed(1),
@@ -1044,7 +1090,16 @@
       isNum(sm.median) && tile('Outliers', fmt.int(sm.outliers), `posts with 2× the median ${word} or more`),
       (sm.best_hours || []).length ? tile('Best hours to post', sm.best_hours.map(b => String(b.hour).padStart(2, '0') + ':00').join(', '), 'UTC, by average upvotes') : null);
 
-    const notes = (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(n => h('li', { text: n }))) : null;
+    let noteList = [...(r.notes || [])];
+    // Deep scan opens at most deep_limit videos; say so, or the blank rows look like a failed scan.
+    const deepLimit = Number(options.deep_limit) || 0;
+    const deepRan = options.deep && r.platform === 'youtube' && /deep scan/i.test(r.source || '');
+    if (deepRan) noteList = noteList.map(n => n.replace(/\s*Deep scan or a YouTube API key gives exact dates\.?/, '')); // it just ran
+    if (deepRan && deepLimit && r.items.length > deepLimit) {
+      const which = /^playlist/i.test(p.subtitle || '') ? 'first' : 'newest'; // a playlist keeps its own order
+      noteList.unshift(`Deep scan opened the ${which} ${fmt.int(deepLimit)} of ${fmt.int(r.items.length)} videos. The others have no likes or comments, and their dates are approximate.`);
+    }
+    const notes = noteList.length ? h('ul', { class: 'notes' }, noteList.map(n => h('li', { text: n }))) : null;
 
     const chartHost = h('div', { class: 'chart' });
     const chartCard = r.items.some(it => isNum(it[metric])) ? h('article', { class: 'card chart-card' },
@@ -1071,12 +1126,14 @@
   let resizeTimer;
   window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redrawChart, 150); });
 
+  // The chart shows counts, so gridlines sit on whole numbers (no 2.5 or 0.5 steps, which would print rounded).
   function niceTicks(max, count = 4) {
     if (!(max > 0)) return [0, 1];
     const raw = max / count;
     const mag = 10 ** Math.floor(Math.log10(raw));
     const norm = raw / mag;
-    const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
+    const nice = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? (mag >= 10 ? 2.5 : 2) : norm <= 5 ? 5 : 10;
+    const step = Math.max(1, nice * mag);
     const ticks = [];
     for (let i = 0; i * step < max + step; i++) {
       ticks.push(Math.round(i * step * 1000) / 1000);
@@ -1109,7 +1166,7 @@
     const bw = Math.max(1, Math.min(24, slot - gap));
     const svg = svgEl('svg', {
       viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', tabindex: 0,
-      'aria-label': `${word} per post for ${n} posts, oldest to newest. Median ${fmt.int(median)}. Use the left and right arrow keys to read each post; the table below lists every value.`,
+      'aria-label': `${word} per post for ${n} posts, oldest to newest. Median ${fmt.small(median)}. Use the left and right arrow keys to read each post; the table below lists every value.`,
     });
     for (const t of ticks) {
       const ty = Math.round(y(t)) + 0.5;
@@ -1127,7 +1184,7 @@
     if (median) {
       const my = Math.round(y(median)) + 0.5;
       svg.append(svgEl('line', { class: 'median', x1: m.l, x2: m.l + pw, y1: my, y2: my }));
-      svg.append(svgEl('text', { x: m.l + pw + 8, y: my + 4 }, 'Median ' + fmt.compact(median)));
+      svg.append(svgEl('text', { x: m.l + pw + 8, y: my + 4 }, 'Median ' + fmt.small(median)));
     }
     if (ordered[0].timestamp && ordered[n - 1].timestamp) {
       const approx = ordered.some(d => d.approx_date);
@@ -1201,6 +1258,8 @@
   }
 
   function drawTable(card, r, state) {
+    // The redraw replaces every control, so remember which one had focus and focus its new copy after.
+    const focused = card.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
     const cols = r.columns;
     const count = h('span', { class: 'muted small' });
     const refreshCount = () => { count.textContent = state.selected.size ? `${state.selected.size} selected` : `${r.items.length} posts`; };
@@ -1210,8 +1269,8 @@
       isNum(r.summary.median) && btn('Select outliers', () => {
         state.selected = new Set(r.items.map((it, i) => ((it.outlier || 0) >= 2 ? i : -1)).filter(i => i >= 0));
         drawTable(card, r, state);
-      }),
-      btn('Select none', () => { state.selected.clear(); drawTable(card, r, state); }, 'btn small ghost'),
+      }, 'btn small', null, { 'data-focus': 'outliers' }),
+      btn('Select none', () => { state.selected.clear(); drawTable(card, r, state); }, 'btn small ghost', null, { 'data-focus': 'none' }),
       r.platform !== 'reddit' || r.items.some(it => it.type === 'video') ? btn('Transcribe selected', () => sendTo('transcripts', urlsSelected()), 'btn small', 'text') : btn('Get selected posts as text', () => sendTo('transcripts', urlsSelected()), 'btn small', 'text'),
       btn('Download selected', () => sendTo('download', urlsSelected()), 'btn small', 'download'),
       btn('CSV', () => saveFile(safeName(r.profile.name || 'analytics') + '.csv', toCSV(r), 'text/csv'), 'btn small ghost', 'download'),
@@ -1221,12 +1280,13 @@
       if (!key) return h('th', { class: numeric ? 'n' : null, text: label });
       const arrow = state.sort === key ? (state.dir > 0 ? '▲' : '▼') : '';
       return h('th', {
-        class: 'sortable' + (numeric ? ' n' : ''), tabindex: 0, 'aria-sort': state.sort === key ? (state.dir > 0 ? 'ascending' : 'descending') : 'none',
+        class: 'sortable' + (numeric ? ' n' : ''), tabindex: 0, 'data-focus': 'sort-' + key,
+        'aria-sort': state.sort === key ? (state.dir > 0 ? 'ascending' : 'descending') : 'none',
         onclick: () => { state.dir = state.sort === key ? -state.dir : -1; state.sort = key; drawTable(card, r, state); },
         onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } },
       }, label, ' ', h('span', { class: 'arrow', text: arrow }));
     };
-    const allBox = h('input', { type: 'checkbox', 'aria-label': 'Select all' });
+    const allBox = h('input', { type: 'checkbox', 'aria-label': 'Select all', 'data-focus': 'all' });
     allBox.checked = state.selected.size === r.items.length && r.items.length > 0;
     allBox.addEventListener('change', () => {
       state.selected = allBox.checked ? new Set(r.items.map((_, i) => i)) : new Set();
@@ -1261,6 +1321,7 @@
       ? h('div', { class: 'table-wrap' }, h('table', { class: 'data' }, thead, tbody))
       : h('div', { class: 'empty', text: 'No posts to show.' }));
     refreshCount();
+    if (focused) $(`[data-focus="${CSS.escape(focused)}"]`, card)?.focus({ preventScroll: true });
   }
 
   function csvCell(v, isText) {
@@ -1297,19 +1358,28 @@
     anthropic_api_key: 'Claude API key (sk-ant-…)', gemini_api_key: 'Gemini API key (AIza…)',
   };
 
+  let settingsDirty = false; // the form has edits that aren't saved yet
+
+  function fillKey(s, key) {
+    for (const sel of KEY_FIELDS[key]) {
+      const input = $(sel);
+      input.value = '';
+      input.placeholder = s[key + '_set'] ? `Saved (${s[key + '_hint']}). Paste a new key to replace it.` : KEY_PLACEHOLDERS[key];
+    }
+    for (const clear of $$(`[data-clear="${key}"]`)) clear.hidden = !s[key + '_set'];
+  }
+
+  function fillCookies(s) {
+    $('#s-cookie-state').textContent = s.cookies_file ? 'A cookies.txt file is saved (it is used instead of the browser setting).' : 'No cookies.txt file saved.';
+    $('#s-cookie-remove').hidden = !s.cookies_file;
+  }
+
   function fillSettings(s) {
     SETTINGS = s;
     $('#s-download-dir').value = s.download_dir || '';
     for (const r of $$('input[name="engine"]')) r.checked = r.value === s.transcribe_engine;
     $('#s-model').value = s.whisper_model;
-    for (const [key, sels] of Object.entries(KEY_FIELDS)) {
-      for (const sel of sels) {
-        const input = $(sel);
-        input.value = '';
-        input.placeholder = s[key + '_set'] ? `Saved (${s[key + '_hint']}). Paste a new key to replace it.` : KEY_PLACEHOLDERS[key];
-      }
-      for (const clear of $$(`[data-clear="${key}"]`)) clear.hidden = !s[key + '_set'];
-    }
+    for (const key of Object.keys(KEY_FIELDS)) fillKey(s, key);
     for (const r of $$('input[name="vprovider"]')) r.checked = r.value === s.describe_provider;
     $('#s-claude-model').value = s.claude_model || 'claude-opus-5-5';
     $('#s-gemini-model').value = s.gemini_model || '';
@@ -1318,14 +1388,17 @@
     $('#s-ollama-model').value = s.ollama_model || '';
     $('#s-describe-lang').value = s.describe_language || 'English';
     $('#s-browser').value = s.cookies_browser || '';
-    $('#s-cookie-state').textContent = s.cookies_file ? 'A cookies.txt file is saved (it is used instead of the browser setting).' : 'No cookies.txt file saved.';
-    $('#s-cookie-remove').hidden = !s.cookies_file;
+    fillCookies(s);
     if (!$('#s-lang').options.length) for (const o of $('#t-lang').options) $('#s-lang').append(new Option(o.text, o.value));
     $('#s-lang').value = s.transcript_language || 'en';
     $('#s-proxy').value = s.proxy || '';
     engineRows();
     describeRows();
     aiNote();
+    settingsDirty = false;
+  }
+  for (const type of ['input', 'change']) {
+    $('#tab-settings').addEventListener(type, e => { if (e.target.id !== 's-cookie-file') settingsDirty = true; });
   }
 
   function describeRows() {
@@ -1359,7 +1432,10 @@
   $$('input[name="engine"]').forEach(r => r.addEventListener('change', engineRows));
 
   async function loadSettings() {
-    try { fillSettings(await api.get('/api/settings')); } catch (err) { toast(err.message); }
+    // Coming back to the tab must not wipe edits that haven't been saved yet.
+    if (!settingsDirty) {
+      try { fillSettings(await api.get('/api/settings')); } catch (err) { toast(err.message); }
+    }
     loadStatusList();
   }
 
@@ -1369,6 +1445,7 @@
     const row = (label, ok, text) => [h('dt', { text: label }), h('dd', { class: ok === true ? 'badge-ok' : ok === false ? 'badge-warn' : null }, ok === true ? icon('check') : ok === false ? icon('alert') : null, text)];
     $('#s-status').replaceChildren(...[
       row('App version', null, STATUS.version),
+      STATUS.folder_ok === false ? row('Download folder', false, "Can't be used. Is the drive connected? Or choose another folder above.") : [],
       row('Video engine (yt-dlp)', true, STATUS.ytdlp),
       row('Video converter (ffmpeg)', STATUS.ffmpeg, STATUS.ffmpeg ? 'Installed' : 'Missing: run the Start file again'),
       row('YouTube helper (Deno)', STATUS.js_runtime, STATUS.js_runtime ? 'Installed' : 'Missing: some YouTube downloads may fail'),
@@ -1411,8 +1488,9 @@
       loadStatusList();
     } catch (err) { toast(err.message); }
   });
+  // Key and cookie buttons update only what they change, so other edits not saved yet stay on the page.
   $$('[data-clear]').forEach(b => b.addEventListener('click', async () => {
-    try { fillSettings(await api.post('/api/settings', { [b.dataset.clear]: '' })); aiNote(); toast('Key removed'); }
+    try { SETTINGS = await api.post('/api/settings', { [b.dataset.clear]: '' }); fillKey(SETTINGS, b.dataset.clear); aiNote(); toast('Key removed'); }
     catch (err) { toast(err.message); }
   }));
   $('#s-open-folder').addEventListener('click', () => openFolder());
@@ -1423,11 +1501,11 @@
     if (!file) return;
     const form = new FormData();
     form.append('file', file);
-    try { fillSettings(await api.upload('/api/cookies', form)); toast('cookies.txt saved'); }
+    try { SETTINGS = await api.upload('/api/cookies', form); fillCookies(SETTINGS); toast('cookies.txt saved'); }
     catch (err) { toast(err.message); }
   });
   $('#s-cookie-remove').addEventListener('click', async () => {
-    try { fillSettings(await api.del('/api/cookies')); toast('cookies.txt removed'); }
+    try { SETTINGS = await api.del('/api/cookies'); fillCookies(SETTINGS); toast('cookies.txt removed'); }
     catch (err) { toast(err.message); }
   });
 
