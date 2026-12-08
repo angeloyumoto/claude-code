@@ -57,7 +57,7 @@ SYSTEM_PROMPT = """You turn a video into a complete written description for a sc
 exactly what is on screen at every moment without watching it.
 
 You receive still frames from one part of the video, in time order. Each frame is labeled with its number and \
-timestamp. Frames were taken at a regular spacing (given with the frames) and right after every cut, so you can't \
+timestamp. Frames were taken at a regular spacing and right after cuts (each part says which), so you can't \
 see what happens between two frames: describe what the frames show and don't invent motion or events you can't see. A frame labeled "new \
 shot" comes right after a cut that was measured in the video. You also get what is said during this part (from \
 the transcript), any sounds measured in the audio, and notes about earlier parts of the video, including the \
@@ -957,7 +957,8 @@ def _output_dir(title: str, ident: str | None) -> Path:
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|~&$])")
 # Web links and email addresses: Markdown viewers link them by themselves, and a backslash in one would show and
 # break the link. Not in the middle of a word ("awww.so"): viewers don't link that.
-_MD_LINK = re.compile(r"(?<![A-Za-z0-9])(?:(?i:https?://)|www\.)[^\s<>]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_MD_LINK = re.compile(r"(?<![A-Za-z])(?i:https?://)[^\s<>]+|(?<![^\s*_~(])www\.[^\s<>]+"
+                      r"|(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
 def _md(text) -> str:

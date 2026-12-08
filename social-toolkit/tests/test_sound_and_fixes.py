@@ -1110,3 +1110,17 @@ def test_sound_starting_after_a_silence_is_not_a_sudden_loud_sound_a_second_late
     speech = [-25.0, -22.0, -28.0, -24.0] * 5
     levels = speech * 2 + [-120.0] * 5 + speech[:10] + [-5.0] * 3 + speech
     assert [c["start"] for c in sounds.level_cues(levels) if c["kind"] == "loud"] == [pytest.approx(5.2, abs=0.11)]
+
+
+def test_md_links_only_where_markdown_links_them_and_stays_fast():
+    import time as _time
+    # "www." right after other text isn't a link in Markdown, so its underscores are escaped.
+    assert describe._md("Shop:www.shop.com/_sale_ now") == "Shop:www.shop.com/\\_sale\\_ now"
+    # A real link and an email stay untouched.
+    assert describe._md("see https://a.com/x_y_z and me_x@mail.com") == "see https://a.com/x_y_z and me_x@mail.com"
+    assert describe._md("go to www.a.com/x_y") == "go to www.a.com/x_y"
+    # A long run of text with no spaces doesn't take long.
+    start = _time.perf_counter()
+    describe._md("字" * 20000)
+    assert _time.perf_counter() - start < 0.5
+
