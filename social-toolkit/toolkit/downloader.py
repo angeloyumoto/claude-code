@@ -298,7 +298,7 @@ def run(job) -> dict:
             skipped = skipped_for_login(ydl) if allow_playlist and link.platform == "youtube" else []
             others = skipped_other(ydl, info, skipped) if allow_playlist else []
             need_login = (skipped_needing_login(ydl, info, skipped)
-                          if allow_playlist and link.platform != "youtube" else [])
+                          if allow_playlist else [])
     except ToolkitError as exc:
         target = classify(url)
         if not (target.platform == "reddit" and target.kind == "post"):
