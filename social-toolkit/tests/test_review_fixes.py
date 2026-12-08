@@ -122,9 +122,9 @@ def test_pinned_posts_do_not_skew_the_summary():
 
 
 def _reddit(monkeypatch, captured):
-    monkeypatch.setattr(reddit, "user_about", lambda name: {"name": name, "url": "u", "icon": None,
-                                                             "followers": 1, "karma": 2, "description": ""})
-    monkeypatch.setattr(reddit, "subreddit_about", lambda name: {
+    monkeypatch.setattr(reddit, "user_about", lambda name, job=None: {
+        "name": name, "url": "u", "icon": None, "followers": 1, "karma": 2, "description": ""})
+    monkeypatch.setattr(reddit, "subreddit_about", lambda name, job=None: {
         "name": name, "title": "t", "url": "u", "icon": None, "subscribers": 1, "active": 1, "description": ""})
 
     def fake_listing(path, limit, params, job):
@@ -200,7 +200,7 @@ def test_youtube_api_path_prefers_creator_captions(monkeypatch, fake_job):
 
 
 def test_reddit_pace_is_from_the_video_only(monkeypatch, fake_job):
-    monkeypatch.setattr(reddit, "fetch_thread", lambda url, comment_limit=20: {
+    monkeypatch.setattr(reddit, "fetch_thread", lambda url, comment_limit=20, job=None: {
         "post": {"title": "T", "body": "", "author": "a", "subreddit": "s", "is_video": True,
                  "permalink": "https://www.reddit.com/r/s/comments/x/t/", "score": 1, "num_comments": 1},
         "comments": []})

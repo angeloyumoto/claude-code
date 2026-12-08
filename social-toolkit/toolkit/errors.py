@@ -38,8 +38,9 @@ SAFARI_HINT = (
 )
 MAC_FOLDER_HINT = (
     "macOS is blocking the app from saving in this folder. Open System Settings > Privacy & Security > "
-    "Files and Folders > Terminal (or the app you started Social Toolkit from) and turn on Downloads Folder, "
-    "or choose another download folder in Settings."
+    "Files and Folders > Terminal (or the app you started Social Toolkit from) and turn on the folder you "
+    "picked (Downloads Folder, Desktop Folder or Documents Folder), or choose another download folder in "
+    "Settings."
 )
 BOT_CHECK_HINT = "YouTube wants a login check. " + COOKIE_HINT
 CAPTCHA_HINT = (

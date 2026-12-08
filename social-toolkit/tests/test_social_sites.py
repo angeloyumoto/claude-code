@@ -12,7 +12,7 @@ import hashlib
 import json
 import os
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 import pytest
 import requests
@@ -280,6 +280,30 @@ def test_tiktok_block_hint():
     assert message == "Unable to extract secondary user ID."
 
 
+def test_tiktok_list_by_sec_uid_is_tried_again_without_the_login(monkeypatch, fake_job):
+    """TikTok can refuse a request only because a login was sent (yt-dlp 18045). The list by secUid is TikTok
+    too, so it gets the same second try without the login as the @name link."""
+    settings.save({"cookies_browser": "chrome"})
+    tries = []
+
+    class ListYDL(FakeYDL):
+        def sanitize_info(self, info):
+            return info
+
+    def try_link(url, extra, download, with_login, done):
+        tries.append((url, with_login))
+        if with_login:
+            return None, ListYDL(), None, yt_dlp.utils.DownloadError(
+                f"ERROR: [tiktok:user] {SEC_UID}: HTTP Error 403: Forbidden")
+        return ExitStack(), ListYDL(), {"entries": [{"id": "1", "view_count": 5}]}, None
+
+    monkeypatch.setattr(ytdlp_utils, "_try_link", try_link)
+    monkeypatch.setattr(tiktok, "user_stats", lambda handle: {"followers": 10, "sec_uid": SEC_UID})
+    r = analytics.run(fake_job("https://www.tiktok.com/@creator"))
+    assert tries == [(f"tiktokuser:{SEC_UID}", True), (f"tiktokuser:{SEC_UID}", False)]
+    assert r["items"][0]["url"] == "https://www.tiktok.com/@creator/video/1" and r["notes"] == []
+
+
 # ============================================================================= Instagram (14, 17)
 
 def _page(*blobs):
@@ -452,6 +476,31 @@ def test_profile_scan_keeps_partial_feed(monkeypatch):
     assert notes == ["Instagram started limiting requests, so only the first 33 posts were loaded."]
 
 
+def _user(count, private=False):
+    return Response(200, {"data": {"user": {"id": "42", "username": "someone", "is_private": private,
+                                            "edge_owner_to_timeline_media": {"count": count, "edges": []}}}})
+
+
+def test_no_posts_shown_never_claims_the_latest_few(monkeypatch):
+    """The public page can carry a profile's numbers without its posts: say that, not "the latest 0 posts"."""
+    numbers_only = _page(_bbox({"xig_user_by_username": {"pk": "42", "username": "someone", "media_count": 7,
+                                                         "follower_count": 1000}}))
+    monkeypatch.setattr(instagram, "session", lambda: (_feed_session([PAUSED], []), False))
+    monkeypatch.setattr(instagram, "profile_from_page", lambda name: instagram.parse_profile_page(numbers_only, name))
+    profile, items, notes = instagram.fetch_profile("someone", 5)
+    assert profile["total_posts"] == 7 and items == []
+    assert notes == [instagram.PAGE_NOTE, "Couldn't read this profile's posts, only its numbers. To see the posts, "
+                                          "open Settings and pick the browser where you're logged into Instagram."]
+
+    monkeypatch.setattr(instagram, "session", lambda: (_feed_session([_user(7, private=True)], []), False))
+    assert instagram.fetch_profile("someone", 5)[2] == [
+        "This account is private, so only its profile numbers are visible."]
+
+    monkeypatch.setattr(instagram, "session", lambda: (_feed_session([_user(7), Response(429)], []), True))
+    assert instagram.fetch_profile("someone", 5)[2] == [
+        "Couldn't load the posts (Instagram is limiting requests from your connection.)."]
+
+
 # ============================================================================= single-post numbers (18)
 
 def test_shortcode_to_pk_matches_yt_dlp():
@@ -597,6 +646,50 @@ def test_reddit_block_with_a_login_says_so(reddit_site, monkeypatch):
     assert sorted(c.name for c in reddit_site.jar) == ["_options", "over18", "reddit_session"]
 
 
+def test_after_a_block_the_next_try_reads_the_browser_again(reddit_site, monkeypatch):
+    """The block hint says to log in to Reddit in the browser and try again: that try must see the new login,
+    not the browser's cookies the app kept from before (they're kept for 10 minutes)."""
+    settings.save({"cookies_browser": "firefox"})
+    monkeypatch.setattr(reddit, "login_configured", lambda: True)
+    monkeypatch.setattr(ytdlp_utils, "_login_cache", {})
+    browser, reads = {"cookies": ""}, []
+
+    def read_login(file_key, name):
+        reads.append(name)
+        return "# Netscape HTTP Cookie File\n" + browser["cookies"], {"configured": True}
+
+    def about(url, params):
+        if any(c.name == "reddit_session" for c in reddit_site.jar):
+            return Response(200, {"data": {"display_name": "x"}})
+        return BLOCK_PAGE
+
+    monkeypatch.setattr(ytdlp_utils, "_read_login", read_login)
+    reddit_site.routes = {"https://www.reddit.com/r/x/about.json": about,
+                          "https://old.reddit.com/r/x/about.json": about,
+                          "https://old.reddit.com/": Response(200, text="<html>")}
+    with pytest.raises(ToolkitError, match="visitors it recognises"):
+        reddit.subreddit_about("x")
+    first_try = len(reddit_site.calls)
+    browser["cookies"] = ".reddit.com\tTRUE\t/\tTRUE\t2000000000\treddit_session\tabc\n"  # the user logs in
+    assert reddit.subreddit_about("x")["name"] == "r/x"
+    assert reads == ["firefox", "firefox"]  # once for both looks of the first try, once for the next try
+    assert reddit_site.calls[first_try:] == ["https://www.reddit.com/r/x/about.json"]  # logged in straight away
+    assert reddit_site.targets[-1] == "firefox"
+
+
+def test_block_with_a_cookies_file_says_to_export_it_again(reddit_site, monkeypatch):
+    """A cookies.txt file wins over a browser login, so "choose Firefox" would change nothing."""
+    settings.ensure_dirs()
+    settings.COOKIES_FILE.write_text("# Netscape HTTP Cookie File\n")
+    monkeypatch.setattr(reddit, "login_configured", lambda: True)
+    monkeypatch.setattr(reddit, "login_jar", requests.cookies.RequestsCookieJar)
+    reddit_site.routes = {"https://old.reddit.com/": Response(200, text="<html>"),
+                          "https://www.reddit.com/": BLOCK_PAGE}
+    with pytest.raises(ToolkitError, match="visitors it recognises") as caught:
+        reddit.get_json("/r/x/about.json")
+    assert caught.value.hint.startswith("Your cookies.txt file has no Reddit login. Log in to Reddit")
+
+
 def test_unreadable_login_carries_on_without_it(reddit_site, monkeypatch):
     def locked():
         raise ytdlp_utils.LoginReadError("Your browser login couldn't be read.", "hint")
@@ -624,7 +717,26 @@ def test_reddit_waits_out_a_short_limit_once(reddit_site, monkeypatch):
     monkeypatch.setattr(reddit.time, "sleep", slept.append)
     reddit_site.routes = {"https://old.reddit.com/": Response(200, text="<html>"),
                           "https://www.reddit.com/": lambda url, params: answers.pop(0)}
-    assert reddit.get_json("/x.json") == {"ok": 1} and slept == [6.0]
+    assert reddit.get_json("/x.json") == {"ok": 1} and sum(slept) == pytest.approx(6.0)
+
+
+LIMITED = Response(429, {"error": 429}, headers={"content-type": "application/json", "x-ratelimit-reset": "30"})
+
+
+@pytest.mark.parametrize("url,limited", [
+    ("https://www.reddit.com/r/x/", "https://www.reddit.com/r/x/top.json"),
+    ("https://www.reddit.com/u/someone/", "https://www.reddit.com/user/someone/about.json"),
+    ("https://www.reddit.com/r/x/comments/abc/t/", "https://www.reddit.com/comments/abc.json"),
+])
+def test_cancel_stops_the_wait_for_reddits_limit(reddit_site, monkeypatch, fake_job, url, limited):
+    """Reddit's request limit can mean a wait of up to a minute: Cancel ends it at once, whatever is loading."""
+    job = fake_job(url)
+    monkeypatch.setattr(reddit.time, "sleep", lambda s: job.cancel())
+    reddit_site.routes = {limited: LIMITED, "https://old.reddit.com/": Response(200, text="<html>"),
+                          "https://www.reddit.com/r/x/about.json": Response(200, {"data": {"display_name": "x"}})}
+    with pytest.raises(JobCancelled):
+        analytics.run(job)
+    assert reddit_site.calls[-1] == limited and reddit_site.calls.count(limited) == 1  # not asked again
 
 
 def test_reddit_connection_errors_from_curl_are_caught(reddit_site):
@@ -751,7 +863,7 @@ def _video_thread(**post):
 
 def _reddit_transcript(monkeypatch, fake_job, thread, media):
     calls = []
-    monkeypatch.setattr(reddit, "fetch_thread", lambda url, comment_limit=20: thread)
+    monkeypatch.setattr(reddit, "fetch_thread", lambda url, comment_limit=20, job=None: thread)
     monkeypatch.setattr(reddit, "_client", None)
 
     def fake_media(job, url, *args, **kwargs):
@@ -814,7 +926,7 @@ def test_downloader_falls_back_to_the_reddit_playlist(monkeypatch, fake_job):
         return {"extractor_key": "Generic", "title": "HLSPlaylist"}, "u1 - My video [abc].mp4"
 
     monkeypatch.setattr(downloader, "open_link", fake_open_link(calls, behave))
-    monkeypatch.setattr(reddit, "fetch_thread", lambda url, comment_limit=20: {"post": {
+    monkeypatch.setattr(reddit, "fetch_thread", lambda url, comment_limit=20, job=None: {"post": {
         **reddit.post_fields({"secure_media": {"reddit_video": VIDEO}}),
         "id": "abc", "title": "My video", "author": "u1", "thumbnail": "https://t", "video_duration": 30},
         "comments": []})
@@ -830,7 +942,7 @@ def test_downloader_reddit_without_playlist_keeps_the_first_error(monkeypatch, f
         raise ToolkitError("This site wants you to be logged in.")
 
     monkeypatch.setattr(downloader, "open_link", fake_open_link([], behave))
-    monkeypatch.setattr(reddit, "fetch_thread", lambda url, comment_limit=20: {"post": {
+    monkeypatch.setattr(reddit, "fetch_thread", lambda url, comment_limit=20, job=None: {"post": {
         "id": "abc", "title": "Text", "author": "u1"}, "comments": []})
     with pytest.raises(ToolkitError, match="logged in"):
         downloader.run(fake_job("https://www.reddit.com/r/s/comments/abc/t/"))
@@ -895,3 +1007,17 @@ def test_downloader_hands_the_real_link_for_other_sites(monkeypatch, fake_job):
     downloader.run(fake_job("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
     assert calls[0][0] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ" and "impersonate" not in calls[0][1]
     assert os.path.exists(settings.download_dir() / "a - T [x].mp4")
+
+
+def test_profile_page_uses_the_lower_case_name(monkeypatch):
+    seen = []
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            seen.append(url)
+            raise instagram.NET_ERRORS[0]("offline")
+
+    monkeypatch.setattr(instagram, "_new_session", lambda *a, **k: (FakeSession(), None))
+    assert instagram.profile_from_page("SomeOne") is None
+    assert seen and "someone" in seen[0] and "SomeOne" not in seen[0]
+

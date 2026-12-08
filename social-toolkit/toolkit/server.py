@@ -21,12 +21,13 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import ClientDisconnect
 
-from . import APP_NAME, __version__, analytics, describe, downloader, settings, transcripts, uploads, vision, \
-    whisper_engine
+from . import APP_NAME, __version__, analytics, applog, describe, downloader, ocr, settings, transcripts, uploads, \
+    vision, whisper_engine, ytdlp_utils
 from .jobs import JobManager
 from .platforms import BROWSER_UA, split_urls
-from .ytdlp_utils import deno_path, ffmpeg_path, ytdlp_version
+from .ytdlp_utils import ffmpeg_path, ytdlp_version
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 RUNNERS = {"transcript": transcripts.run, "download": downloader.run, "analytics": analytics.run,
@@ -126,7 +127,10 @@ async def upload_file(request: Request):
     """Save a video or audio file. The app sends the file itself as the body, with its name in X-File-Name,
     so even very large files are written straight to disk. A normal form upload (field "file") also works."""
     if request.headers.get("content-type", "").startswith("multipart/form-data"):
-        form = await request.form()
+        try:
+            form = await request.form()
+        except ClientDisconnect:
+            return _upload_stopped()
         file = form.get("file")
         if not hasattr(file, "read"):
             raise HTTPException(400, "No file was sent.")
@@ -167,9 +171,17 @@ async def upload_file(request: Request):
     except OSError as exc:
         writer.abort()
         raise _save_failed(exc) from exc
-    except BaseException:  # the browser went away mid-upload, or the app is stopping
+    except ClientDisconnect:  # the user stopped the upload or closed the page: nothing went wrong
+        writer.abort()
+        return _upload_stopped()
+    except BaseException:  # the app is stopping
         writer.abort()
         raise
+
+
+def _upload_stopped() -> JSONResponse:
+    """Nobody receives this answer (the browser has gone); it ends the request without an error in the log."""
+    return JSONResponse({"detail": "The upload was stopped."}, status_code=400)
 
 
 @app.delete("/api/upload/{upload_id}")
@@ -224,7 +236,13 @@ async def upload_cookies(file: UploadFile = File(...)):
         text = "# Netscape HTTP Cookie File\n" + text
     settings.ensure_dirs()
     settings.COOKIES_FILE.write_text(text, encoding="utf-8")
-    return settings.public_view()
+    return {**settings.public_view(), "login": await run_in_threadpool(ytdlp_utils.check_login)}
+
+
+@app.post("/api/cookies/check")
+async def check_cookies():
+    """Settings' "Check login" button: read the login now and say which sites it looks logged in to."""
+    return await run_in_threadpool(ytdlp_utils.check_login)
 
 
 @app.delete("/api/cookies")
@@ -239,17 +257,22 @@ def delete_cookies():
 @app.get("/api/status")
 def status():
     s = settings.load()
+    folder_problem = None
     try:
         folder, folder_ok = str(settings.download_dir()), True
-    except (OSError, ValueError):  # a drive that isn't connected, a file in the way…: the app still runs
+    except (OSError, ValueError) as exc:  # a drive that isn't connected, a file in the way…: the app still runs
         folder, folder_ok = s["download_dir"], False
+        if settings.is_mac_privacy_block(exc):
+            folder_problem = "mac_privacy"
     return {
         "app": APP_NAME,
         "version": __version__,
+        "platform": sys.platform,
         "ytdlp": ytdlp_version(),
         "ffmpeg": bool(ffmpeg_path()),
-        "js_runtime": bool(deno_path()),
+        "js_runtime": ytdlp_utils.js_runtime_available(),
         "local_ai": whisper_engine.local_available(),
+        "ocr": ocr.available(),
         "model_cached": whisper_engine.model_cached(s["whisper_model"]),
         "engine": s["transcribe_engine"],
         "claude_connector": _has_module("anthropic"),
@@ -257,8 +280,15 @@ def status():
         "describe_provider": s.get("describe_provider"),
         "download_dir": folder,
         "folder_ok": folder_ok,
+        "folder_problem": folder_problem,
         "python": sys.version.split()[0],
     }
+
+
+@app.get("/api/support-details")
+def support_details():
+    """Settings' "Copy details for support" button: versions and the end of the log, without keys or passwords."""
+    return {"text": applog.support_details(status())}
 
 
 def _claude_ready(s: dict) -> bool:

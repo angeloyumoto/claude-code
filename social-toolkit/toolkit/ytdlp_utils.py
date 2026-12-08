@@ -470,6 +470,11 @@ _NO_RETRY = re.compile(r"private|permission to view|login required|log ?in|age.?
 _youtube_login_until = 0.0  # after YouTube's bot check, YouTube gets the login first until then
 
 
+def _site(url: str) -> str:
+    """The site of a link handed to yt-dlp. Its own "tiktokuser:<secUid>" (a TikTok profile's videos) is TikTok."""
+    return "tiktok" if url.lower().startswith("tiktokuser:") else classify(url).platform
+
+
 def cookie_order(url: str) -> list[bool]:
     """With or without the login, for the first try and the retry.
 
@@ -478,7 +483,7 @@ def cookie_order(url: str) -> list[bool]:
     """
     if not login_configured():
         return [False]
-    if classify(url).platform == "youtube" and time.time() >= _youtube_login_until:
+    if _site(url) == "youtube" and time.time() >= _youtube_login_until:
         return [False, True]
     return [True, False]
 
@@ -564,7 +569,7 @@ def open_link(url: str, extra: dict | None = None, download: bool = False, notes
     """
     global _youtube_login_until
     done = done or (lambda ydl, info: info is not None)
-    platform = classify(url).platform
+    platform = _site(url)
     order = order or cookie_order(url)
     first = None  # (ydl, error, kind) of a first try that is worth retrying
     for index, with_login in enumerate(order):

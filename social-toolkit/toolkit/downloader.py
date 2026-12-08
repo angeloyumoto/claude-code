@@ -60,17 +60,25 @@ def file_entry(path: str, base: Path) -> dict:
     }
 
 
-def stream_share(info: dict, audio_only: bool) -> tuple[str, float, float]:
-    """What the file being downloaded is ("video" or "audio") and its stretch of the bar (start, span).
+def split_stream(d: dict) -> bool:
+    """Whether a progress hook's file is the video or the audio half of a download joined afterwards.
 
-    Separate video and audio streams download one after the other. The progress hook gets the stream being
-    downloaded (yt-dlp leaves out requested_formats), so its codecs tell which part it is. An audio-only
-    download (MP3) is a single stream.
+    yt-dlp names only those halves <name>.f<format_id>.<ext>. The codecs can't tell: a link that has only a
+    silent video, or only the sound, downloads that one stream as a single file.
     """
-    split = not audio_only and "none" in (info.get("vcodec"), info.get("acodec"))
-    if info.get("vcodec") == "none":
-        return "audio", *((0.87, 0.08) if split else (0.02, 0.93))
-    return "video", *((0.02, 0.85) if split else (0.02, 0.93))
+    format_id = (d.get("info_dict") or {}).get("format_id")
+    return bool(format_id) and os.path.splitext(d.get("filename") or "")[0].endswith(f".f{format_id}")
+
+
+def stream_share(d: dict) -> tuple[str, float, float]:
+    """What a progress hook's file is ("video" or "audio") and its stretch of the bar (start, span).
+
+    The two halves of a split download come one after the other, so each gets its own stretch.
+    """
+    part = "audio" if (d.get("info_dict") or {}).get("vcodec") == "none" else "video"
+    if not split_stream(d):
+        return part, 0.02, 0.93
+    return part, *((0.87, 0.08) if part == "audio" else (0.02, 0.85))
 
 
 def _videos(count: int) -> str:
@@ -105,7 +113,7 @@ def _reddit_playlist_download(job, url: str, extra: dict, notes: list, done, err
     through the app's Reddit connection (gallery-dl's way since its issue 8657). Returns (ydl, info), or raises
     the first error when this doesn't work either."""
     try:
-        post = reddit.fetch_thread(url, 0)["post"]
+        post = reddit.fetch_thread(url, 0, job=job)["post"]
     except JobCancelled:
         raise
     except ToolkitError:
@@ -166,7 +174,7 @@ def run(job) -> dict:
         if d.get("status") == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
             done = d.get("downloaded_bytes") or 0
-            part, start, span = stream_share(info, bool(audio_codec))
+            part, start, span = stream_share(d)
             bits = [f"{prefix}Downloading {part}"]
             if total:
                 frac = min(done / total, 1.0)

@@ -25,13 +25,14 @@ import statistics
 import subprocess
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 
 import yt_dlp
 
 from . import captions, ocr, settings, sounds, transcripts, uploads, vision, whisper_engine
 from . import frames as framelib
-from .downloader import file_entry
+from .downloader import file_entry, split_stream
 from .errors import ToolkitError, friendly
 from .jobs import JobCancelled
 from .platforms import PLATFORM_NAMES, classify, ytdlp_url
@@ -246,16 +247,15 @@ def _clean_language(value: str) -> str:
 
 # --------------------------------------------------------------------------- 1-2. the video and its words
 
-def _stream_share(info: dict) -> tuple[float, float, str]:
-    """The stretch of the download bar for the file being downloaded, and what it is.
+def _stream_share(d: dict) -> tuple[float, float, str]:
+    """The stretch of the download bar for a progress hook's file, and what it is.
 
-    Separate video and audio files download one after the other, so each gets its own stretch. yt-dlp hands the
-    progress hook the format being downloaded (without requested_formats): its codecs tell which part it is.
+    The two halves of a split download come one after the other, so each gets its own stretch (see split_stream).
     """
-    audio = info.get("vcodec") == "none"
-    two = audio or info.get("acodec") == "none"
-    lo, hi = (0.85, 1.0) if audio else (0.1, 0.85 if two else 1.0)
-    return lo, hi, "the audio" if audio else "the video"
+    audio = (d.get("info_dict") or {}).get("vcodec") == "none"
+    if not split_stream(d):
+        return 0.1, 1.0, "the audio" if audio else "the video"
+    return (0.85, 1.0, "the audio") if audio else (0.1, 0.85, "the video")
 
 
 def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
@@ -271,7 +271,7 @@ def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
         if transcripts.is_caption_download(d):
             return
         if d.get("status") == "downloading":
-            lo, hi, what = _stream_share(d.get("info_dict") or {})
+            lo, hi, what = _stream_share(d)
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
             if total:
                 frac = min((d.get("downloaded_bytes") or 0) / total, 1.0)
@@ -442,12 +442,35 @@ def _said_between(segments: list[dict], start: float, end: float) -> list[dict]:
     return [s for s in segments if s["end"] > start and s["start"] < end]
 
 
+# Thai, Lao, Myanmar, Khmer, Japanese kana and Chinese characters: written without spaces between words.
+_NO_SPACES = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+def _speech_tokens(text: str) -> list[str]:
+    """A transcript line in the pieces that can go to different moments: its words, and in a language written
+    without spaces each character (with its accent marks). Joined together they give the line back."""
+    tokens: list[str] = []
+    for space, word in re.findall(r"(\s*)(\S+)", text):
+        if not _NO_SPACES.search(word):
+            tokens.append(space + word)
+            continue
+        tokens.append(space + word[0])
+        for before, ch in zip(word, word[1:]):
+            # (Myanmar and Khmer stack the letter after U+1039 and U+17D2 under the one before)
+            if unicodedata.category(ch)[0] != "M" and before not in "\u1039\u17d2" and (
+                    _NO_SPACES.match(ch) or (ch.isalnum() and _NO_SPACES.match(before))):
+                tokens.append(ch)
+            else:  # an accent mark, punctuation or the rest of a word in another alphabet stays with what's before
+                tokens[-1] += ch
+    return tokens
+
+
 def _attach_speech(moments: list[dict], segments: list[dict]) -> None:
     """Give each moment the words said during it.
 
     A transcript line that runs over several moments (speech-to-text lines are often 5-15 s long) is split
     between them by time: each moment gets the share of the words that matches its share of the line, with "…"
-    where the line goes on in the next moment.
+    where the line goes on in the next moment. A line that can't be split (one word) goes where most of it is.
     """
     for m in moments:
         m["speech"] = []
@@ -465,10 +488,10 @@ def _attach_speech(moments: list[dict], segments: list[dict]) -> None:
             share = min(b, m["end"]) - max(a, m["start"])
             if share > 0 or j == first:
                 over.append((j, max(share, 0.0)))
-        words = seg["text"].split()
+        words = _speech_tokens(seg["text"])
         total = sum(x for _, x in over)
         if len(over) < 2 or total <= 0 or len(words) < 2:
-            moments[over[0][0]]["speech"].append(seg["text"])
+            moments[max(over, key=lambda o: o[1])[0]]["speech"].append(seg["text"])  # a tie: the earlier one
             continue
         done, cut = 0.0, 0
         pieces = []
@@ -476,7 +499,7 @@ def _attach_speech(moments: list[dict], segments: list[dict]) -> None:
             done += x
             end = round(len(words) * done / total)
             if end > cut:
-                pieces.append((j, " ".join(words[cut:end])))
+                pieces.append((j, "".join(words[cut:end]).strip()))
                 cut = end
         for n, (j, text) in enumerate(pieces):
             text = ("…" if n else "") + text + ("…" if n + 1 < len(pieces) else "")
@@ -520,7 +543,7 @@ class _Context:
 
     def add_people(self, people) -> None:
         self.part += 1
-        for p in people or []:
+        for p in _entries(people):
             if isinstance(p, str) and ":" in p:  # "Person A: man in a grey hoodie"
                 p = dict(zip(("label", "description"), (x.strip() for x in p.split(":", 1))))
             if not isinstance(p, dict):
@@ -563,7 +586,7 @@ class _Run:
         self.cuts_covered = "each cut"  # the cuts with a frame of their own, from _cuts_covered()
         self.sounds: list[dict] = []  # measured in the audio: {start, end, label}
         self.audio_path: str | None = None  # the soundtrack, for an AI that can listen to it
-        self.audio_refused = 0  # parts the AI wouldn't take with their sound
+        self.audio_refused: set[int] = set()  # parts the AI wouldn't take with their sound but described without it
 
 
 def _batch_parts(run: _Run, batch, first_index: int, part_no: int, span, audio: bool = True) -> list:
@@ -622,7 +645,8 @@ def _soundtrack(path: str, workdir: str) -> str | None:
     out = os.path.join(workdir, "sound.mp3")
     try:
         subprocess.run([ffmpeg_path() or "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0:a:0",
-                        "-vn", "-af", sounds.SYNC_TO_VIDEO, "-ac", "1", "-ar", "16000", "-b:a", "32k", out],
+                        "-vn", "-af", sounds.SYNC_TO_VIDEO, "-ac", "1", "-ar", "16000", "-b:a", "32k", out,
+                        *sounds.keep_video_clock(path)],
                        check=True, capture_output=True, timeout=1800, creationflags=_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -653,8 +677,10 @@ def _describe_batch(run: _Run, batch, first_index: int, part_no: int, span, dept
         answer = _ask(run.provider, run.system, parts, MOMENT_SCHEMA, run.job, run.usage)
     except vision.Declined as exc:
         if any(kind == "audio" for kind, _ in parts):  # e.g. Gemini won't take some songs: try without the sound
-            run.audio_refused += 1
-            return _describe_batch(run, batch, first_index, part_no, span, depth, audio=False)
+            moments = _describe_batch(run, batch, first_index, part_no, span, depth, audio=False)
+            if not all(m.get("_missing") for m in moments):  # declined again: its own note says so
+                run.audio_refused.add(part_no)  # a part split in two still counts once
+            return moments
         run.notes.append(f"{clock(span[0])}–{clock(span[1])} wasn't described: the AI declined it ({exc}).")
         run.ctx.last = None
         return [_placeholder(first_index, "the AI declined this part.")]
@@ -847,18 +873,31 @@ def _summary(run: _Run, moments: list[dict], language: str) -> dict | None:
         return None
 
 
+def _entries(value) -> list:
+    """The entries of a list the AI was asked for, whatever it sent instead: one entry, or a text with one entry
+    per line or between semicolons (a text isn't taken letter by letter)."""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, str):  # not split at commas: "a red mug, white" is one item
+        return [x.strip() for x in re.split(r"[\n;]+", value) if x.strip()]
+    return []
+
+
 def _clean_summary(raw: dict | None) -> dict | None:
     if not raw:
         return None
     people = []
-    for p in raw.get("people") or []:
+    for p in _entries(raw.get("people")):
         if isinstance(p, dict) and _text(p.get("label")):
             people.append({"label": _text(p.get("label")), "description": _text(p.get("description"))})
         elif isinstance(p, str) and ":" in p:  # "Person A: man in a grey hoodie"
             label, _, description = p.partition(":")
-            people.append({"label": label.strip(), "description": description.strip()})
+            if label.strip():
+                people.append({"label": label.strip(), "description": description.strip()})
     key = []
-    for k in raw.get("key_moments") or []:
+    for k in _entries(raw.get("key_moments")):
         if not isinstance(k, dict):
             continue
         t = _seconds(k.get("time"))
@@ -867,7 +906,7 @@ def _clean_summary(raw: dict | None) -> dict | None:
         key.append({"time": max(0.0, t), "what": _text(k.get("what"))})
     key.sort(key=lambda k: k["time"])
     b_roll = []
-    for b in raw.get("b_roll") or []:
+    for b in _entries(raw.get("b_roll")):
         if not isinstance(b, dict) or not _text(b.get("shows")):
             continue
         t = _seconds(b.get("time"))
@@ -875,7 +914,7 @@ def _clean_summary(raw: dict | None) -> dict | None:
                        "search_terms": _text(b.get("search_terms"))})
     b_roll.sort(key=lambda b: b["time"] if b["time"] is not None else float("inf"))
     items = []
-    for it in raw.get("items") or []:
+    for it in _entries(raw.get("items")):
         if isinstance(it, str):
             it = {"item": it}
         if not isinstance(it, dict) or not _text(it.get("item")):
@@ -915,15 +954,24 @@ def _output_dir(title: str, ident: str | None) -> Path:
     return folder
 
 
-_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|])")
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|~&$])")
+# Web links and email addresses: Markdown viewers link them by themselves, and a backslash in one would show and
+# break the link. Not in the middle of a word ("awww.so"): viewers don't link that.
+_MD_LINK = re.compile(r"(?<![A-Za-z0-9])(?:(?i:https?://)|www\.)[^\s<>]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
 def _md(text) -> str:
-    """AI-written text, safe to put in Markdown: its * _ < [ and so on show as themselves."""
-    text = _MD_SPECIAL.sub(r"\\\1", str(text or ""))
-    # A line that starts like a heading, a list item or a numbered list ("1. ") stays a plain line.
-    text = re.sub(r"^(\s*)([#+\-])(?=\s|$)", r"\1\\\2", text, flags=re.M)
-    return re.sub(r"^(\s*\d+)([.)])(?=\s|$)", r"\1\\\2", text, flags=re.M)
+    """AI-written text, safe to put in Markdown: its * _ < [ ~ & and so on show as themselves, links stay links."""
+    # One line: a line of its own inside a field could start a code block, a rule or a heading ("~~~", "---", "===").
+    text = re.sub(r"\s*[\r\n]\s*", " / ", str(text or "").strip())
+    out, last = [], 0
+    for link in _MD_LINK.finditer(text):
+        out += [_MD_SPECIAL.sub(r"\\\1", text[last:link.start()]), link.group()]
+        last = link.end()
+    text = "".join(out) + _MD_SPECIAL.sub(r"\\\1", text[last:])
+    # Text that starts like a heading, a list item or a numbered list ("1. ") stays plain text.
+    text = re.sub(r"^([#+\-=])", r"\\\1", text)
+    return re.sub(r"^(\d+)([.)])(?=\s|$)", r"\1\\\2", text)
 
 
 def to_text(r: dict, markdown: bool = False) -> str:
@@ -1249,8 +1297,8 @@ def run(job) -> dict:
         cost = provider.cost(usage) if provider is not None and usage else None
         if run_info is not None and run_info.audio_path:
             if run_info.audio_refused:
-                notes.append(f"{provider.label} wouldn't take the sound of {run_info.audio_refused} part(s) (this "
-                             "happens with some songs), so those parts were described without hearing it.")
+                notes.append(f"{provider.label} wouldn't take the sound of {len(run_info.audio_refused)} part(s) "
+                             "(this happens with some songs), so those parts were described without hearing it.")
         elif provider is not None and info["has_audio"]:
             notes.append("The AI didn't hear the sound itself: " + (
                 "music and sound effects were named by a sound recognizer on this computer (its names are best "

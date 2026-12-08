@@ -15,6 +15,7 @@ import csv
 import hashlib
 import importlib.util
 import os
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -35,10 +36,14 @@ SR = 16000
 # trimmed copy, some phone and screen recordings): ffmpeg would start at the first sound, so every time would be
 # early by that gap. This fills the gap (and any gap later on) with silence.
 SYNC_TO_VIDEO = "aresample=async=1:first_pts=0"
+# Kinds of file where ffmpeg's 0:00 is the start of the first stream it reads, not of the whole file (MPEG-TS:
+# .ts .m2ts .mts; MPEG-PS: .mpg .vob; Ogg): see keep_video_clock().
+OWN_CLOCK_FORMATS = {"mpegts", "mpeg", "ogg"}
 BLOCK = 0.1  # seconds per loudness block
 SILENCE_DB, SILENCE_MIN = -45.0, 0.7  # quieter than this (dB below full scale) for this long is a silence
-# A sudden loud sound: the loudness over 0.4 s jumps this much above the usual level of the 2 s before it, to
-# at least HIT_MIN_DB, after sound (not after a silence: that's just the sound starting again).
+# A sudden loud sound: the loudness over 0.4 s jumps this much above the usual level of the sound in the 2 s
+# before it, to at least HIT_MIN_DB, after sound (not when half of those 2 s or more were silent: that's just the
+# sound starting again).
 HIT_RISE_DB, HIT_MIN_DB, HIT_LOOKBACK, HIT_GAP = 10.0, -30.0, 2.0, 1.0
 TAG_WINDOW, TAG_HOP, TAG_BATCH = 2.0, 1.0, 32  # the classifier hears 2 s at a time, every second, 32 at once
 # Music counts from this likelihood (lower under speech, where the classifier hears it less), genre and mood from
@@ -240,7 +245,7 @@ def _start_tagger():
         if not _model_intact():
             _forget_model()
             return None, "the sound recognizer's files were damaged (they'll be downloaded again next time)"
-        return None, "the sound recognizer couldn't start on this computer"
+        return None, "the sound recognizer couldn't start on this computer (restarting the app may fix it)"
 
 
 def _model_intact() -> bool:
@@ -264,6 +269,30 @@ def _forget_model() -> None:
 
 # --------------------------------------------------------------------------- one pass over the soundtrack
 
+def keep_video_clock(path: str) -> list[str]:
+    """What to add after a soundtrack decode's own output (with SYNC_TO_VIDEO) so that its 0:00 is the video's.
+
+    In OWN_CLOCK_FORMATS ffmpeg counts from the first stream it reads, so with only the sound read, a sound that
+    starts after the picture would start at 0:00. Reading the picture along (into nothing) keeps the video's 0:00.
+    Other kinds of file need nothing, and reading their picture would only cost time.
+    """
+    return ["-map", "0:v:0?", "-c", "copy", "-f", "null", "-"] if _formats(path) & OWN_CLOCK_FORMATS else []
+
+
+def _formats(path: str) -> set[str]:
+    """ffmpeg's names for the kind of file ({"mpegts"}, {"mov", "mp4", "m4a", …}); empty when it can't tell."""
+    ffmpeg = ffmpeg_path()
+    if not ffmpeg:
+        return set()
+    try:
+        proc = subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-i", path], capture_output=True, timeout=60,
+                              creationflags=_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    m = re.search(rb"Input #0, ([\w,]+), from", proc.stderr or b"")
+    return set(m.group(1).decode("ascii").split(",")) if m else set()
+
+
 def _block_db(x):
     blocks = len(x) // int(SR * BLOCK)
     if blocks < 1:
@@ -284,7 +313,7 @@ def analyse(path: str, duration: float | None = None, job=None, progress=(0.0, 1
     if not ffmpeg:
         raise ToolkitError("ffmpeg is missing, so the sound can't be measured.")
     cmd = [ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-i", path, "-map", "0:a:0", "-vn",
-           "-af", SYNC_TO_VIDEO, "-ac", "1", "-ar", str(SR), "-f", "f32le", "pipe:1"]
+           "-af", SYNC_TO_VIDEO, "-ac", "1", "-ar", str(SR), "-f", "f32le", "pipe:1", *keep_video_clock(path)]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                             creationflags=_NO_WINDOW)
     stop = threading.Event()
@@ -321,7 +350,7 @@ def analyse(path: str, duration: float | None = None, job=None, progress=(0.0, 1
             probs = tagger.batch(batch)
         except Exception:  # noqa: BLE001 - e.g. out of memory: the levels go on without it
             applog.exception("The sound recognizer stopped")
-            tagger, problem = None, "the sound recognizer stopped partway through"
+            tagger, problem = None, "the sound recognizer stopped partway through (describing the video again may work)"
             windows.clear()  # half a video's music would read as no music in the rest
             return
         for k, p in enumerate(probs):
@@ -400,8 +429,10 @@ def level_cues(levels: list[float]) -> list[dict]:
     back = int(HIT_LOOKBACK / BLOCK)
     last_hit = -1e9
     for i in range(back, len(momentary)):
-        usual = float(np.median(momentary[i - back: i]))
-        if usual <= SILENCE_DB or momentary[i] < HIT_MIN_DB or momentary[i] - usual < HIT_RISE_DB:
+        # The silent moments aren't part of the usual level: a median of half silence and half sound lands in
+        # between, and the sound itself would then look like a jump a second after it starts.
+        heard = [m for m in momentary[i - back: i] if m > SILENCE_DB]
+        if len(heard) * 2 <= back or momentary[i] < HIT_MIN_DB or momentary[i] - np.median(heard) < HIT_RISE_DB:
             continue
         t = max(0.0, (i - 3) * BLOCK)
         if t - last_hit >= HIT_GAP:

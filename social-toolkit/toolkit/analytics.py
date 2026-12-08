@@ -549,7 +549,7 @@ def best_hours(items: list[dict]) -> list[dict]:
 
 def reddit_post(job, link) -> dict:
     job.update(0.2, "Fetching the Reddit post…")
-    p = reddit.fetch_thread(link.url, comment_limit=0)["post"]
+    p = reddit.fetch_thread(link.url, comment_limit=0, job=job)["post"]
     age_hours = (time.time() - p["created"]) / 3600 if p.get("created") else None
     metrics = [
         _metric("Upvotes", p.get("score")),
@@ -593,13 +593,13 @@ def reddit_listing(job, link, opts, limit, user: bool) -> dict:
     job.update(0.05, "Loading Reddit…")
     notes: list[str] = []
     if user:
-        about = reddit.user_about(name)
+        about = reddit.user_about(name, job)
         params["sort"] = sort
         posts = reddit.listing(f"/user/{name}/submitted.json", limit, params, job)
         profile = {"name": about["name"], "url": about["url"], "avatar": about["icon"],
                    "followers": about["followers"], "karma": about["karma"], "description": about["description"]}
     else:
-        about = reddit.subreddit_about(name)
+        about = reddit.subreddit_about(name, job)
         posts = reddit.listing(f"/r/{name}/{sort}.json", limit, params, job)
         profile = {"name": about["name"], "subtitle": about["title"], "url": about["url"], "avatar": about["icon"],
                    "followers": about["subscribers"], "online": about["active"],

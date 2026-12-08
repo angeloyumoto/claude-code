@@ -56,18 +56,25 @@ def sound_media(tmp_path_factory):
 # --------------------------------------------------------------------------- download progress (#0)
 
 def test_download_bar_has_a_stretch_for_video_and_for_audio():
-    # What yt-dlp hands the progress hook for each file: the format being downloaded, without requested_formats.
-    video_part = {"vcodec": "avc1.4d401f", "acodec": "none", "format_id": "136"}
-    audio_part = {"vcodec": "none", "acodec": "mp4a.40.2", "format_id": "140"}
-    single = {"vcodec": "avc1", "acodec": "mp4a.40.2", "format_id": "18"}
+    # What yt-dlp hands the progress hook for each file. The two halves of a split download are named
+    # <name>.f<format_id>.<ext>; a single file (an MP3 download too) keeps its own name.
+    def hook(filename, **info):
+        return {"status": "downloading", "filename": filename, "info_dict": info}
+
+    video_part = hook("/d/video.f136.mp4", vcodec="avc1.4d401f", acodec="none", format_id="136", ext="mp4")
+    audio_part = hook("/d/video.f140.m4a", vcodec="none", acodec="mp4a.40.2", format_id="140", ext="m4a")
+    single = hook("/d/video.mp4", vcodec="avc1", acodec="mp4a.40.2", format_id="18", ext="mp4")
+    lone_audio = hook("/d/u - song [1].m4a", vcodec="none", acodec="mp4a.40.2", format_id="140", ext="m4a")
     assert describe._stream_share(video_part) == (0.1, 0.85, "the video")
     assert describe._stream_share(audio_part) == (0.85, 1.0, "the audio")
     assert describe._stream_share(single) == (0.1, 1.0, "the video")
-    assert describe._stream_share({}) == (0.1, 1.0, "the video")  # codecs unknown: one file
-    assert downloader.stream_share(video_part, False) == ("video", 0.02, 0.85)
-    assert downloader.stream_share(audio_part, False) == ("audio", 0.87, 0.08)
-    assert downloader.stream_share(single, False) == ("video", 0.02, 0.93)
-    assert downloader.stream_share(audio_part, True) == ("audio", 0.02, 0.93)  # an MP3 download is one stream
+    assert describe._stream_share(lone_audio) == (0.1, 1.0, "the audio")
+    assert describe._stream_share({}) == (0.1, 1.0, "the video")  # nothing known: one file
+    assert downloader.stream_share(video_part) == ("video", 0.02, 0.85)
+    assert downloader.stream_share(audio_part) == ("audio", 0.87, 0.08)
+    assert downloader.stream_share(single) == ("video", 0.02, 0.93)
+    assert downloader.stream_share(lone_audio) == ("audio", 0.02, 0.93)
+    assert downloader.stream_share({}) == ("video", 0.02, 0.93)
 
 
 # --------------------------------------------------------------------------- speech status (#12)
@@ -174,7 +181,10 @@ def test_markdown_fields_are_list_items_and_ai_text_is_escaped():
     assert "- **Sound:** Whoosh\n- **Said:** \"hi\"" in md
     plain = describe.to_text(_result())
     assert "What happens: *new* drop_2024" in plain  # the .txt keeps the text as it is
-    assert describe._md("1. first\n2) second\n- dash\n#tag") == "1\\. first\n2\\) second\n\\- dash\n#tag"
+    assert describe._md("1. first") == "1\\. first" and describe._md("2) second") == "2\\) second"
+    assert describe._md("- dash") == "\\- dash" and describe._md("#tag") == "\\#tag"
+    # A field is one line in the .md: a line of its own inside it could start a list, a heading or a code block.
+    assert describe._md("1. first\n2) second\n- dash\n#tag") == "1\\. first / 2) second / - dash / #tag"
 
 
 # --------------------------------------------------------------------------- summary: items and sound (#20)
@@ -562,7 +572,8 @@ def test_a_recognizer_that_cannot_start_keeps_the_silences_and_loud_sounds(sound
     monkeypatch.setattr(sounds, "Tagger", Broken)
     levels = sound_media["long"].parent / "levels.mp4"
     r = sounds.analyse(str(levels), 8.0, fake_job())
-    assert r["tagged"] is False and r["tag_problem"] == "the sound recognizer couldn't start on this computer"
+    assert r["tagged"] is False
+    assert r["tag_problem"] == "the sound recognizer couldn't start on this computer (restarting the app may fix it)"
     assert [c["kind"] for c in r["sounds"]] == ["silence", "loud"]
     assert sounds.model_ready()  # its files are fine: nothing to download again
     assert "DLL load failed" in applog.log_path().read_text(encoding="utf-8")  # the details are in the log
@@ -571,7 +582,8 @@ def test_a_recognizer_that_cannot_start_keeps_the_silences_and_loud_sounds(sound
     cues, tagged = describe._measure_sounds(fake_job(), str(levels), 8.0, notes)
     assert [c["kind"] for c in cues] == ["silence", "loud"] and tagged is False
     assert notes == ["Music and sound effects weren't identified because the sound recognizer couldn't start on "
-                     "this computer. Silences and sudden loud sounds were still measured."]
+                     "this computer (restarting the app may fix it). Silences and sudden loud sounds were still "
+                     "measured."]
 
 
 @needs_numpy
@@ -609,7 +621,8 @@ def test_a_recognizer_that_stops_partway_keeps_measuring(tmp_path, fake_job, fak
     monkeypatch.setattr(fake_tagger, "batch", batch)
     how, r = _within(20, lambda: sounds.analyse(str(wav), 70.0, fake_job()))
     assert how == "returned", r
-    assert r["tagged"] is False and r["tag_problem"] == "the sound recognizer stopped partway through"
+    assert r["tagged"] is False
+    assert r["tag_problem"] == "the sound recognizer stopped partway through (describing the video again may work)"
     assert calls == [32, 32]  # 33 s and 65 s in; then no more
     # Not "Sound 400" for the first half only; the silence in the last 2 s was still measured.
     assert [(c["kind"], c["start"]) for c in r["sounds"]] == [("silence", pytest.approx(68.0, abs=0.15))]
@@ -791,3 +804,309 @@ def test_more_cuts_than_room_keeps_the_long_shot_and_says_which_cuts_got_a_frame
     assert m and 0 < int(m.group(1)) < int(m.group(2)) == len(r["cuts"])
     told = f"plus one right after {m.group(1)} of the {m.group(2)} cuts. The other cuts have no frame of their own"
     assert told in provider.contexts[0] and "right after each cut" not in provider.contexts[0]
+
+
+# --------------------------------------------------------------------------- fourth review: Describe
+
+from test_describe import FRAME_RE  # noqa: E402
+
+
+class PickyListener(ListeningProvider):
+    """A listening AI that turns some requests down: answer(with_sound, frame_numbers) gives "declined", "garbled"
+    or None (described)."""
+
+    def __init__(self, answer):
+        super().__init__()
+        self.answer = answer
+        self.requests: list[tuple[bool, list[int]]] = []
+
+    def generate(self, system, parts, schema, max_tokens, job=None):
+        if "moments" in schema["properties"]:
+            with_sound = any(k == "audio" for k, _ in parts)
+            numbers = [int(m.group(1)) for k, v in parts if k == "text" and (m := FRAME_RE.match(v))]
+            self.requests.append((with_sound, numbers))
+            what = self.answer(with_sound, numbers)
+            if what == "declined":
+                raise vision.Declined("SAFETY")
+            if what == "garbled":
+                raise vision.BadOutput("garbled")
+        return super().generate(system, parts, schema, max_tokens, job)
+
+
+def test_a_part_declined_with_and_without_its_sound_is_not_called_described(sound_media, fake_job, monkeypatch,
+                                                                             speech):
+    provider = use_provider(monkeypatch, PickyListener(lambda with_sound, numbers: "declined"))
+    r, _, _ = describe_upload(fake_job, sound_media["levels"], provider="gemini")
+    assert provider.requests == [(True, [1, 2, 3, 4]), (False, [1, 2, 3, 4])]  # with its sound, then without
+    assert [m["missing"] for m in r["moments"]] == [True]
+    assert any("00:00–00:08 wasn't described: the AI declined it (SAFETY)." in n for n in r["notes"])
+    assert not any("wouldn't take the sound" in n for n in r["notes"])  # it wasn't described without it either
+
+
+def test_a_part_split_in_two_and_described_without_its_sound_counts_once(sound_media, fake_job, monkeypatch, speech):
+    def answer(with_sound, numbers):  # the whole part comes back cut off, then each half is turned down
+        return ("garbled" if len(numbers) > 2 else "declined") if with_sound else None
+
+    provider = use_provider(monkeypatch, PickyListener(answer))
+    r, _, _ = describe_upload(fake_job, sound_media["levels"], provider="gemini")
+    assert provider.requests == [(True, [1, 2, 3, 4]), (True, [1, 2]), (False, [1, 2]), (True, [3, 4]),
+                                 (False, [3, 4])]
+    assert len(r["moments"]) == 4 and not any(m["missing"] for m in r["moments"])
+    assert any("wouldn't take the sound of 1 part(s)" in n for n in r["notes"])
+
+
+def test_markdown_keeps_each_field_in_its_place_and_links_working():
+    r = _result(summary={"overview": "A cooking video.\n==="})
+    r["moments"][0].update(on_screen_text="CHAPTER 1\n~~~ the beginning ~~~", action="BIG\n---\nsmall",
+                           objects="~so cozy~ | ~~SALE~~ | Fish &amp; Chips &copy; | $5-$10",
+                           people="www.myshop.com/summer_sale | https://x.com/a_b_c | hello_jane@gmail.com")
+    md = describe.to_text(r, markdown=True)
+    timeline = md.split("## Timeline\n", 1)[1].splitlines()
+    assert all(not line or line.startswith(("### ", "- **")) for line in timeline)  # nothing spilled out of a moment
+    assert "- **On-screen text:** CHAPTER 1 / \\~\\~\\~ the beginning \\~\\~\\~\n" in md
+    assert "- **What happens:** BIG / --- / small\n" in md
+    assert "\\~so cozy\\~ \\| \\~\\~SALE\\~\\~ \\| Fish \\&amp; Chips \\&copy; \\| \\$5-\\$10" in md
+    # Viewers link these by themselves; a backslash in one would show and break the link.
+    assert "- **People:** www.myshop.com/summer_sale \\| https://x.com/a_b_c \\| hello_jane@gmail.com\n" in md
+    assert "## Summary\nA cooking video. / ===\n" in md  # not a heading
+    assert describe._md("---") == "\\---" and describe._md("===") == "\\===" and describe._md(None) == ""
+    assert describe._md("awww._so_") == "awww.\\_so\\_"  # not a link in the middle of a word: no italics
+    assert describe._md("詳しくはhttps://x.com/a_b") == "詳しくはhttps://x.com/a_b"
+    plain = describe.to_text(r)
+    assert "On-screen text: CHAPTER 1\n~~~ the beginning ~~~" in plain  # the .txt keeps the lines as they are
+
+
+def test_speech_in_languages_written_without_spaces_is_shared_out_by_time():
+    def said(segments, bounds=((0, 2.9), (2.9, 5), (5, 8), (8, 12))):
+        moments = [{"start": a, "end": b} for a, b in bounds]
+        describe._attach_speech(moments, segments)
+        return [m["speech"] for m in moments]
+
+    line = "今日はとても良い天気ですね、みんなで公園に行きましょう"
+    assert said([{"start": 2.8, "end": 11.0, "text": line}]) == [
+        "", "今日はとても良…", "…い天気ですね、みんな…", "…で公園に行きましょう"]
+    line = "今天天气很好，我们一起去公园吧"
+    pieces = said([{"start": 2.8, "end": 11.0, "text": line}])
+    assert pieces[0] == "" and all(pieces[1:]) and "".join(p.strip("…") for p in pieces) == line
+    assert said([{"start": 4.9, "end": 6.0, "text": "Yeah."}]) == ["", "", "Yeah.", ""]  # where most of it is
+    assert said([{"start": 6.0, "end": 6.0, "text": "嗯"}, {"start": 20, "end": 21, "text": "あ"}]) == [
+        "", "", "嗯", "あ"]  # no length: where it starts; after the last moment: in the last one
+    # Thai and Khmer marks stay on their letter; a word in another alphabet stays whole; nothing is lost
+    assert describe._speech_tokens("ดีมาก") == ["ดี", "ม", "า", "ก"]
+    assert describe._speech_tokens("សួស្តី") == ["សួ", "ស្តី"]
+    assert describe._speech_tokens("今日はYouTubeで") == ["今", "日", "は", "YouTube", "で"]
+    assert "".join(describe._speech_tokens(" a  b 今日")) == " a  b 今日" and describe._speech_tokens("") == []
+
+
+def test_summary_lists_sent_as_text_or_one_entry_are_not_read_letter_by_letter():
+    s = describe._clean_summary({"overview": "o", "items": "a red mug, laptop\nNike shoes",
+                                 "people": "Person A: man in a hoodie; : ",
+                                 "key_moments": {"time": "0:05", "what": "mug"}, "b_roll": True})
+    assert [i["item"] for i in s["items"]] == ["a red mug, laptop", "Nike shoes"]
+    assert s["people"] == [{"label": "Person A", "description": "man in a hoodie"}]
+    assert s["key_moments"] == [{"time": 5.0, "what": "mug"}] and s["b_roll"] == []
+    s = describe._clean_summary({"overview": "o", "people": [":", " : x"], "items": 5})
+    assert s["people"] == [] and s["items"] == []
+    # nothing usable in the summary's people: the people seen in the moments are listed, not "- : "
+    text = describe.to_text(_result(summary=s, people=[{"label": "Person B", "description": "grey hoodie"}]))
+    assert "PEOPLE\n- Person B: grey hoodie\n" in text and "- : " not in text
+    ctx = describe._Context()
+    ctx.add_people("Person A: man; Person B: woman")
+    ctx.add_people(True)
+    assert ctx.people == {"Person A": "man", "Person B": "woman"}
+
+
+# --------------------------------------------------------------------------- review 3 (#8): links with one stream
+
+import contextlib  # noqa: E402
+
+from toolkit import ytdlp_utils  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def streams(tmp_path_factory):
+    """Formats like a site's separate streams: a silent video and the sound, each a file of its own."""
+    if not ffmpeg_path():
+        pytest.skip("ffmpeg is not available")
+    d = tmp_path_factory.mktemp("streams")
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=d=2:s=160x120:r=10", *H264, str(d / "video.mp4"))
+    _ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "aac", str(d / "audio.m4a"))
+    return {"video": {"format_id": "v", "url": (d / "video.mp4").as_uri(), "ext": "mp4", "vcodec": "avc1.4d400c",
+                      "acodec": "none"},
+            "audio": {"format_id": "a", "url": (d / "audio.m4a").as_uri(), "ext": "m4a", "vcodec": "none",
+                      "acodec": "mp4a.40.2"}}
+
+
+def _link_with(monkeypatch, formats: list[dict]) -> None:
+    """Any link offers just `formats`. yt-dlp's choice between them, the download and the progress hooks are real."""
+    real_make_ydl = ytdlp_utils.make_ydl
+
+    @contextlib.contextmanager
+    def make_ydl(extra=None, cookies=True):
+        with real_make_ydl({**(extra or {}), "enable_file_urls": True}, cookies) as ydl:
+            def extract_info(url, download=True, **kwargs):
+                info = {"id": "clip", "title": "Clip", "extractor": "generic", "extractor_key": "Generic",
+                        "webpage_url": url, "formats": [dict(f) for f in formats]}
+                return ydl.process_ie_result(info, download=download)
+
+            ydl.extract_info = extract_info
+            yield ydl
+
+    monkeypatch.setattr(ytdlp_utils, "make_ydl", make_ydl)
+
+
+def _bar_while_downloading(job) -> list[tuple[float, str]]:
+    """(where the bar is, what it says) each time it shows how much is downloaded; filled in as the job runs."""
+    seen: list[tuple[float, str]] = []
+    update = job.update
+
+    def noting(progress=..., stage=None):
+        update(progress, stage)
+        if stage and "%" in stage:
+            seen.append((job.progress, stage.split("…")[0]))
+
+    job.update = noting
+    return seen
+
+
+@pytest.mark.parametrize("parts, ends", [
+    (["video"], {"Downloading video": 0.95}),  # a silent clip (Imgur, a Reddit post without sound)
+    (["audio"], {"Downloading audio": 0.95}),  # only the sound (SoundCloud, a link straight to an .m4a)
+    (["video", "audio"], {"Downloading video": 0.87, "Downloading audio": 0.95}),  # joined afterwards
+])
+def test_download_bar_goes_the_whole_way_once_for_one_stream_or_two(streams, fake_job, monkeypatch, parts, ends):
+    _link_with(monkeypatch, [streams[p] for p in parts])
+    job = fake_job("https://example.com/clip", {"quality": "best"})
+    seen = _bar_while_downloading(job)
+    downloader.run(job)
+    bar = [at for at, _ in seen]
+    assert bar[0] < 0.2 and bar == sorted(bar)
+    assert {what: at for at, what in seen} == pytest.approx(ends, abs=0.001)  # where each file ends
+
+
+@pytest.mark.parametrize("parts, ends", [  # Describe's download fills 0.02-0.25 of its bar
+    (["video"], {"Downloading the video": 0.25}),
+    (["audio"], {"Downloading the audio": 0.25}),
+    (["video", "audio"], {"Downloading the video": 0.2155, "Downloading the audio": 0.25}),
+])
+def test_describe_download_bar_goes_the_whole_way_once_for_one_stream_or_two(streams, fake_job, monkeypatch,
+                                                                             tmp_path, parts, ends):
+    _link_with(monkeypatch, [streams[p] for p in parts])
+    job = fake_job("https://example.com/clip")
+    seen = _bar_while_downloading(job)
+    describe._download(job, "https://example.com/clip", str(tmp_path), "English", True)
+    bar = [at for at, _ in seen]
+    assert bar[0] < 0.1 and bar == sorted(bar)
+    assert {what: at for at, what in seen} == pytest.approx(ends, abs=0.001)
+
+
+def test_only_the_two_halves_of_a_split_download_count_as_split():
+    def hook(filename, format_id="137"):
+        return {"status": "downloading", "filename": filename, "info_dict": {"format_id": format_id, "ext": "mp4"}}
+
+    assert downloader.split_stream(hook("/d/u - clip [x].f137.mp4"))
+    assert downloader.split_stream(hook("C:\\Videos\\clip [x].fhls-720p__main_.mp4", "hls-720p__main_"))
+    assert not downloader.split_stream(hook("/d/u - clip [x].mp4"))  # one file: a silent clip, a song
+    assert not downloader.split_stream(hook("/d/u - a.f137.b [x].mp4"))  # only right before the extension
+    assert not downloader.split_stream(hook("/d/u - clip [x].mp4", "137+140"))  # ffmpeg fetching both at once
+    assert not downloader.split_stream(hook("/d/video.f.mp4", None)) and not downloader.split_stream({})
+
+
+# --------------------------------------------------------------------------- the video's clock everywhere (#4)
+
+@pytest.fixture(scope="module")
+def late_sound(sound_media, tmp_path_factory):
+    """Sound starting 2 s after a 10 s picture: the levels soundtrack (silence 3-5 s, a bang at 6.5 s) in a .ts
+    and an .mpg file, where ffmpeg counts from the first stream it reads, and a quiet start then a voice-like
+    tone from 4 s (6 s in the video) in an .mp4."""
+    d = tmp_path_factory.mktemp("late_sound")
+    wav = str(sound_media["long"].parent / "levels.wav")
+
+    def picture(fps):
+        return ["-f", "lavfi", "-i", f"testsrc=d=10:s=160x120:r={fps}", "-itsoffset", "2"]
+
+    _ffmpeg(*picture(10), "-i", wav, "-map", "0:v", "-map", "1:a", *H264, "-c:a", "aac", "-f", "mpegts",
+            str(d / "late.ts"))
+    _ffmpeg(*picture(25), "-i", wav, "-map", "0:v", "-map", "1:a", "-c:v", "mpeg2video", "-c:a", "mp2",
+            "-f", "mpeg", str(d / "late.mpg"))
+    voice = "aevalsrc='if(lt(t,4),0.01,0.3)*sin(2*PI*300*t)':s=16000:d=8"
+    _ffmpeg(*picture(10), "-f", "lavfi", "-i", voice, "-map", "0:v", "-map", "1:a", *H264, "-c:a", "aac",
+            str(d / "speaks_late.mp4"))
+    return {p.name: str(p) for p in d.iterdir()}
+
+
+def _first_sound_above(samples, level: float) -> float:
+    return float(sounds.np.nonzero(sounds.np.abs(samples) > level)[0][0]) / 16000
+
+
+def _samples_of(mp3: str):
+    raw = subprocess.run([ffmpeg_path(), "-v", "error", "-i", mp3, "-ac", "1", "-ar", "16000", "-f", "f32le",
+                          "pipe:1"], capture_output=True, check=True).stdout
+    return sounds.np.frombuffer(raw[: len(raw) // 4 * 4], dtype="<f4")
+
+
+@needs_numpy
+@pytest.mark.parametrize("name", ["late.ts", "late.mpg"])
+def test_late_sound_in_ts_and_mpg_files_keeps_the_videos_times(late_sound, tmp_path, name):
+    path = late_sound[name]
+    assert sounds.keep_video_clock(path)  # the picture is read along: its start is the video's 0:00
+    r = sounds.analyse(path, 10.0, tag=False)
+    near = lambda t: pytest.approx(t, abs=0.15)  # noqa: E731
+    assert [(c["kind"], c["start"], c["end"]) for c in r["sounds"]] == [
+        ("silence", 0.0, near(2.0)), ("silence", near(5.0), near(7.0)), ("loud", near(8.2), near(8.7))]
+    # Gemini's soundtrack and both kinds of AI transcription hear the bang at 8.5 s of the video too.
+    gemini = _samples_of(describe._soundtrack(path, str(tmp_path)))
+    api = _samples_of(whisper_engine.compress_for_api(path, str(tmp_path))[0])
+    for samples in (gemini, api, whisper_engine._samples(path)):
+        assert _first_sound_above(samples, 0.5) == pytest.approx(8.5, abs=0.1)
+
+
+@needs_numpy
+def test_the_transcript_of_late_sound_uses_the_videos_clock_like_the_sound_cues(late_sound, fake_job, monkeypatch,
+                                                                                tmp_path):
+    from types import SimpleNamespace
+
+    class Model:  # stands in for faster-whisper: one line, starting a moment before the voice as Whisper's do
+        def transcribe(self, audio, task, vad_filter, beam_size):
+            start = _first_sound_above(audio, 0.15) - 0.1
+            line = SimpleNamespace(start=start, end=start + 1.5, text=" Hello there.")
+            return iter([line]), SimpleNamespace(duration=len(audio) / 16000, language="en")
+
+    monkeypatch.setattr(whisper_engine, "local_available", lambda: True)
+    monkeypatch.setattr(whisper_engine, "_get_model", lambda name: Model())
+    path = late_sound["speaks_late.mp4"]
+    assert sounds.keep_video_clock(path) == []  # an .mp4 counts from the file's start already: nothing more to read
+    r = whisper_engine.transcribe(path, job=fake_job())
+    assert r["segments"][0]["start"] == pytest.approx(5.9, abs=0.05) and r["duration"] == pytest.approx(10.0, abs=0.1)
+    api = _samples_of(whisper_engine.compress_for_api(path, str(tmp_path))[0])
+    assert _first_sound_above(api, 0.15) == pytest.approx(6.0, abs=0.05)  # the Groq / OpenAI engines: same clock
+
+    # The levels hear the voice start as a sudden loud sound; with the transcript on the same clock it is known
+    # to be someone starting to speak, and goes.
+    cues = sounds.analyse(path, 10.0, tag=False)["sounds"]
+    assert [c["start"] for c in cues if c["kind"] == "loud"] == [pytest.approx(5.7, abs=0.15)]
+    assert [c["kind"] for c in sounds.name_hits(cues, [s["start"] for s in r["segments"]])] == ["silence"]
+
+
+@needs_numpy
+def test_whisper_on_this_computer_stops_reading_the_sound_on_cancel(sound_media, fake_job, ffmpeg_runs):
+    from toolkit.jobs import JobCancelled
+
+    job = fake_job()
+    job.cancel()
+    how, what = _within(10, lambda: whisper_engine._samples(str(sound_media["long"]), job))
+    assert how == "raised" and isinstance(what, JobCancelled)
+    assert ffmpeg_runs and all(p.poll() is not None for p in ffmpeg_runs)  # not left stuck on a full pipe
+    with pytest.raises(ToolkitError, match="The sound in this file couldn't be read"):
+        whisper_engine._samples(str(sound_media["silent_film"]))
+
+
+@needs_numpy
+def test_sound_starting_after_a_silence_is_not_a_sudden_loud_sound_a_second_later():
+    # Sound that starts 2 s in (as late sound is padded): a quieter block as it comes in, then a steady tone.
+    # Half of the 2 s before 3 s is silence and half is the tone; that's not the tone jumping up.
+    assert [c["kind"] for c in sounds.level_cues([-120.0] * 19 + [-42.9] + [-21.0] * 40)] == ["silence"]
+    # A bang a second after a short pause in speech still counts.
+    speech = [-25.0, -22.0, -28.0, -24.0] * 5
+    levels = speech * 2 + [-120.0] * 5 + speech[:10] + [-5.0] * 3 + speech
+    assert [c["start"] for c in sounds.level_cues(levels) if c["kind"] == "loud"] == [pytest.approx(5.2, abs=0.11)]

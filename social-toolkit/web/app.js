@@ -151,12 +151,12 @@
     upload: (p, form) => call('POST', p, form, true),
   };
 
-  function toast(msg) {
+  function toast(msg, ms = 2400) {
     const t = $('#toast');
     t.textContent = msg;
     t.classList.add('show');
     clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => t.classList.remove('show'), 2400);
+    toast.timer = setTimeout(() => t.classList.remove('show'), ms);
   }
 
   async function copyText(text) {
@@ -458,6 +458,7 @@
       pill.classList.toggle('warn', warnings.length > 0);
       $('.label', pill).textContent = warnings[0] || 'Ready';
       pill.title = warnings.length ? warnings.join('\n') + '\nSee Settings for details.' : `Ready · yt-dlp ${STATUS.ytdlp}`;
+      browserOptions();
     } catch { setOnline(false); }
   }
   function setOnline(ok) {
@@ -717,6 +718,7 @@
             h('span', null, icon('check'), r.files.length === 1 ? 'Saved' : `${r.files.length} files saved`)),
           h('h3', null, h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', text: r.title })))),
       files,
+      (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(n => h('li', { text: n }))) : null,
       h('div', { class: 'toolbar' }, h('span', { class: 'grow' }), btn('Remove from list', () => removeDownload(entry), 'btn small ghost')));
     $$('.meta svg', card).forEach(s => s.classList.add('ok-icon'));
   }
@@ -737,6 +739,11 @@
     if (!isNum(sec)) return '–';
     const whole = Math.floor(sec + 1e-6), tenth = Math.floor((sec - whole) * 10 + 1e-6);
     return fmt.dur(whole) + (tenth > 0 ? '.' + tenth : '');
+  }
+  // ". Text on screen: A | B" for a frame's label, when the text reader found words in it ('' otherwise).
+  function onScreenWords(frame) {
+    const words = (Array.isArray(frame && frame.ocr) ? frame.ocr : []).filter(w => typeof w === 'string' && w.trim());
+    return words.length ? '. Text on screen: ' + words.join(' | ') : '';
   }
   const money = usd => (usd < 0.01 ? '< $0.01' : '$' + (usd < 10 ? usd.toFixed(2) : usd.toFixed(0)));
   const oneDecimal = x => nf.format(Math.round(x * 10) / 10); // 4, or 6.7 when not whole
@@ -925,15 +932,15 @@
       const frames = m.frames || [];
       const first = frames[0];
       const strip = frames.length > 1 ? h('div', { class: 'strip' },
-        frames.slice(1, 9).map(f => h('a', { href: f.url, target: '_blank', rel: 'noopener', title: 'Frame at ' + vClock(f.t) },
-          h('img', { src: f.url, alt: 'Frame at ' + vClock(f.t), loading: 'lazy' }))),
+        frames.slice(1, 9).map(f => h('a', { href: f.url, target: '_blank', rel: 'noopener', title: 'Frame at ' + vClock(f.t) + onScreenWords(f) },
+          h('img', { src: f.url, alt: 'Frame at ' + vClock(f.t) + onScreenWords(f), loading: 'lazy' }))),
         frames.length > 9 && h('span', { class: 'muted small', text: `+${frames.length - 9}` })) : null;
       const fields = h('dl', { class: 'fields' }, V_FIELDS.filter(([k]) => m[k]).map(([k, label]) =>
         [h('dt', { text: label }), h('dd', { class: k === 'on_screen_text' ? 'onscreen' : null, text: m[k] })]).flat());
       const el = h('section', { class: 'moment' + (tall ? ' tall' : ''), 'data-start': m.start },
         h('div', { class: 'shot' },
-          first && h('a', { href: first.url, target: '_blank', rel: 'noopener', title: 'Open this frame full size' },
-            h('img', { src: first.url, alt: 'Frame at ' + vClock(first.t), loading: 'lazy' })),
+          first && h('a', { href: first.url, target: '_blank', rel: 'noopener', title: 'Open this frame full size' + onScreenWords(first) },
+            h('img', { src: first.url, alt: 'Frame at ' + vClock(first.t) + onScreenWords(first), loading: 'lazy' })),
           strip),
         h('div', { class: 'body' },
           h('div', { class: 'when' },
@@ -1040,13 +1047,21 @@
     const soundRows = (Array.isArray(r.sounds) ? r.sounds : []).filter(x => x && isNum(x.start) && x.label);
     const sounds = timedSection(soundRows.map(x => [jumpBtn(x.start, isNum(x.end) ? `${vClock(x.start)}–${vClock(x.end)}` : vClock(x.start)), x.label]),
       'Sounds', soundRows.length <= 12);
+    // Text read from the frames themselves (null when the text reader didn't run).
+    const textRows = (Array.isArray(r.on_screen_text) ? r.on_screen_text : [])
+      .filter(x => x && isNum(x.start) && typeof x.text === 'string' && x.text.trim());
+    const onScreen = timedSection(textRows.map(x => [
+      jumpBtn(x.start, isNum(x.end) && x.end > x.start ? `${vClock(x.start)}–${vClock(x.end)}` : vClock(x.start)),
+      h('div', { class: 'read-text' }, h('span', { text: x.text }),
+        btn('Copy', () => copyText(x.text), 'btn small ghost', 'copy', { 'aria-label': 'Copy the text: ' + x.text }))]),
+    'On-screen text, word for word', textRows.length <= 12);
 
     // ---- full transcript
     const transcript = segs.length ? h('details', { class: 'section' },
       h('summary', null, h('span', { text: `Transcript: ${segs.length} lines` })),
       h('div', { class: 'transcript', tabindex: '0' }, segs.map(sg => [timeLink(sg.start, `[${vClock(sg.start)}]`), sg.text + '\n']).flat())) : null;
 
-    entry.card.replaceChildren(...[top, notes, toolbar, summary, pacing, bRoll, items, sounds, timeline, transcript].filter(Boolean));
+    entry.card.replaceChildren(...[top, notes, toolbar, summary, pacing, bRoll, items, sounds, onScreen, timeline, transcript].filter(Boolean));
   }
 
   $('#v-clear').addEventListener('click', () => { for (const e of [...vCards.values()]) if (isFinal(e.job)) removeDescribe(e); });
@@ -1457,6 +1472,65 @@
     $('#s-cookie-remove').hidden = !s.cookies_file;
   }
 
+  // Windows locks away Chrome's, Edge's and Brave's logins (since 2024), so there they are shown but can't be
+  // picked, and Firefox moves up. Safari only exists on a Mac. An older app version doesn't say its system.
+  function browserOptions() {
+    const select = $('#s-browser');
+    const platform = STATUS && typeof STATUS.platform === 'string' ? STATUS.platform : null;
+    for (const o of select.options) {
+      if (o.dataset.label == null) o.dataset.label = o.text;
+      const locked = platform === 'win32' && ['chrome', 'edge', 'brave'].includes(o.value);
+      o.disabled = locked;
+      o.text = o.dataset.label + (locked ? ' (not on Windows)' : '');
+    }
+    const safari = $('option[value="safari"]', select);
+    if (safari) {
+      if (platform === 'darwin') safari.text = 'Safari (needs Mac permission)';
+      safari.hidden = safari.disabled = !!platform && platform !== 'darwin' && select.value !== 'safari';
+    }
+    const firefox = $('option[value="firefox"]', select);
+    if (platform === 'win32' && firefox && select.options[1] !== firefox) select.insertBefore(firefox, select.options[1]);
+    browserNotes();
+  }
+  // The notes under the menu follow the browser picked there.
+  function browserNotes() {
+    const value = $('#s-browser').value, platform = STATUS && STATUS.platform;
+    // The Windows note is only for Windows (an older app version doesn't say its system, so there it stays).
+    $('#s-windows-note').hidden = !!platform && platform !== 'win32';
+    $('#s-windows-note').classList.toggle('bad-note', platform === 'win32' && ['chrome', 'edge', 'brave'].includes(value));
+    $('#s-safari-note').hidden = !(platform === 'darwin' && value === 'safari');
+  }
+  $('#s-browser').addEventListener('change', () => { browserNotes(); showLogin(null); });
+
+  // What "Check login" found: one sentence, then (in red) what's wrong and what to do. null hides it.
+  function showLogin(report, error = '') {
+    const summary = report && typeof report.summary === 'string' ? report.summary : '';
+    const problem = error || (report && typeof report.problem === 'string' ? report.problem : '');
+    $('#s-cookie-summary').textContent = summary;
+    $('#s-cookie-summary').hidden = !summary;
+    $('#s-cookie-problem').textContent = problem;
+    $('#s-cookie-problem').hidden = !problem;
+    $('#s-cookie-result').hidden = !summary && !problem;
+  }
+  const OLD_SERVER = "Close the app and start it again with the Start file, then try again.";
+  // While a check runs the button stays focusable (a disabled button drops the keyboard focus); it just
+  // ignores more clicks.
+  let checkingLogin = false;
+  $('#s-cookie-check').addEventListener('click', async e => {
+    const button = e.currentTarget;
+    if (checkingLogin) return;
+    checkingLogin = true;
+    button.setAttribute('aria-disabled', 'true');
+    showLogin({ summary: 'Checking…' + (STATUS && STATUS.platform === 'darwin' ? ' If your Mac asks for your password, type it and click Always Allow.' : '') });
+    try {
+      // The browser picked here is saved first, so the check reads that one.
+      SETTINGS = await api.post('/api/settings', { cookies_browser: $('#s-browser').value });
+      showLogin(await api.post('/api/cookies/check'));
+    } catch (err) {
+      showLogin(null, /^not found$/i.test(err.message) ? "Couldn't check the login. " + OLD_SERVER : err.message);
+    } finally { checkingLogin = false; button.removeAttribute('aria-disabled'); }
+  });
+
   function fillSettings(s) {
     SETTINGS = s;
     $('#s-download-dir').value = s.download_dir || '';
@@ -1472,6 +1546,7 @@
     $('#s-ollama-model').value = s.ollama_model || '';
     $('#s-describe-lang').value = s.describe_language || 'English';
     $('#s-browser').value = s.cookies_browser || '';
+    browserOptions();
     fillCookies(s);
     if (!$('#s-lang').options.length) for (const o of $('#t-lang').options) $('#s-lang').append(new Option(o.text, o.value));
     $('#s-lang').value = s.transcript_language || 'en';
@@ -1544,11 +1619,14 @@
     const row = (label, ok, text) => [h('dt', { text: label }), h('dd', { class: ok === true ? 'badge-ok' : ok === false ? 'badge-warn' : null }, ok === true ? icon('check') : ok === false ? icon('alert') : null, text)];
     $('#s-status').replaceChildren(...[
       row('App version', null, STATUS.version),
-      STATUS.folder_ok === false ? row('Download folder', false, "Can't be used. Is the drive connected? Or choose another folder above.") : [],
-      row('Video engine (yt-dlp)', true, STATUS.ytdlp),
+      STATUS.folder_ok === false ? row('Download folder', false, STATUS.folder_problem === 'mac_privacy'
+        ? 'macOS is blocking the app from saving in this folder. Open System Settings > Privacy & Security > Files and Folders > Terminal (or the app you started Social Toolkit from) and turn on the folder you picked (Downloads Folder, Desktop Folder or Documents Folder), or choose another folder above.'
+        : "Can't be used. Is the drive connected? Or choose another folder above.") : [],
+      row('Video engine (yt-dlp)', true, STATUS.ytdlp && STATUS.ytdlp + (/dev/.test(STATUS.ytdlp) ? ' (nightly build)' : '')),
       row('Video converter (ffmpeg)', STATUS.ffmpeg, STATUS.ffmpeg ? 'Installed' : 'Missing: run the Start file again'),
-      row('YouTube helper (Deno)', STATUS.js_runtime, STATUS.js_runtime ? 'Installed' : 'Missing: some YouTube downloads may fail'),
+      row('YouTube helper', STATUS.js_runtime, STATUS.js_runtime ? 'Installed' : 'Missing: some YouTube downloads may fail'),
       row('AI transcriber', STATUS.local_ai, STATUS.local_ai ? 'Installed' : 'Not installed: use Groq/OpenAI, or run the Start file again'),
+      'ocr' in STATUS ? row('On-screen text reader', STATUS.ocr, STATUS.ocr ? 'Installed' : 'Not installed: the AI reads on-screen text by itself. Run the Start file again to install it') : [],
       row('AI model', STATUS.model_cached ? true : null, STATUS.model_cached ? 'Downloaded' : 'Downloads automatically the first time it is needed'),
       row('Claude connector', STATUS.claude_connector, STATUS.claude_connector ? 'Installed' : 'Missing: run the Start file again to describe videos with Claude'),
       row('Python', null, STATUS.python),
@@ -1611,12 +1689,38 @@
     if (!file) return;
     const form = new FormData();
     form.append('file', file);
-    try { SETTINGS = await api.upload('/api/cookies', form); fillCookies(SETTINGS); toast('cookies.txt saved'); }
+    try {
+      const { login, ...saved } = await api.upload('/api/cookies', form);
+      SETTINGS = saved;
+      fillCookies(saved);
+      showLogin(login || null); // what the file is logged in to (older versions don't say)
+      toast('cookies.txt saved');
+    }
     catch (err) { toast(err.message); }
   });
   $('#s-cookie-remove').addEventListener('click', async () => {
-    try { SETTINGS = await api.del('/api/cookies'); fillCookies(SETTINGS); toast('cookies.txt removed'); }
+    try { SETTINGS = await api.del('/api/cookies'); fillCookies(SETTINGS); showLogin(null); toast('cookies.txt removed'); }
     catch (err) { toast(err.message); }
+  });
+  $('#s-support').addEventListener('click', async () => {
+    const details = api.get('/api/support-details').then(d => {
+      if (typeof d.text !== 'string' || !d.text) throw new Error('Not Found');
+      return d.text;
+    });
+    try {
+      // Safari only copies during the click itself, so the text (still on its way) is handed over at once.
+      let copied = false;
+      if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ 'text/plain': details.then(t => new Blob([t], { type: 'text/plain' })) })]);
+          copied = true;
+        } catch { /* copied the older way below */ }
+      }
+      if (!copied) await copyText(await details);
+      toast('Copied. It includes the links of videos that failed, but not your keys, passwords or the name of your user folder.', 7000);
+    } catch (err) {
+      toast(/^not found$/i.test(err.message) ? "Couldn't collect the details. " + OLD_SERVER : err.message, 5000);
+    }
   });
 
   // ------------------------------------------------------------------ start up

@@ -670,7 +670,7 @@ def test_attach_speech_unit():
     moments = [{"start": 0.0, "end": 5.0}, {"start": 5.0, "end": 10.0}, {"start": 10.0, "end": 15.0}]
     describe._attach_speech(moments, [{"start": 9.0, "end": 12.0, "text": "c"}, {"start": 0.0, "end": 1.0, "text": "a"},
                                       {"start": 4.0, "end": 4.9, "text": "a2"}, {"start": 20, "end": 21, "text": "d"}])
-    assert [m["speech"] for m in moments] == ["a a2", "c", "d"]  # a one-word line stays whole, where it starts
+    assert [m["speech"] for m in moments] == ["a a2", "", "c d"]  # a one-word line stays whole, where most of it is
     describe._attach_speech([], [{"start": 0, "end": 1, "text": "x"}])  # nothing to attach to: no error
 
 

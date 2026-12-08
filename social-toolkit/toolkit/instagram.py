@@ -232,6 +232,7 @@ def parse_profile_page(html: str, username: str):
 
 def profile_from_page(username: str):
     """The profile from its public page, opened as a logged-out visitor (like instaloader 4.16), or None."""
+    username = username.lower()  # Instagram names are lower case; a capital redirects, which reads as the login page
     s, _ = _new_session()
     try:
         r = s.get(PAGE_URL.format(username=username), headers=PAGE_HEADERS, allow_redirects=False, timeout=20)
@@ -320,10 +321,14 @@ def fetch_profile(username: str, limit: int, job=None) -> tuple[dict, list[dict]
             if note:
                 notes.append(note)
         except ToolkitError as exc:
-            notes.append(f"Couldn't load older posts ({exc}). Showing the latest {len(items)}.")
-    elif wants_more:
+            notes.append(f"Couldn't load older posts ({exc}). Showing the latest {len(items)}." if items
+                         else f"Couldn't load the posts ({exc}).")
+    elif wants_more and items:
         notes.append(f"Instagram shows only the latest {len(items)} posts unless you're logged in. To scan more, "
                      "open Settings and pick the browser where you're logged into Instagram.")
+    elif wants_more and not about["private"]:  # the public page can have the profile's numbers but not its posts
+        notes.append("Couldn't read this profile's posts, only its numbers. To see the posts, open Settings and "
+                     "pick the browser where you're logged into Instagram.")
     return profile, items[:limit], notes
 
 

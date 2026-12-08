@@ -107,7 +107,7 @@ def test_reddit_listing_pages_until_limit(monkeypatch):
     pages = {None: ("t3_b", ["a1", "a2"]), "t3_b": (None, ["b1"])}
     seen = []
 
-    def fake_get_json(path, params):
+    def fake_get_json(path, params, job=None):
         seen.append(params.get("after"))
         after, ids = pages[params.get("after")]
         return {"data": {"after": after, "children": [{"kind": "t3", "data": {"id": i}} for i in ids]}}

@@ -126,7 +126,7 @@ select { padding-right: 28px; max-width: 100%; }
 label { font-size: 14px; }
 .options { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-top: 12px; }
 .options .field { display: flex; align-items: center; gap: 8px; color: var(--text-2); min-width: 0; max-width: 100%; }
-.options .field select { color: var(--text); }
+.options .field select { color: var(--text); min-width: 0; } /* a long option can't widen a phone screen */
 .check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
 .check input { width: 16px; height: 16px; accent-color: var(--accent-strong); margin: 0; }
 .options .spacer { flex: 1; }
@@ -140,6 +140,7 @@ button.btn, a.btn {
 }
 button.btn:hover, a.btn:hover { background: var(--surface-2); text-decoration: none; }
 button.btn:disabled { opacity: 0.5; cursor: default; }
+button.btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
 .btn.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; padding: 8px 18px; }
 .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .btn.small { font-size: 13px; padding: 4px 10px; border-radius: 7px; }
@@ -282,6 +283,9 @@ dl.time-rows { gap: 6px 14px; }
 dl.time-rows dt { white-space: nowrap; }
 .search-words { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 2px; font-size: 13px; }
 .search-words .terms { background: var(--surface-2); border-radius: 6px; padding: 1px 8px; overflow-wrap: anywhere; }
+/* A line of on-screen text with its Copy button; the text keeps its line breaks. */
+.read-text { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.read-text > span { white-space: pre-line; overflow-wrap: anywhere; }
 blockquote.speech { margin: 0; padding: 6px 12px; border-left: 3px solid var(--border-strong); color: var(--text-2); font-size: 14px; font-style: italic; }
 blockquote.speech .said { font-style: normal; font-weight: 600; }
 
@@ -368,12 +372,17 @@ details.desc p { white-space: pre-wrap; font-size: 14px; color: var(--text-2); m
 .radio-cards input { accent-color: var(--accent-strong); margin: 0 6px 0 0; }
 .radio-cards .t { font-weight: 600; display: flex; align-items: center; }
 .radio-cards .d { font-size: 13px; color: var(--text-2); }
-.status-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-size: 14px; margin: 0; }
+/* The values always keep at least 9em, so on a narrow phone the labels wrap instead of the values' words
+   being split; a single token too long even for that (a nightly version number) still wraps. */
+.status-list { display: grid; grid-template-columns: auto minmax(min(9em, 55%), 1fr); gap: 6px 16px; font-size: 14px; margin: 0; }
 .status-list dt { color: var(--text-2); }
-.status-list dd { margin: 0; display: flex; align-items: center; gap: 6px; }
-.status-list svg { width: 15px; height: 15px; }
+.status-list dd { margin: 0; display: flex; align-items: flex-start; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.status-list svg { width: 15px; height: 15px; flex: none; margin-top: 3px; } /* level with the first line of text */
 .badge-ok { color: var(--good-text); } .badge-warn { color: var(--text-2); }
 .save-bar { display: flex; gap: 10px; align-items: center; }
+.setting p.bad-note { color: var(--critical-text); }
+.login-check { display: grid; gap: 4px; }
+.login-check p { overflow-wrap: anywhere; }
 
 .empty { text-align: center; color: var(--text-2); padding: 28px 12px; font-size: 14px; }
 .platform-row { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--text-2); font-size: 13px; margin-top: 10px; }
@@ -383,6 +392,7 @@ details.desc p { white-space: pre-wrap; font-size: 14px; color: var(--text-2); m
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px);
   background: var(--text); color: var(--surface); padding: 9px 16px; border-radius: 8px; font-size: 14px;
   opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; z-index: 60;
+  width: max-content; max-width: min(560px, calc(100vw - 32px));
 }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 

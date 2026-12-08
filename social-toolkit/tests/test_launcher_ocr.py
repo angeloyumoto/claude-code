@@ -727,8 +727,8 @@ def test_support_details_have_the_versions_and_the_end_of_the_log():
         applog.exception("[job abc] describe failed for my-video.mp4")
     text = applog.support_details({"version": "1.0.0", "ytdlp": "2026.12.07.232651.dev0", "ffmpeg": True,
                                    "js_runtime": False, "local_ai": True, "ocr": False})
-    assert text.startswith("Social Toolkit 1.0.0\nVideo engine (yt-dlp): 2026.12.07.232651.dev0 (nightly)\n")
-    assert "ffmpeg: found" in text and "YouTube helper (Deno): missing" in text
+    assert text.startswith("Social Toolkit 1.0.0\nVideo engine (yt-dlp): 2026.12.07.232651.dev0 (nightly build)\n")
+    assert "ffmpeg: found" in text and "YouTube helper: missing" in text
     assert "On-screen text reader: not installed" in text and f"Python: {sys.version.split()[0]}" in text
     assert re.search(r"Last \d+ lines of the log:\n.*describe failed for my-video\.mp4", text)
     assert text.rstrip().endswith("ValueError: boom")

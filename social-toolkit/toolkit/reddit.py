@@ -13,7 +13,7 @@ import requests
 from . import settings
 from .errors import ToolkitError
 from .platforms import BROWSER_UA, classify, resolve_redirects
-from .ytdlp_utils import login_configured, login_jar, reddit_target
+from .ytdlp_utils import forget_login, login_configured, login_jar, reddit_target
 
 HOSTS = ("https://www.reddit.com", "https://old.reddit.com")
 # Reddit's "we don't know you" pages (it answers logged-out apps with these since mid-2026, yt-dlp PR 16839).
@@ -120,6 +120,14 @@ def login_note() -> str | None:
     return _client.note if _client is not None else None
 
 
+def _start_afresh() -> None:
+    """Set the connection up again on the next request, with the login read afresh: the user may log in now."""
+    global _client
+    with _client_lock:
+        _client = None
+    forget_login()
+
+
 def _wait_turn() -> None:
     """Keep Reddit requests a second apart across all jobs (the lock is held for the clock only)."""
     global _next_slot
@@ -129,6 +137,15 @@ def _wait_turn() -> None:
         _next_slot = slot + MIN_GAP
     if slot > now:
         time.sleep(slot - now)
+
+
+def _pause(job, seconds: float) -> None:
+    """Wait, but stop at once if the user presses Cancel."""
+    steps = max(1, int(seconds / 0.5))
+    for _ in range(steps):
+        if job is not None:
+            job.check_cancel()
+        time.sleep(seconds / steps)
 
 
 def _get(c: _Client, url: str, params: dict | None = None, accept: str = "application/json"):
@@ -177,7 +194,7 @@ def _is_block(r, data) -> bool:
     return r.status_code == 403 or (data is None and r.status_code == 200)
 
 
-def _fetch(c: _Client, url: str, params: dict):
+def _fetch(c: _Client, url: str, params: dict, job=None):
     """One Reddit JSON page: the data, or _BLOCKED. Raises ToolkitError for the other failures."""
     try:
         r = _get(c, url, params)
@@ -188,7 +205,7 @@ def _fetch(c: _Client, url: str, params: dict):
             except ValueError:
                 wait = None
             if wait is not None and wait <= 61:
-                time.sleep(wait)
+                _pause(job, wait)
                 r = _get(c, url, params)
     except NET_ERRORS as exc:
         raise ToolkitError(f"Couldn't reach Reddit: {exc}", "Check your internet connection and try again.") from exc
@@ -210,13 +227,20 @@ def _blocked_error(c: _Client) -> ToolkitError:
     if c.logged_in:
         return ToolkitError("Reddit blocked this request even with your login.",
                             "Turn off any VPN or work/school network, wait a few minutes and try again.")
+    if settings.COOKIES_FILE.exists():  # it wins over a browser login, so picking Firefox would change nothing
+        return ToolkitError("Reddit now only lets apps read posts for visitors it recognises.",
+                            "Your cookies.txt file has no Reddit login. Log in to Reddit in your browser, export "
+                            "the file again and upload it in Settings, then try again.")
     return ToolkitError("Reddit now only lets apps read posts for visitors it recognises.",
                         "Open Reddit in Firefox and log in (or just open any post), then choose Firefox in "
                         "Settings > Use my browser login and try again.")
 
 
-def get_json(path: str, params: dict | None = None, post_slug: str | None = None):
-    """GET a Reddit .json page. On a block page old.reddit.com is tried, then the other browser's look."""
+def get_json(path: str, params: dict | None = None, post_slug: str | None = None, job=None):
+    """GET a Reddit .json page. On a block page old.reddit.com is tried, then the other browser's look.
+
+    `job`, when given, lets Cancel stop a wait for Reddit's request limit.
+    """
     params = {"raw_json": 1, **(params or {})}
     c = client()
     for retry in (False, True):
@@ -224,9 +248,11 @@ def get_json(path: str, params: dict | None = None, post_slug: str | None = None
             c = client(other_browser=True)
         _warm_up(c, post_slug)
         for host in HOSTS:
-            data = _fetch(c, host + path, params)
+            data = _fetch(c, host + path, params, job)
             if data is not _BLOCKED:
                 return data
+    if not c.logged_in:  # the hint says to log in to Reddit and try again: that try must read the browser again
+        _start_afresh()
     raise _blocked_error(c)
 
 
@@ -329,9 +355,10 @@ def _comments(children: list, limit: int, depth: int, max_replies: int = 2) -> l
     return out
 
 
-def fetch_thread(url: str, comment_limit: int = 20) -> dict:
+def fetch_thread(url: str, comment_limit: int = 20, job=None) -> dict:
     pid = post_id(url)
-    data = get_json(f"/comments/{pid}.json", {"sort": "top", "limit": 100, "depth": 3}, post_slug=f"comments/{pid}")
+    data = get_json(f"/comments/{pid}.json", {"sort": "top", "limit": 100, "depth": 3}, post_slug=f"comments/{pid}",
+                    job=job)
     try:
         post = data[0]["data"]["children"][0]["data"]
     except (KeyError, IndexError, TypeError) as exc:
@@ -385,7 +412,7 @@ def listing(path: str, limit: int, params: dict | None = None, job=None, progres
         query = {"limit": min(100, limit - len(posts)), **(params or {})}
         if after:
             query["after"] = after
-        data = get_json(path, query)
+        data = get_json(path, query, job=job)
         page = [c["data"] for c in (data.get("data") or {}).get("children", []) if c.get("kind") == "t3"]
         posts.extend(page)
         after = (data.get("data") or {}).get("after")
@@ -398,8 +425,8 @@ def listing(path: str, limit: int, params: dict | None = None, job=None, progres
     return posts[:limit]
 
 
-def subreddit_about(name: str) -> dict:
-    data = get_json(f"/r/{name}/about.json").get("data") or {}
+def subreddit_about(name: str, job=None) -> dict:
+    data = get_json(f"/r/{name}/about.json", job=job).get("data") or {}
     if not data.get("display_name"):
         raise ToolkitError(f"Couldn't find r/{name}.")
     return {
@@ -415,8 +442,8 @@ def subreddit_about(name: str) -> dict:
     }
 
 
-def user_about(name: str) -> dict:
-    data = get_json(f"/user/{name}/about.json").get("data") or {}
+def user_about(name: str, job=None) -> dict:
+    data = get_json(f"/user/{name}/about.json", job=job).get("data") or {}
     if not data.get("name"):
         raise ToolkitError(f"Couldn't find u/{name}.")
     sub = data.get("subreddit") or {}

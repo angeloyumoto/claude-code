@@ -160,7 +160,7 @@ def test_instagram_profile_compares_by_likes_when_no_views(monkeypatch, fake_job
 
 
 def test_reddit_subreddit_listing(monkeypatch, fake_job):
-    monkeypatch.setattr(reddit, "subreddit_about", lambda name: {
+    monkeypatch.setattr(reddit, "subreddit_about", lambda name, job=None: {
         "name": f"r/{name}", "title": "Videos", "url": "https://www.reddit.com/r/videos/", "icon": None,
         "subscribers": 1000, "active": 50, "description": "d"})
     captured = {}
@@ -182,7 +182,7 @@ def test_reddit_subreddit_listing(monkeypatch, fake_job):
 
 
 def test_reddit_single_post(monkeypatch, fake_job):
-    monkeypatch.setattr(reddit, "fetch_thread", lambda url, comment_limit=0: {"post": {
+    monkeypatch.setattr(reddit, "fetch_thread", lambda url, comment_limit=0, job=None: {"post": {
         "id": "x", "title": "T", "author": "me", "subreddit": "pics", "score": 120, "upvote_ratio": 0.97,
         "num_comments": 30, "created": time.time() - 3600 * 24, "permalink": "https://www.reddit.com/r/pics/x/",
         "is_video": False, "body": "", "flair": "OC", "subreddit_subscribers": 99}, "comments": []})

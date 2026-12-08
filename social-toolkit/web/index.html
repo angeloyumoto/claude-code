@@ -225,7 +225,7 @@
             <option value="base">Base (fast)</option>
             <option value="small">Small (recommended)</option>
             <option value="medium">Medium (accurate, slow)</option>
-            <option value="large-v3-turbo">Large v3 Turbo (most accurate, slowest)</option>
+            <option value="large-v3-turbo">Large (best, slowest)</option>
           </select>
         </div>
         <div class="row" id="s-groq-row">
@@ -295,7 +295,7 @@
 
       <div class="card setting">
         <h2>Use my browser login</h2>
-        <p>Instagram, Facebook and some YouTube videos only work when you're logged in. The app can borrow the login from a browser on this computer. Nothing is sent anywhere except to that site.</p>
+        <p>Instagram, Facebook, Reddit and some YouTube videos only work when you're logged in. The app can borrow the login from a browser on this computer. Nothing is sent anywhere except to that site.</p>
         <div class="row">
           <label class="field" for="s-browser">Browser</label>
           <select id="s-browser">
@@ -304,8 +304,16 @@
             <option value="safari">Safari</option><option value="brave">Brave</option><option value="opera">Opera</option>
             <option value="vivaldi">Vivaldi</option><option value="chromium">Chromium</option>
           </select>
+          <button type="button" class="btn small" id="s-cookie-check">Check login</button>
         </div>
-        <p class="small">On Windows, Chrome and Edge lock their login data while open. Firefox works best, or upload a <b>cookies.txt</b> file (from a browser extension such as "Get cookies.txt LOCALLY"; export only the sites you need).</p>
+        <div class="login-check" id="s-cookie-result" aria-live="polite" hidden>
+          <p id="s-cookie-summary"></p>
+          <p class="bad-note" id="s-cookie-problem" hidden></p>
+        </div>
+        <p class="small">Used for Instagram, Facebook and Reddit, and for YouTube only when a video needs a login (age-restricted, members-only or a robot check). Reddit works best with Firefox: log in to Reddit in Firefox, then pick Firefox here.</p>
+        <p class="small" id="s-safari-note" hidden>Safari needs a one-time Mac permission: open System Settings &gt; Privacy &amp; Security &gt; Full Disk Access, turn on Terminal (or the app you started Social Toolkit from), then close the Terminal window and start the app again. Full Disk Access is broad, so you can pick Firefox or Chrome instead.</p>
+        <p class="small" id="s-windows-note">On Windows, Chrome, Edge and Brave lock away their logins so no other app can read them, even when they're closed (a security feature added in 2024). Use Firefox instead: install it, log in to Instagram, YouTube or the site you need there once, then pick Firefox here. You can keep using Chrome for everything else.</p>
+        <p class="small" id="s-cookies-txt-note">You can also upload a <b>cookies.txt</b> file instead (from a browser extension such as "Get cookies.txt LOCALLY"; export only the sites you need).</p>
         <div class="row">
           <input type="file" id="s-cookie-file" accept=".txt,text/plain" hidden>
           <button type="button" class="btn" id="s-cookie-upload">Upload cookies.txt</button>
@@ -342,6 +350,9 @@
       <div class="card setting">
         <h2>About this computer's setup</h2>
         <dl class="status-list" id="s-status"></dl>
+        <div class="row">
+          <button type="button" class="btn small" id="s-support">Copy details for support</button>
+        </div>
       </div>
     </div>
   </section>

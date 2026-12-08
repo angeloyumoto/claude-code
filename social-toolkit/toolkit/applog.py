@@ -107,11 +107,11 @@ def support_details(status: dict) -> str:
     found = {True: "found", False: "missing"}
     lines = [
         f"Social Toolkit {status.get('version', '?')}",
-        f"Video engine (yt-dlp): {ytdlp}" + (" (nightly)" if "dev" in ytdlp else ""),
+        f"Video engine (yt-dlp): {ytdlp}" + (" (nightly build)" if "dev" in ytdlp else ""),
         f"Python: {sys.version.split()[0]} ({platform.machine() or '?'})",
         f"System: {platform.platform(terse=True)}",
         f"ffmpeg: {found.get(bool(status.get('ffmpeg')))}",
-        f"YouTube helper (Deno): {found.get(bool(status.get('js_runtime')))}",
+        f"YouTube helper: {found.get(bool(status.get('js_runtime')))}",
         f"Free AI transcriber: {'installed' if status.get('local_ai') else 'not installed'}",
     ]
     if "ocr" in status:

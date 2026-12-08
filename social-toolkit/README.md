@@ -89,15 +89,20 @@ You get the whole video written out as a timeline of moments. Each moment has it
 | **Items** | objects, products, places, logos, graphics |
 | **On-screen text** | every caption, title and sign, copied word for word |
 | **Editing** | cuts, transitions, zooms, effects, caption style |
+| **Sound** | music, sound effects, silences and sudden loud sounds during that moment |
 | **Said** | the transcript lines spoken during that moment |
 
 On top there is a summary: what the video is about, the hook (first seconds), the people, the settings,
-the visual style and the key moments (click one to jump to it in the timeline). Each moment shows the frames
+the items and products, the sound, the visual style and the key moments (click one to jump to it in the
+timeline). Below it: the **pacing** (cuts per minute, the longest shots), **B-roll and stock footage ideas**
+with search words, a **Sounds** timeline and the **On-screen text** word for word. Each moment shows the frames
 the AI looked at (click to see them full size), has its own **Copy** button, and the timeline can be searched.
 
 Everything is also saved in `Downloads/Social Toolkit/Video descriptions/<video title>/`: `description.txt`,
-`description.md`, `description.srt` (the descriptions as subtitles, handy in an editor), `description.json`
-and a `frames` folder with every frame, named by its time.
+`description.md`, `description.srt` (the descriptions as subtitles, handy in an editor), `shot list.csv`
+(one row per moment, opens in Excel or Google Sheets), `A-V script.html` (a two-column script: what's seen
+next to what's heard), `description.json` and a `frames` folder with every frame, named by its time. The
+shot list and the A/V script also have download buttons on the result.
 
 - **Detail**: *Standard* looks at a frame every 2 seconds plus every cut (up to 150 frames, so long videos are
   spread out). *High* is every second (up to 300), *Maximum* every half second (up to 600). More detail means
@@ -111,7 +116,10 @@ and a `frames` folder with every frame, named by its time.
   fills in the on-screen text itself. Every description also lists the text on a timeline ("On-screen text").
   It reads English and other languages written with the Latin alphabet best; for other scripts the AI reads
   the text by itself.
-- The AI sees still frames and reads the transcript. It doesn't hear sounds or music, so those aren't described.
+- **Sound**: a small sound recognizer on this computer listens to the whole video and marks music, sound
+  effects, silences and sudden loud sounds with their times (the first time, it downloads about 48 MB). The AI
+  gets that list with each part of the video. **Gemini** also hears the sound itself (you can turn that off in
+  Settings); Claude, OpenAI and Ollama see frames and read the transcript and the sound list.
 
 ### Download
 
@@ -168,7 +176,7 @@ the video you're describing are sent, and only to the AI you pick.
 | AI | Cost | Setup |
 |---|---|---|
 | **Claude** (recommended) | Paid per use. With Claude Opus 5.5 at *Standard* detail, roughly $0.30 for a 1-minute Short and about $1 for a 10-minute video. *Sonnet* costs about half, *Haiku* much less. The exact cost is shown after each video. | Sign in once with Anthropic's `ant auth login` tool, or paste an API key from [platform.claude.com](https://platform.claude.com/settings/keys) (this needs a Console account with credit; it's separate from a claude.ai subscription). |
-| **Gemini** | Free tier with a limit per minute (the app waits and carries on when asked to slow down), or paid. | Free key from [aistudio.google.com](https://aistudio.google.com/apikey). |
+| **Gemini** | Free tier with a limit per minute (the app waits and carries on when asked to slow down), or paid. The only one that also hears the sound (*Let Gemini listen to the sound too* in Settings). | Free key from [aistudio.google.com](https://aistudio.google.com/apikey). |
 | **OpenAI** | Paid per use. | The same OpenAI key as for transcription. |
 | **Ollama** | Free and private: runs on your computer. Slow without a strong graphics card, and less detailed. | Install [Ollama](https://ollama.com), then run `ollama pull qwen3-vl` once. |
 | **No AI** | Free. | Nothing to set up. |
@@ -186,6 +194,7 @@ can put your Google account at risk and often get fewer video qualities.
   need, and pick Firefox in Settings (you can keep using Chrome for everything else). Or:
 - Upload a **cookies.txt** file: install a browser extension such as *Get cookies.txt LOCALLY*, open
   Instagram (or the site you need) while logged in, export, and upload the file in Settings.
+- Press **Check login** to see which sites the app finds you logged in to. Reddit works best with Firefox.
 - Your login only goes to the site it belongs to. Using a spare account for heavy Instagram scanning is wise:
   scanning hundreds of profiles in a row can get an account temporarily limited.
 
@@ -208,9 +217,9 @@ The free quota covers thousands of videos a day.
 - **Private accounts and deleted posts.**
 - **Facebook pages and profiles** (single Facebook videos and reels work).
 - **Exact numbers on old posts can lag**: platforms round big numbers (e.g. "1.2M") and update counts with a delay.
-- **Video descriptions don't cover sound**: the AI sees frames and reads the transcript; music and sound effects
-  aren't described. Something that appears and disappears between two frames can be missed (use *High* or
-  *Maximum* detail for fast edits).
+- **Sound is described roughly**: the sound recognizer names common sounds (music, applause, a whoosh, a dog…)
+  but not which song is playing, and only Gemini actually hears the audio. Something that appears and
+  disappears between two frames can be missed (use *High* or *Maximum* detail for fast edits).
 - **Recognizing people**: descriptions say what people look like, but never who they are from their face.
 
 Please download only what you have the right to use, and respect each platform's terms. The app is for
@@ -226,7 +235,7 @@ Most errors show a plain explanation and a suggestion right under them. Common o
 |---|---|
 | "Sign in to confirm you're not a bot" (YouTube) | Settings → Use my browser login → pick your browser. |
 | Instagram says login required, or only 12 posts | Settings → Use my browser login (or upload cookies.txt). |
-| Reddit "only lets apps read posts for visitors it recognises" | Open Reddit in Firefox and log in (or just open a post), then Settings → Use my browser login → Firefox. The app asks Reddit one thing at a time; heavy use of a logged-in account carries a small risk. |
+| Reddit "only lets apps read posts for visitors it recognises" | Open Reddit in Firefox and log in (or just open a post), then Settings → Use my browser login → Firefox. If you use a cookies.txt file, log in to Reddit, export the file again and upload it in Settings. The app asks Reddit one thing at a time; heavy use of a logged-in account carries a small risk. |
 | "Could not copy Chrome cookie database" or "Failed to decrypt with DPAPI" (Windows) | Chrome, Edge and Brave logins can't be read on Windows, even with the browser closed. Log in with Firefox and pick it in Settings, or upload a cookies.txt file. |
 | "Operation not permitted" with Safari (Mac) | System Settings → Privacy & Security → Full Disk Access → turn on Terminal, then start the app again. Or pick Firefox or Chrome in Settings. |
 | "This content isn't available, try again later" (YouTube) | YouTube is limiting your connection for up to an hour after many videos. Wait, then do fewer at once. |
@@ -239,6 +248,10 @@ Most errors show a plain explanation and a suggestion right under them. Common o
 | Ollama isn't found | Start the Ollama app, and check the address in Settings (normally `http://127.0.0.1:11434`). |
 | A description has parts marked "Not described" | The AI declined or garbled that part; the notes on the card say which. Try again, or try another AI. |
 | The app won't start after updating Python | Delete the `.venv` folder inside `social-toolkit` and start again. |
+
+Still stuck? Settings → *About this computer's setup* → **Copy details for support** copies the app's
+versions and the last lines of its log (no keys or passwords), ready to paste into a message to whoever
+is helping you.
 | The black window says "Unzip the whole folder first" | Right-click the zip file, choose **Extract All**, then open `Start-Windows.bat` inside the extracted folder. |
 | The browser didn't open | Open the address shown in the black window, e.g. `http://127.0.0.1:8765`. |
 
@@ -259,9 +272,12 @@ To start completely fresh, delete the `data` folder (this removes your settings,
   for the newest stable release.
 - When something fails, the technical details go to `data/logs/app.log` (keys and passwords left out, and
   your home folder written as `~`, since its name is often yours).
-- Describe video: ffmpeg picks frames in one pass (a fixed interval plus scene cuts), they're sent to the AI in
-  batches of up to 20 with the matching transcript lines, a running summary and the list of people seen so far,
-  and the AI answers in a fixed JSON format. A final request writes the overall summary.
+- Describe video: ffmpeg picks frames in one pass (a fixed interval plus measured scene cuts, within the
+  detail's frame limit), they're sent to the AI in batches of up to 20 with the matching transcript lines, the
+  measured sounds, the on-screen text read by [RapidOCR](https://github.com/RapidAI/RapidOCR), a running
+  summary and the list of people seen so far, and the AI answers in a fixed JSON format. A final request
+  writes the overall summary. Sounds are tagged with the CED-mini AudioSet model (via onnxruntime) and the
+  loudness of the audio.
 - Run the tests: `pip install -r requirements-dev.txt`, then `pytest`.
 - Your settings are in `data/settings.json`, a saved login file (if you upload one) in `data/cookies.txt`,
   and AI models in `data/models`. Don't share the `data` folder: it contains your keys and login.

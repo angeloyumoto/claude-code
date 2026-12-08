@@ -14,6 +14,7 @@ import requests
 
 from . import settings
 from .errors import ToolkitError
+from .sounds import SYNC_TO_VIDEO, keep_video_clock
 from .ytdlp_utils import ffmpeg_path
 
 API_ENGINES = {
@@ -143,7 +144,7 @@ def _transcribe_locked(path, name, job, translate, lo, hi) -> dict:
                            "model in Settings.") from exc
     _set(job, lo, "Transcribing…")
     segments_iter, info = model.transcribe(
-        path,
+        _samples(path, job),
         task="translate" if translate else "transcribe",
         vad_filter=True,
         beam_size=5,
@@ -165,6 +166,37 @@ def _transcribe_locked(path, name, job, translate, lo, hi) -> dict:
     }
 
 
+def _samples(path: str, job=None):
+    """The sound as 16 kHz mono samples for Whisper on this computer, with 0:00 at the video's 0:00 like the sound
+    timeline and the frames (Whisper's own reader starts at the first sound, which can come after the picture)."""
+    import numpy as np  # comes with faster-whisper
+
+    ffmpeg = ffmpeg_path()
+    if not ffmpeg:
+        raise ToolkitError("ffmpeg is missing.", "Close the app and run the Start file again.")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    proc = subprocess.Popen([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", path, "-map", "0:a:0",
+                             "-vn", "-af", SYNC_TO_VIDEO, "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1",
+                             *keep_video_clock(path)],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                            creationflags=flags)
+    data = bytearray()
+    try:
+        while chunk := proc.stdout.read(1 << 20):
+            data += chunk
+            _set(job)
+        proc.wait()
+    finally:
+        if proc.poll() is None:  # Cancel: ffmpeg would be left waiting to write to the full pipe
+            proc.kill()
+            proc.wait()
+        proc.stdout.close()
+    if len(data) < 4:
+        raise ToolkitError("The sound in this file couldn't be read.",
+                           "The file may be damaged. Try downloading it again.")
+    return np.frombuffer(data, dtype="<f4", count=len(data) // 4)
+
+
 def _run_ffmpeg(args: list[str]) -> None:
     ffmpeg = ffmpeg_path()
     if not ffmpeg:
@@ -177,9 +209,11 @@ def _run_ffmpeg(args: list[str]) -> None:
 
 
 def compress_for_api(path: str, workdir: str) -> list[str]:
-    """Shrink audio to small mono MP3 chunks the APIs accept (25 MB limit per request)."""
+    """Shrink audio to small mono MP3 chunks the APIs accept (25 MB limit per request). Like the sound timeline,
+    0:00 is the video's, even when the sound starts after the picture."""
     small = os.path.join(workdir, "speech.mp3")
-    _run_ffmpeg(["-i", path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", small])
+    _run_ffmpeg(["-i", path, "-vn", "-af", SYNC_TO_VIDEO, "-ac", "1", "-ar", "16000", "-b:a", "32k", small,
+                 *keep_video_clock(path)])
     if os.path.getsize(small) <= API_MAX_BYTES:
         return [small]
     pattern = os.path.join(workdir, "chunk%03d.mp3")

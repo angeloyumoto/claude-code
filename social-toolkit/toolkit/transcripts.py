@@ -500,7 +500,7 @@ def reddit_transcript(job, url: str, opts: dict, lang: str, translate: bool, for
         limit = max(0, min(int(opts.get("reddit_comments", 20)), 100))
     except (TypeError, ValueError):
         limit = 20
-    thread = reddit.fetch_thread(url, comment_limit=limit)
+    thread = reddit.fetch_thread(url, comment_limit=limit, job=job)
     post = thread["post"]
     text = reddit.thread_to_text(thread)
     segments, notes, duration, video_text = [], [], None, ""
