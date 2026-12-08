@@ -411,3 +411,11 @@ details.desc p { white-space: pre-wrap; font-size: 14px; color: var(--text-2); m
   dl.fields dd { margin-bottom: 6px; }
   .toolbar.slim input[type="search"] { flex: 1 1 100%; width: auto; }
 }
+
+/* Narrow phones: a menu's name sits above it, so the chosen option has the whole width and isn't cut off. */
+@media (max-width: 400px) {
+  .card { padding-left: 14px; padding-right: 14px; }
+  .options .field:has(> select):not(#d-max-wrap) { flex: 1 1 100%; flex-direction: column; align-items: stretch; gap: 4px; }
+  .options .field:has(> select):not(#d-max-wrap) select { width: 100%; }
+  .setting .row > select { flex: 1 1 100%; }
+}

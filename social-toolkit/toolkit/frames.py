@@ -41,9 +41,11 @@ SCENE_THRESHOLD = 0.3  # only without numpy
 AN_FPS, AN_W, AN_H = 10, 128, 72
 CUT_RATIO, CUT_WINDOW, CUT_MIN_SCORE, MIN_SHOT = 3.0, 2, 15.0, 0.6
 MAX_CUT_TERMS = 400  # cut frames asked of ffmpeg by time; keeps its command line short enough for Windows
-# A frame "looks the same" as the last one kept when no patch of a 32x18 thumbnail (about 32 px square in a
-# 1024 px frame) changed by SAME_LEVELS grey levels; a frame is kept at least every KEEP_ALIVE seconds anyway.
-SAME_LEVELS, KEEP_ALIVE = 8, 12.0
+# A frame "looks the same" as the last one kept when no patch of a grey copy THUMB px on its long side (4 px
+# square in a 1024 px frame, never smaller) changed by SAME_LEVELS grey levels, ocr.py's rule: a changed digit
+# in small on-screen text moves a patch by 10 or more, a still picture's compression noise by about 1. A frame
+# is kept at least every KEEP_ALIVE seconds anyway.
+THUMB, SAME_LEVELS, KEEP_ALIVE = 256, 4, 12.0
 # ffmpeg can "play" text files as ANSI art (and a few other text-art formats); those are not videos.
 _TEXT_FORMATS = {"tty", "bin", "xbin", "adf", "idf"}
 _TEXT_CODECS = {"ansi", "bintext", "xbin", "idf"}
@@ -190,10 +192,28 @@ def _has_filter(name: str) -> bool:
     return name in _filters
 
 
+def _file_clock(path: str) -> list[str]:
+    """What to add after a run's picture output so that its times count from the file's start, like the sound's.
+
+    In MPEG-TS, MPEG-PS and Ogg files ffmpeg counts from the first stream it reads: with only the picture read, a
+    picture that starts after the sound would start at 0:00 and every frame would be early against the sound and
+    the transcript. Copying the sound along (into nothing) keeps the file's own 0:00. Other files need nothing.
+    """
+    from .sounds import OWN_CLOCK_FORMATS
+
+    proc = subprocess.run([_ffmpeg(), "-hide_banner", "-i", path], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
+    text = proc.stderr or ""
+    fmt = re.search(r"Input #0, ([\w,]+), from", text)
+    if not fmt or not set(fmt.group(1).split(",")) & OWN_CLOCK_FORMATS or ": Audio:" not in text:
+        return []
+    return ["-map", "0:a:0?", "-c", "copy", "-f", "null", "-"]
+
+
 def measure_duration(path: str) -> float | None:
     """Length of a file whose header doesn't say (browser and screen recordings), by reading it through once."""
     proc = subprocess.run([_ffmpeg(), "-hide_banner", "-nostats", "-progress", "pipe:1", "-i", path,
-                           "-map", "0:v:0", "-c", "copy", "-f", "null", "-"],
+                           "-map", "0:v:0", "-c", "copy", "-f", "null", "-", *_file_clock(path)],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
     found = re.findall(r"out_time_(?:us|ms)=(\d+)", proc.stdout or "")
     seconds = int(found[-1]) / 1_000_000 if found else 0
@@ -230,7 +250,7 @@ def _changes(prev, hsv) -> list[float]:
 def analyse(path: str, duration: float | None, job=None, progress=(0.0, 1.0)) -> dict | None:
     """Read a tiny copy of the video (AN_FPS pictures a second) and measure how much each picture changes.
 
-    Returns {"scores": [...], "thumbs": array of 32x18 grey thumbnails} with picture k at k / AN_FPS seconds,
+    Returns {"scores": [...]} with picture k at k / AN_FPS seconds,
     or None when numpy is missing or ffmpeg can't read the pictures (the caller then uses ffmpeg's scene score).
     """
     if _np is None:
@@ -239,7 +259,7 @@ def analyse(path: str, duration: float | None, job=None, progress=(0.0, 1.0)) ->
     lo, hi = progress
     cmd = [_ffmpeg(), "-hide_banner", "-nostats", "-loglevel", "error", "-i", path, "-map", "0:v:0", "-an", "-sn",
            "-dn", "-vf", f"fps={AN_FPS}:start_time=0,scale={AN_W}:{AN_H}:flags=area,format=rgb24",
-           "-f", "rawvideo", "pipe:1"]
+           "-f", "rawvideo", "pipe:1", *_file_clock(path)]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                             creationflags=_NO_WINDOW)
     stop = threading.Event()
@@ -253,7 +273,6 @@ def analyse(path: str, duration: float | None, job=None, progress=(0.0, 1.0)) ->
     threading.Thread(target=watch_cancel, daemon=True).start()
     size, batch = AN_W * AN_H * 3, 50
     scores: list[float] = []
-    thumbs = []
     prev = None
     try:
         assert proc.stdout is not None
@@ -266,8 +285,6 @@ def analyse(path: str, duration: float | None, job=None, progress=(0.0, 1.0)) ->
             hsv = _hsv(rgb)
             scores += _changes(prev, hsv)  # the very first picture compares with itself: 0
             prev = hsv[-1]
-            grey = rgb.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
-            thumbs.append(grey.reshape(count, AN_H // 4, 4, AN_W // 4, 4).mean((2, 4)).astype(np.uint8))
             if job is not None:
                 t = len(scores) / AN_FPS
                 if duration:
@@ -287,7 +304,7 @@ def analyse(path: str, duration: float | None, job=None, progress=(0.0, 1.0)) ->
         raise JobCancelled()
     if code != 0 or not scores:
         return None
-    return {"scores": scores, "thumbs": np.concatenate(thumbs)}
+    return {"scores": scores}
 
 
 def adaptive_cuts(scores: list[float], fps: float = AN_FPS, ratio: float = CUT_RATIO, window: int = CUT_WINDOW,
@@ -309,18 +326,51 @@ def _cut_from(k: int) -> float:
     return round((k + 0.5) / AN_FPS - 0.0005, 4)
 
 
-def _skip_same(frames: list[dict], thumbs) -> tuple[list[dict], int]:
-    """Leave out frames that look just like the last frame kept (a still picture, a slide, a paused screen)."""
+def _thumbs(pattern: str):
+    """Grey copies of the saved frames, in file order, padded to THUMB px square with the picture's shape kept.
+
+    Each patch averages at least 4x4 of the frame's pixels, so a still picture's compression noise stays small
+    even in a tiny video, while a changed digit still moves a patch a lot.
+    """
     np = _np
-    kept: list[dict] = []
-    last = None
-    for f in frames:
-        thumb = thumbs[min(len(thumbs) - 1, max(0, int(round(f["t"] * AN_FPS))))].astype(np.int16)
+    box = f"'min({THUMB},trunc(max(iw,ih)/4))'"
+    vf = (f"scale=w={box}:h={box}:force_original_aspect_ratio=decrease:flags=area,pad={THUMB}:{THUMB},"
+          "format=gray")
+    proc = subprocess.Popen([_ffmpeg(), "-hide_banner", "-nostats", "-loglevel", "error", "-f", "image2",
+                             "-start_number", "1", "-i", pattern, "-vf", vf, "-f", "rawvideo", "pipe:1"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                            creationflags=_NO_WINDOW)
+    try:
+        assert proc.stdout is not None
+        while len(data := proc.stdout.read(THUMB * THUMB)) == THUMB * THUMB:
+            yield np.frombuffer(data, np.uint8).reshape(THUMB, THUMB).astype(np.int16)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
+
+def _skip_same(frames: list[dict], pattern: str, count: int) -> tuple[list[dict], int]:
+    """Leave out frames that look just like the last frame kept (a still picture, a slide, a paused screen).
+
+    The count saved files are read back as small grey copies, one at a time, so a long video needs little memory.
+    """
+    np = _np
+    by_name = {os.path.basename(f["path"]): f for f in frames}
+    drop: set[int] = set()
+    last, read = None, 0
+    for read, thumb in enumerate(_thumbs(pattern), 1):
+        f = by_name.get(f"f_{read:05d}.jpg")
+        if f is None:
+            continue
         if (last is not None and not f.get("cut") and f["t"] - last[0] < KEEP_ALIVE
                 and int(np.abs(thumb - last[1]).max()) < SAME_LEVELS):
+            drop.add(id(f))
             continue
-        kept.append(f)
         last = (f["t"], thumb)
+    if read != count:  # a picture couldn't be read, so the copies may not match the files: keep every frame
+        return frames, 0
+    kept = [f for f in frames if id(f) not in drop]
     return kept, len(frames) - len(kept)
 
 
@@ -330,7 +380,8 @@ def extract(path: str, outdir: str, duration: float | None, detail: str, job=Non
             progress=(0.0, 1.0), hdr: bool = False, skip_same: bool = False) -> tuple[list[dict], dict]:
     """Save frames as JPEG files in outdir. Returns ([{t, path, cut}], the plan that was used).
 
-    Times start at 0 like the transcript's: ffmpeg already moves a file's start (1.4 s in .ts files) to 0.
+    Times start at 0 like the transcript's: ffmpeg already moves a file's start (1.4 s in .ts files) to 0, and
+    in .ts, .mpg and .ogg files the sound is read along so a picture that starts after the sound keeps its place.
     The plan also says where the cuts are ("cuts": seconds, or None when they couldn't be measured), how many
     frames were found ("found") and, with skip_same, how many were left out for looking the same.
     """
@@ -390,8 +441,8 @@ def extract(path: str, outdir: str, duration: float | None, detail: str, job=Non
                   if not (i and not f.get("cut") and i + 1 < len(frames) and frames[i + 1].get("cut")
                           and frames[i + 1]["t"] - f["t"] < 1.5 / AN_FPS)]
     p["same_skipped"] = 0
-    if skip_same and analysis is not None:
-        frames, p["same_skipped"] = _skip_same(frames, analysis["thumbs"])
+    if skip_same and _np is not None:
+        frames, p["same_skipped"] = _skip_same(frames, pattern, len(files))
     p["found"] = len(frames)
     frames = thin(frames, p["max_frames"])
     return frames, p
@@ -401,9 +452,10 @@ def _run_select(path, vf, pattern, duration, job, progress) -> list[float]:
     lo, hi = progress
     base = [_ffmpeg(), "-hide_banner", "-nostats", "-loglevel", "info", "-y", "-i", path, "-map", "0:v:0",
             "-an", "-sn", "-dn", "-vf", vf, "-q:v", "3"]
+    clock = _file_clock(path)
     # -fps_mode is the modern spelling (ffmpeg 5.1+); older ffmpeg builds only know -vsync.
     for sync in (["-fps_mode", "vfr"], ["-vsync", "vfr"]):
-        times, err, code = _stream(base + sync + [pattern], duration, job, lo, hi)
+        times, err, code = _stream(base + sync + [pattern] + clock, duration, job, lo, hi)
         if code == 0:
             return times
         if "Unrecognized option" not in err and "fps_mode" not in err:

@@ -379,7 +379,7 @@ def test_maximum_detail_reads_every_second_frame(clip, fake_job, monkeypatch, de
     monkeypatch.setattr(ocr, "available", lambda: True)
     monkeypatch.setattr(ocr, "read_frames", read_frames)
     _describe(fake_job, monkeypatch, clip, None, provider="none", detail=detail)
-    assert asked == {"progress": (0.48, 0.5), "every": every}
+    assert asked == {"progress": (0.47, 0.5), "every": every}  # OCR got a fairer share of the bar
 
 
 def test_the_text_part_of_to_text_uses_tenths_and_escapes_markdown():

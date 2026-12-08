@@ -423,7 +423,7 @@ def _read_on_screen_text(job, frames: list[dict], detail: str, duration: float |
         return None
     try:
         # Maximum detail (up to 600 frames): every 2nd frame is read, plus every cut
-        ocr.read_frames(frames, job, (0.48, 0.5), every=2 if detail == "max" else 1)
+        ocr.read_frames(frames, job, (0.47, 0.5), every=2 if detail == "max" else 1)
     except JobCancelled:
         raise
     except Exception as exc:  # noqa: BLE001 - the pictures and words matter more
@@ -1154,13 +1154,17 @@ def to_srt(moments: list[dict]) -> str:
 
 # --------------------------------------------------------------------------- the job
 
-def _cuts_covered(plan: dict, frames: list[dict]) -> str:
+def _cuts_covered(plan: dict, frames: list[dict], duration: float | None = None) -> str:
     """Which cuts have a frame of their own: "each cut", or "112 of the 300 cuts" when there wasn't room for all."""
     cuts = plan.get("cuts")
     if cuts is None:  # ffmpeg's scene changes aren't marked, but thinning may have left some out
         return "each cut" if plan.get("found", 0) <= len(frames) else "some of the cuts"
-    marked = sum(1 for f in frames if f.get("cut"))
-    return "each cut" if marked >= len(cuts) else f"{marked} of the {len(cuts)} cuts"
+    marked = {round(f["t"], 3) for f in frames if f.get("cut")}
+    last = max((f["t"] for f in frames), default=0.0)
+    # A cut in the video's very last instant has no frame after it: count only cuts that could have had one.
+    possible = [c for c in cuts if c in marked or (c < last and not (duration and c >= duration - 0.1))]
+    got = sum(1 for c in possible if c in marked)
+    return "each cut" if got >= len(possible) else f"{got} of the {len(possible)} cuts"
 
 
 def run(job) -> dict:
@@ -1230,7 +1234,7 @@ def run(job) -> dict:
         job.update(0.46, "Taking frames from the video…")
         read_text = ocr.available()
         frame_list, plan = framelib.extract(video_path, frame_dir, duration, detail, job,
-                                            (0.46, 0.48 if read_text else 0.5), hdr=bool(info.get("hdr")),
+                                            (0.46, 0.47 if read_text else 0.5), hdr=bool(info.get("hdr")),
                                             skip_same=True)
         if not duration:
             duration = frame_list[-1]["t"] + plan["interval"]
@@ -1240,7 +1244,7 @@ def run(job) -> dict:
         level = framelib.DETAIL_LEVELS[detail]
         level_name = DETAIL_NAMES.get(detail, detail)
         more = " Choose a higher detail level for more." if detail != "max" else ""
-        cuts_covered = _cuts_covered(plan, frame_list)
+        cuts_covered = _cuts_covered(plan, frame_list, duration)
         if plan["interval"] > level["interval"] * 1.01:
             notes.append(f"To stay within the {level_name} limit of {level['max_frames']} frames, this "
                          f"{clock(duration)} video got a frame about every {plan['interval']:.1f} s (instead of "

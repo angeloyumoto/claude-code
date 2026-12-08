@@ -204,7 +204,9 @@ def test_extract_high_detail_and_start_offset(media, tmp_path):
         assert plan["interval"] == 1.0 and plan["min_gap"] == 0.5
         # every second, the cuts at 3.5 s and 7 s, and the regular spacing restarting after each cut
         expected = (0, 1, 2, 3, 3.5, 4.5, 5.5, 6.5, 7, 8, 9)
-        assert [f["t"] for f in got] == pytest.approx(expected, abs=0.11)
+        # The .ts copy's sound starts 0.023 s before its picture; frames now count from the file's start, like
+        # the sound timeline, so its frames sit a little later.
+        assert [f["t"] for f in got] == pytest.approx(expected, abs=0.15)
 
 
 def test_extract_shrinks_big_frames_and_keeps_orientation(media, tmp_path):

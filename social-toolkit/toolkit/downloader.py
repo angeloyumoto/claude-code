@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from urllib.parse import quote
 
@@ -83,6 +84,30 @@ def stream_share(d: dict) -> tuple[str, float, float]:
 
 def _videos(count: int) -> str:
     return f"{count} video" + ("" if count == 1 else "s")
+
+
+# One video of a whole playlist or profile that yt-dlp skipped (and logged): "ERROR: [site] <id>: <reason>".
+_SKIPPED_ENTRY = re.compile(r"(?:ERROR:\s*)?\[[\w:]+\]\s+([\w-]+):", re.I)
+
+
+def skipped_other(ydl, info, login_ids: list[str]) -> list[str]:
+    """The videos a whole-playlist download skipped for other reasons than a login (deleted, private, blocked
+    in the user's country, not out yet). The login ones are counted by skipped_for_login."""
+    ids: list[str] = []
+    own_id = (info or {}).get("id")  # an error about the playlist page itself isn't a skipped video
+    for error in getattr(ydl.params.get("logger"), "errors", None) or []:
+        found = _SKIPPED_ENTRY.match(error.strip())
+        if found and found.group(1) not in login_ids and found.group(1) != own_id and found.group(1) not in ids:
+            ids.append(found.group(1))
+    return ids
+
+
+def skipped_note(ids: list[str], youtube: bool) -> str:
+    """A plain note on the videos skipped_other found, naming up to 3 of them."""
+    names = [f"youtu.be/{i}" if youtube else i for i in ids[:3]]
+    more = f" and {len(ids) - 3} more" if len(ids) > 3 else ""
+    return (f"Skipped {_videos(len(ids))} that couldn't be downloaded (deleted, private or not available in "
+            f"your country): {', '.join(names)}{more}.")
 
 
 def _download_with_login(job, ids: list[str], extra: dict, notes: list[str]) -> None:
@@ -251,12 +276,13 @@ def run(job) -> dict:
     try:
         with open_link(url, extra, download=True, notes=notes, done=got_something) as (ydl, info):
             skipped = skipped_for_login(ydl) if allow_playlist and link.platform == "youtube" else []
+            others = skipped_other(ydl, info, skipped) if allow_playlist else []
     except ToolkitError as exc:
         target = classify(url)
         if not (target.platform == "reddit" and target.kind == "post"):
             raise
         ydl, info = _reddit_playlist_download(job, url, extra, notes, got_something, exc)
-        skipped = []
+        skipped, others = [], []
     if skipped:
         if sent_login(ydl):
             notes.append(f"Skipped {_videos(len(skipped))} that YouTube wouldn't give even with your login.")
@@ -265,6 +291,8 @@ def run(job) -> dict:
         else:
             notes.append(f"Skipped {_videos(len(skipped))} that YouTube wanted a login for. To get "
                          f"{'it' if len(skipped) == 1 else 'them'}, set your browser login in Settings and try again.")
+    if others:
+        notes.append(skipped_note(others, link.platform == "youtube"))
 
     files, seen = [], set()
     for path in finished:
