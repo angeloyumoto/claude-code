@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -32,9 +33,21 @@ DEFAULTS: dict = {
     "cookies_browser": "",  # "" or one of BROWSERS
     "transcript_language": "en",
     "proxy": "",
+    # Video descriptions (the Describe tab)
+    "describe_provider": "claude",  # claude | gemini | openai | ollama | none
+    "anthropic_api_key": "",
+    "claude_model": "claude-opus-5-5",
+    "gemini_api_key": "",
+    "gemini_model": "gemini-3.8-flash",
+    "openai_vision_model": "gpt-5.4-mini",
+    "ollama_url": "http://127.0.0.1:11434",
+    "ollama_model": "qwen3-vl",
+    "describe_language": "English",
 }
 
-SECRET_KEYS = ("groq_api_key", "openai_api_key", "youtube_api_key")
+SECRET_KEYS = ("groq_api_key", "openai_api_key", "youtube_api_key", "anthropic_api_key", "gemini_api_key")
+DESCRIBE_PROVIDERS = ("claude", "gemini", "openai", "ollama", "none")
+CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 ENGINES = ("local", "groq", "openai")
 WHISPER_MODELS = ("tiny", "base", "small", "medium", "large-v3-turbo")
 BROWSERS = ("chrome", "firefox", "edge", "safari", "brave", "opera", "vivaldi", "chromium")
@@ -87,6 +100,24 @@ def _clean(key: str, value) -> str:
         value = value.lower() or "en"
         if len(value) > 12:
             raise ValueError("Language code is too long")
+    if key in SECRET_KEYS and (len(value) > 400 or any(c.isspace() for c in value)):
+        raise ValueError("That doesn't look like an API key (it has spaces or is too long)")
+    if key == "describe_provider" and value not in DESCRIBE_PROVIDERS:
+        raise ValueError("Unknown AI choice for video descriptions")
+    if key == "claude_model" and value not in CLAUDE_MODELS:
+        raise ValueError("Unknown Claude model")
+    if key in ("gemini_model", "openai_vision_model", "ollama_model"):
+        value = value or DEFAULTS[key]
+        if not re.fullmatch(r"[\w.:/@+-]{1,100}", value):
+            raise ValueError("A model name can only have letters, numbers and . : / - _")
+    if key == "ollama_url":
+        value = (value or DEFAULTS[key]).rstrip("/")
+        if not re.fullmatch(r"https?://[\w.\-\[\]:]+(:\d+)?(/[\w.\-/]*)?", value):
+            raise ValueError("The Ollama address should look like http://127.0.0.1:11434")
+    if key == "describe_language":
+        value = value or "English"
+        if len(value) > 40:
+            raise ValueError("The description language is too long")
     if key == "download_dir":
         if not value:
             value = DEFAULTS["download_dir"]

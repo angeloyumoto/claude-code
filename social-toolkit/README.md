@@ -1,12 +1,16 @@
 # Social Toolkit
 
-Transcripts, downloads and analytics for YouTube, TikTok, Instagram, Reddit and Facebook, all in one place.
-It runs on your own computer and opens in your web browser. No account, no subscription, nothing to pay.
+Transcripts, downloads, analytics and full written video descriptions for YouTube, TikTok, Instagram, Reddit
+and Facebook, all in one place. It runs on your own computer and opens in your web browser. No account and no
+subscription. Everything is free except written video descriptions, which use an AI you pick (some are paid per use,
+one runs free on your own computer).
 
 | What you want | Where |
 |---|---|
 | Transcript of a YouTube, TikTok, Instagram, Facebook or X video | **Transcripts** tab |
 | A Reddit post as text, with its top comments (or the transcript, if it's a video) | **Transcripts** tab |
+| Transcript of a video or audio file on your computer | **Transcripts** tab |
+| Everything in a video written out with timestamps: each shot, the people, items, on-screen text, editing and what's said | **Describe video** tab |
 | Download videos (or just the audio) from YouTube, TikTok, Instagram, Reddit, Facebook, X and 1,000+ other sites | **Download** tab |
 | Numbers for one video or post: views, likes, comments, shares, saves | **Analytics** tab |
 | Every post on a channel, profile or subreddit compared, with outliers highlighted | **Analytics** tab |
@@ -63,6 +67,40 @@ Jobs run in the background, so you can switch tabs while they work.
 - **Translate if it's in another language**: YouTube captions can be translated to the language you pick.
   AI transcripts can only be translated to English.
 - **Always use AI** ignores the platform's captions (useful when auto-captions are poor).
+- **Files from your computer**: click **Choose audio or video files** or drag them onto the box. They're
+  transcribed with AI.
+
+### Describe video
+
+Paste up to 10 links, or choose (or drag in) video files from your computer, then press **Describe**.
+You get the whole video written out as a timeline of moments. Each moment has its start and end time and:
+
+| | |
+|---|---|
+| **Shot** | close-up, wide, screen recording, stock footage, animation… and camera movement |
+| **What happens** | the action, step by step |
+| **People** | how each person looks: face, hair, clothes, expression, body language. The same person keeps the same label (Person A, Person B…) through the video. The AI never guesses who someone is from their face: a name is only used when it's shown on screen or said. |
+| **Items** | objects, products, places, logos, graphics |
+| **On-screen text** | every caption, title and sign, copied word for word |
+| **Editing** | cuts, transitions, zooms, effects, caption style |
+| **Said** | the transcript lines spoken during that moment |
+
+On top there is a summary: what the video is about, the hook (first seconds), the people, the settings,
+the visual style and the key moments (click one to jump to it in the timeline). Each moment shows the frames
+the AI looked at (click to see them full size), has its own **Copy** button, and the timeline can be searched.
+
+Everything is also saved in `Downloads/Social Toolkit/Video descriptions/<video title>/`: `description.txt`,
+`description.md`, `description.srt` (the descriptions as subtitles, handy in an editor), `description.json`
+and a `frames` folder with every frame, named by its time.
+
+- **Detail**: *Standard* looks at a frame every 2 seconds plus every cut (up to 150 frames, so long videos are
+  spread out). *High* is every second (up to 300), *Maximum* every half second (up to 600). More detail means
+  more precise timestamps, a higher cost and a longer wait.
+- **AI**: which AI writes the descriptions (set the default and the keys in Settings, see below).
+  *No AI* gives you the frames on a timeline with the transcript, for free.
+- **Write in**: the language of the descriptions (any language, e.g. *Spanish*). On-screen text and speech are
+  kept in their original language.
+- The AI sees still frames and reads the transcript. It doesn't hear sounds or music, so those aren't described.
 
 ### Download
 
@@ -113,6 +151,20 @@ Everything you enter is saved only on this computer, in the app's `data` folder.
   Create a free key at [console.groq.com](https://console.groq.com/keys) and paste it in.
 - **OpenAI**: paid per minute of audio. Needs a key from [platform.openai.com](https://platform.openai.com/api-keys).
 
+**Video descriptions** (the Describe tab). Pick the AI that writes them. Only the frames and the transcript of
+the video you're describing are sent, and only to the AI you pick.
+
+| AI | Cost | Setup |
+|---|---|---|
+| **Claude** (recommended) | Paid per use. With Claude Opus 5.5 at *Standard* detail, roughly $0.30 for a 1-minute Short and about $1 for a 10-minute video. *Sonnet* costs about half, *Haiku* much less. The exact cost is shown after each video. | Sign in once with Anthropic's `ant auth login` tool, or paste an API key from [platform.claude.com](https://platform.claude.com/settings/keys) (this needs a Console account with credit; it's separate from a claude.ai subscription). |
+| **Gemini** | Free tier with a limit per minute (the app waits and carries on when asked to slow down), or paid. | Free key from [aistudio.google.com](https://aistudio.google.com/apikey). |
+| **OpenAI** | Paid per use. | The same OpenAI key as for transcription. |
+| **Ollama** | Free and private: runs on your computer. Slow without a strong graphics card, and less detailed. | Install [Ollama](https://ollama.com), then run `ollama pull qwen3-vl` once. |
+| **No AI** | Free. | Nothing to set up. |
+
+With Claude, if a model declines part of a video for safety reasons, Anthropic automatically retries that part
+on its default fallback model, and the description notes any part that still couldn't be described.
+
 **Use my browser login.** Instagram, Facebook, some TikToks and age-restricted YouTube videos only work when
 you're logged in. Pick the browser you're logged in with and the app borrows that login.
 
@@ -141,6 +193,10 @@ The free quota covers thousands of videos a day.
 - **Private accounts and deleted posts.**
 - **Facebook pages and profiles** (single Facebook videos and reels work).
 - **Exact numbers on old posts can lag**: platforms round big numbers (e.g. "1.2M") and update counts with a delay.
+- **Video descriptions don't cover sound**: the AI sees frames and reads the transcript; music and sound effects
+  aren't described. Something that appears and disappears between two frames can be missed (use *High* or
+  *Maximum* detail for fast edits).
+- **Recognizing people**: descriptions say what people look like, but never who they are from their face.
 
 Please download only what you have the right to use, and respect each platform's terms. The app is for
 personal research, transcripts and backups.
@@ -159,6 +215,11 @@ Most errors show a plain explanation and a suggestion right under them. Common o
 | A site that used to work suddenly fails | Close the black window and start the app again: it checks for fixes to the download engine once a day. |
 | AI transcription is slow | Choose a smaller model (Settings → Model → *Base*), or use a free Groq key. |
 | AI transcription won't install or start | Use a free Groq key instead (Settings → AI transcription → Groq). |
+| "No Claude API key is saved" | Settings → Video descriptions → paste a key, or pick another AI. |
+| "Your Anthropic account is out of credit" | Add credit at platform.claude.com (Billing), or use Gemini's free tier. |
+| Gemini says you've hit your limit | Wait a minute, or use *Standard* detail (fewer frames, fewer requests). |
+| Ollama isn't found | Start the Ollama app, and check the address in Settings (normally `http://127.0.0.1:11434`). |
+| A description has parts marked "Not described" | The AI declined or garbled that part; the notes on the card say which. Try again, or try another AI. |
 | The app won't start after updating Python | Delete the `.venv` folder inside `social-toolkit` and start again. |
 | The browser didn't open | Open the address shown in the black window, e.g. `http://127.0.0.1:8765`. |
 
@@ -169,9 +230,12 @@ To start completely fresh, delete the `data` folder (this removes your settings,
 ## For the technically curious
 
 - Built with Python ([yt-dlp](https://github.com/yt-dlp/yt-dlp), youtube-transcript-api, faster-whisper,
-  FastAPI) and a plain HTML/JavaScript page. The server only listens on `127.0.0.1`, so nothing on your network
+  FastAPI, the official `anthropic` SDK) and a plain HTML/JavaScript page. The server only listens on `127.0.0.1`, so nothing on your network
   or the internet can reach it.
 - Run it yourself: `python run.py` (options: `--no-browser`, `--skip-install`).
+- Describe video: ffmpeg picks frames in one pass (a fixed interval plus scene cuts), they're sent to the AI in
+  batches of up to 20 with the matching transcript lines, a running summary and the list of people seen so far,
+  and the AI answers in a fixed JSON format. A final request writes the overall summary.
 - Run the tests: `pip install -r requirements-dev.txt`, then `pytest`.
 - Your settings are in `data/settings.json`, a saved login file (if you upload one) in `data/cookies.txt`,
   and AI models in `data/models`. Don't share the `data` folder: it contains your keys and login.

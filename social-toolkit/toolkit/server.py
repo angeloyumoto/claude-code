@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import mimetypes
 import os
 import shutil
 import subprocess
@@ -10,23 +11,27 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import requests
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import APP_NAME, __version__, analytics, downloader, settings, transcripts, whisper_engine
+from . import APP_NAME, __version__, analytics, describe, downloader, settings, transcripts, uploads, vision, \
+    whisper_engine
 from .jobs import JobManager
 from .platforms import BROWSER_UA, split_urls
 from .ytdlp_utils import deno_path, ffmpeg_path, ytdlp_version
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
-RUNNERS = {"transcript": transcripts.run, "download": downloader.run, "analytics": analytics.run}
+RUNNERS = {"transcript": transcripts.run, "download": downloader.run, "analytics": analytics.run,
+           "describe": describe.run}
 MAX_URLS = 50
+MAX_DESCRIBE = 10  # each one downloads a video and makes many AI requests
 
 
 
@@ -67,8 +72,9 @@ async def require_app_header(request: Request, call_next):
 
 
 class JobRequest(BaseModel):
-    type: Literal["transcript", "download", "analytics"]
-    urls: list[str] | str
+    type: Literal["transcript", "download", "analytics", "describe"]
+    urls: list[str] | str = ""
+    uploads: list[str] = Field(default_factory=list)  # ids from /api/upload (Transcripts and Describe only)
     options: dict = Field(default_factory=dict)
 
 
@@ -76,12 +82,89 @@ class JobRequest(BaseModel):
 def create_jobs(req: JobRequest):
     text = req.urls if isinstance(req.urls, str) else "\n".join(req.urls)
     urls = split_urls(text, limit=MAX_URLS)
-    if not urls:
-        raise HTTPException(400, "Paste at least one link (starting with https://).")
+    files = []
+    if req.uploads:
+        if req.type not in ("transcript", "describe"):
+            raise HTTPException(400, "Files can only be used for transcripts and descriptions.")
+        for upload_id in req.uploads[:MAX_URLS]:
+            path = uploads.path_for(upload_id)
+            if not path:
+                raise HTTPException(400, "An uploaded file is missing. Please upload it again.")
+            files.append((upload_id, path.name))
+    if not urls and not files:
+        raise HTTPException(400, "Paste at least one link (starting with https://)" +
+                            (" or choose a file." if req.type in ("transcript", "describe") else "."))
     if req.type == "analytics":
         urls = urls[:1] if not req.options.get("multi") else urls
-    created = [jobs.submit(req.type, url, dict(req.options), RUNNERS[req.type]) for url in urls]
+    if req.type == "describe" and len(urls) + len(files) > MAX_DESCRIBE:
+        raise HTTPException(400, f"Describe up to {MAX_DESCRIBE} videos at a time.")
+    options = {k: v for k, v in req.options.items() if k != "upload_id"}
+    created = [jobs.submit(req.type, url, dict(options), RUNNERS[req.type]) for url in urls]
+    created += [jobs.submit(req.type, name, {**options, "upload_id": upload_id}, RUNNERS[req.type])
+                for upload_id, name in files]
     return {"jobs": [j.to_dict() for j in created]}
+
+
+@app.post("/api/upload")
+async def upload_file(request: Request):
+    """Save a video or audio file. The app sends the file itself as the body, with its name in X-File-Name,
+    so even very large files are written straight to disk. A normal form upload (field "file") also works."""
+    if request.headers.get("content-type", "").startswith("multipart/form-data"):
+        form = await request.form()
+        file = form.get("file")
+        if not hasattr(file, "read"):
+            raise HTTPException(400, "No file was sent.")
+        try:
+            return await run_in_threadpool(uploads.save, file.file, file.filename or "video")
+        except uploads.TooBig as exc:
+            raise HTTPException(413, "That file is too big (the limit is 20 GB).") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(500, f"Couldn't save the file: {exc}") from exc
+        finally:
+            await form.close()
+
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > uploads.MAX_BYTES:
+        raise HTTPException(413, "That file is too big (the limit is 20 GB).")
+    name = unquote(request.headers.get("x-file-name") or "") or "video"
+    try:
+        writer = await run_in_threadpool(uploads.Writer, name)
+    except OSError as exc:
+        raise HTTPException(500, f"Couldn't save the file: {exc}") from exc
+    buffer = bytearray()
+    try:
+        async for chunk in request.stream():
+            buffer += chunk
+            if len(buffer) >= 4 * 1024 * 1024:
+                await run_in_threadpool(writer.write, bytes(buffer))
+                buffer.clear()
+        if buffer:
+            await run_in_threadpool(writer.write, bytes(buffer))
+        return await run_in_threadpool(writer.finish)
+    except uploads.TooBig as exc:
+        writer.abort()
+        raise HTTPException(413, "That file is too big (the limit is 20 GB).") from exc
+    except ValueError as exc:  # empty file; finish() already cleaned up
+        raise HTTPException(400, str(exc)) from exc
+    except OSError as exc:
+        writer.abort()
+        raise HTTPException(500, f"Couldn't save the file: {exc}") from exc
+    except BaseException:  # the browser went away mid-upload, or the app is stopping
+        writer.abort()
+        raise
+
+
+@app.delete("/api/upload/{upload_id}")
+def delete_upload(upload_id: str):
+    uploads.remove(upload_id)
+    return {"ok": True}
+
+
+@app.get("/api/ollama-models")
+def list_ollama_models():
+    return {"models": vision.ollama_models(settings.load().get("ollama_url") or "")}
 
 
 @app.get("/api/jobs")
@@ -149,9 +232,17 @@ def status():
         "local_ai": whisper_engine.local_available(),
         "model_cached": whisper_engine.model_cached(s["whisper_model"]),
         "engine": s["transcribe_engine"],
+        "claude_connector": _has_module("anthropic"),
+        "describe_provider": s.get("describe_provider"),
         "download_dir": str(settings.download_dir()),
         "python": sys.version.split()[0],
     }
+
+
+def _has_module(name: str) -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec(name) is not None
 
 
 def _safe_file(rel: str) -> Path:
@@ -162,11 +253,20 @@ def _safe_file(rel: str) -> Path:
     return target
 
 
+# Downloaded files are untrusted. Only types a browser can't run code from are shown in the browser; anything
+# else (an .html or .svg file, say) is always saved instead, so it can never act as a page of this app.
+INLINE_TYPES = ("video/", "audio/", "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif",
+                "text/plain", "text/vtt", "application/json")
+SAFE_HEADERS = {"X-Content-Type-Options": "nosniff"}
+
+
 @app.get("/api/files/{rel:path}")
 def get_file(rel: str, download: int = 0):
     target = _safe_file(rel)
-    return FileResponse(target, filename=target.name,
-                        content_disposition_type="attachment" if download else "inline")
+    ctype = (mimetypes.guess_type(target.name)[0] or "application/octet-stream").lower()
+    inline = not download and ctype.startswith(INLINE_TYPES)
+    return FileResponse(target, filename=target.name, headers=SAFE_HEADERS,
+                        content_disposition_type="inline" if inline else "attachment")
 
 
 # Image hosts the thumbnail relay may fetch from (some block images shown on other sites).
@@ -174,6 +274,7 @@ THUMB_HOSTS = ("ytimg.com", "ggpht.com", "googleusercontent.com", "cdninstagram.
                "tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com", "ibyteimg.com", "byteimg.com",
                "muscdn.com", "redd.it", "redditmedia.com", "redditstatic.com", "twimg.com")
 MAX_THUMB_BYTES = 5 * 1024 * 1024
+THUMB_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/heic")
 
 
 @app.get("/api/thumb")
@@ -192,13 +293,16 @@ def thumbnail(url: str):
     except requests.RequestException as exc:
         raise HTTPException(502, "Couldn't fetch the image") from exc
     with r:
-        ctype = r.headers.get("content-type", "").split(";")[0].strip()
-        if r.status_code != 200 or not ctype.startswith("image/"):
+        ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+        # Plain picture formats only: an SVG (or anything else) could carry a script.
+        if r.status_code != 200 or ctype not in THUMB_TYPES:
             raise HTTPException(404, "Image not available")
         data = r.raw.read(MAX_THUMB_BYTES + 1, decode_content=True)
     if len(data) > MAX_THUMB_BYTES:
         raise HTTPException(413, "Image too large")
-    return Response(data, media_type=ctype, headers={"Cache-Control": "private, max-age=86400"})
+    return Response(data, media_type=ctype, headers={"Cache-Control": "private, max-age=86400",
+                                                     "Content-Security-Policy": "default-src 'none'; sandbox",
+                                                     **SAFE_HEADERS})
 
 
 class OpenRequest(BaseModel):

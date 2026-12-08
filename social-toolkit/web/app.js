@@ -248,13 +248,153 @@
         onRemove && btn('Remove', onRemove, 'btn small ghost')));
   }
 
-  function linkHeader(url) {
+  function linkHeader(url, isFile = false) {
+    if (isFile) {
+      return h('div', { class: 'result-top' },
+        h('div', { class: 'result-title' },
+          h('div', { class: 'meta' }, platformTag('other', 'Your file')),
+          h('h3', { text: url })));
+    }
     const p = platformOf(url);
     return h('div', { class: 'result-top' },
       h('div', { class: 'result-title' },
         h('div', { class: 'meta' }, platformTag(p.key, p.name)),
         h('h3', null, h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: url }))));
   }
+
+  // ------------------------------------------------------------------ files from this computer
+  const MEDIA_EXT = /\.(mp4|m4v|mov|mkv|webm|avi|wmv|flv|mpe?g|ts|mts|m2ts|3gp|ogv|mp3|m4a|wav|ogg|oga|opus|flac|aac|wma|aiff?)$/i;
+  const AUDIO_EXT = /\.(mp3|m4a|wav|ogg|oga|opus|flac|aac|wma|aiff?)$/i;
+
+  // Keeps the browser from opening a file that is dropped outside a drop area (that would leave the app).
+  const dragHasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+  window.addEventListener('dragover', e => {
+    if (dragHasFiles(e) && !e.defaultPrevented) { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; }
+  });
+  window.addEventListener('drop', e => { if (dragHasFiles(e)) e.preventDefault(); });
+
+  /* A file picker with drag and drop. Each chosen file is sent to the app right away (one at a time, with
+     progress), so pressing the main button only has to name the saved files. */
+  function makeUploader(prefix, { videoOnly = false, max = 50 } = {}) {
+    const input = $(`#${prefix}-file`), zone = $(`#${prefix}-drop`), list = $(`#${prefix}-chosen`);
+    const form = zone.closest('form');
+    const items = [];
+    let active = null;
+
+    $(`#${prefix}-pick`).addEventListener('click', () => input.click());
+    input.addEventListener('change', () => { add([...input.files]); input.value = ''; });
+    let depth = 0;
+    const hasFiles = dragHasFiles;
+    form.addEventListener('dragenter', e => { if (hasFiles(e)) { depth++; zone.classList.add('over'); } });
+    form.addEventListener('dragleave', e => { if (hasFiles(e) && --depth <= 0) { depth = 0; zone.classList.remove('over'); } });
+    form.addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+    form.addEventListener('drop', e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      zone.classList.remove('over');
+      add([...e.dataTransfer.files]);
+    });
+
+    function accepts(file) {
+      const type = file.type || '';
+      if (videoOnly) return type.startsWith('video/') || (!type.startsWith('audio/') && MEDIA_EXT.test(file.name) && !AUDIO_EXT.test(file.name));
+      return type.startsWith('video/') || type.startsWith('audio/') || MEDIA_EXT.test(file.name);
+    }
+
+    function add(files) {
+      const skipped = [];
+      for (const file of files) {
+        if (!accepts(file)) { skipped.push(file.name); continue; }
+        if (items.length >= max) { toast(`Up to ${max} files at a time`); break; }
+        const item = { file, id: null, state: 'waiting', error: '', loaded: 0, xhr: null };
+        item.row = h('div', { class: 'file upload-row' });
+        items.push(item);
+        list.append(item.row);
+        draw(item);
+      }
+      if (skipped.length) toast(`${skipped.length === 1 ? skipped[0] + ' is' : skipped.length + ' files are'} not ${videoOnly ? 'a video' : 'audio or video'}`);
+      next();
+    }
+
+    function draw(item) {
+      const pct = item.file.size ? Math.min(100, Math.round((item.loaded / item.file.size) * 100)) : 0;
+      const status = item.state === 'ready' ? h('span', { class: 'muted small num' }, icon('check'), 'Ready')
+        : item.state === 'error' ? h('span', { class: 'small bad', text: item.error })
+          : item.state === 'waiting' ? h('span', { class: 'muted small', text: 'Waiting…' })
+            : h('span', { class: 'upload-progress' }, h('span', { class: 'mini-bar' }, h('i', { style: `width:${pct}%` })), h('span', { class: 'muted small num', text: pct + '%' }));
+      item.row.replaceChildren(
+        icon(AUDIO_EXT.test(item.file.name) || (item.file.type || '').startsWith('audio/') ? 'audio' : 'video'),
+        h('span', { class: 'name', title: item.file.name, text: item.file.name }),
+        h('span', { class: 'muted small num', text: fmt.bytes(item.file.size) }),
+        status,
+        btn('Remove', () => drop(item), 'btn small ghost', null, { 'aria-label': 'Remove ' + item.file.name }));
+    }
+
+    function next() {
+      if (active) return;
+      const item = items.find(i => i.state === 'waiting');
+      if (!item) return;
+      active = item;
+      item.state = 'uploading';
+      const xhr = new XMLHttpRequest();
+      item.xhr = xhr;
+      xhr.open('POST', '/api/upload');
+      xhr.setRequestHeader('X-Toolkit', '1');
+      xhr.setRequestHeader('X-File-Name', encodeURIComponent(item.file.name));
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      let last = 0;
+      xhr.upload.onprogress = e => {
+        item.loaded = e.loaded;
+        const now = performance.now();
+        if (now - last > 150) { last = now; draw(item); }
+      };
+      const finish = (ok, error) => {
+        if (item.xhr !== xhr) return; // removed while uploading
+        item.xhr = null;
+        item.state = ok ? 'ready' : 'error';
+        item.error = error || '';
+        item.loaded = item.file.size;
+        active = null;
+        draw(item);
+        next();
+      };
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+        if (xhr.status === 200 && data.id) { item.id = data.id; finish(true); }
+        else finish(false, typeof data.detail === 'string' ? data.detail : `Upload failed (error ${xhr.status})`);
+      };
+      xhr.onerror = () => finish(false, 'The upload stopped. Is the app still running?');
+      draw(item);
+      xhr.send(item.file);
+    }
+
+    function drop(item) {
+      const i = items.indexOf(item);
+      if (i < 0) return;
+      items.splice(i, 1);
+      item.row.remove();
+      if (item.xhr) { const x = item.xhr; item.xhr = null; x.abort(); }
+      if (active === item) { active = null; next(); }
+      if (item.id) api.del('/api/upload/' + item.id).catch(() => {});
+    }
+
+    return {
+      busy: () => items.some(i => i.state === 'waiting' || i.state === 'uploading'),
+      ready: () => items.filter(i => i.state === 'ready').map(i => ({ id: i.id, name: i.file.name })),
+      count: () => items.length,
+      // After the jobs are made the saved files belong to them, so only the list is cleared here.
+      clear() {
+        for (const item of items.filter(i => i.state === 'ready' || i.state === 'error')) {
+          items.splice(items.indexOf(item), 1);
+          item.row.remove();
+        }
+      },
+    };
+  }
+  // A failed or cancelled job keeps its uploaded file so it can be tried again; removing its card deletes it.
+  const dropUpload = job => { if (job.upload_id && job.status !== 'done') api.del('/api/upload/' + job.upload_id).catch(() => {}); };
 
   // ------------------------------------------------------------------ tabs & status
   function showTab(name) {
@@ -304,10 +444,13 @@
   // ------------------------------------------------------------------ transcripts
   const tCards = new Map();
 
+  const tUploader = makeUploader('t', { max: 50 });
   $('#transcript-form').addEventListener('submit', async e => {
     e.preventDefault();
     const text = $('#t-urls').value.trim();
-    if (!text) { toast('Paste at least one link'); $('#t-urls').focus(); return; }
+    if (tUploader.busy()) { toast('Wait for the files to finish uploading'); return; }
+    const files = tUploader.ready();
+    if (!text && !files.length) { toast('Paste a link or choose a file'); $('#t-urls').focus(); return; }
     const options = {
       language: $('#t-lang').value,
       translate: $('#t-translate').checked,
@@ -315,8 +458,9 @@
       reddit_comments: Number($('#t-reddit').value),
     };
     try {
-      const { jobs } = await api.post('/api/jobs', { type: 'transcript', urls: text, options });
+      const { jobs } = await api.post('/api/jobs', { type: 'transcript', urls: text, uploads: files.map(f => f.id), options });
       $('#t-urls').value = '';
+      tUploader.clear();
       for (const job of jobs.slice().reverse()) { addTranscriptCard(job, options); remember(job.id, 'transcript', options, job.url); }
     } catch (err) { toast(err.message); }
   });
@@ -330,7 +474,8 @@
     watch(job, j => { entry.job = j; renderTranscript(entry); });
   }
 
-  function removeTranscript(entry) {
+  function removeTranscript(entry, keepUpload = false) {
+    if (!keepUpload) dropUpload(entry.job);
     tCards.delete(entry.job.id);
     forget(entry.job.id);
     entry.card.remove();
@@ -338,9 +483,10 @@
   }
 
   async function retryTranscript(entry) {
-    removeTranscript(entry);
+    removeTranscript(entry, true);
     try {
-      const { jobs } = await api.post('/api/jobs', { type: 'transcript', urls: entry.job.url, options: entry.options });
+      const target = entry.job.upload_id ? { uploads: [entry.job.upload_id] } : { urls: entry.job.url };
+      const { jobs } = await api.post('/api/jobs', { type: 'transcript', ...target, options: entry.options });
       jobs.forEach(j => { addTranscriptCard(j, entry.options); remember(j.id, 'transcript', entry.options, j.url); });
     } catch (err) { toast(err.message); }
   }
@@ -348,13 +494,13 @@
   function renderTranscript(entry) {
     const { card, job } = entry;
     if (!isFinal(job)) {
-      if (card.dataset.state !== 'running') { card.replaceChildren(linkHeader(job.url)); card.dataset.state = 'running'; }
+      if (card.dataset.state !== 'running') { card.replaceChildren(linkHeader(job.url, !!job.upload_id)); card.dataset.state = 'running'; }
       updateProgress(card, job, () => cancelJob(job.id));
       return;
     }
     card.dataset.state = job.status;
     if (job.status !== 'done') {
-      card.replaceChildren(linkHeader(job.url), errorBox(job, { onRetry: () => retryTranscript(entry), onRemove: () => removeTranscript(entry) }));
+      card.replaceChildren(linkHeader(job.url, !!job.upload_id), errorBox(job, { onRetry: () => retryTranscript(entry), onRemove: () => removeTranscript(entry) }));
       return;
     }
     entry.result = job.result;
@@ -376,13 +522,13 @@
   function transcriptHeader(r) {
     const bits = [r.author, r.platform_name, r.duration ? fmt.dur(r.duration) : null,
       `${fmt.int(r.stats.words)} words`, r.stats.wpm ? `${r.stats.wpm} wpm` : null].filter(Boolean);
-    return `${r.title}\n${r.url}\n${bits.join(' · ')}\nSource: ${r.source}`;
+    return [r.title, r.url, bits.join(' · '), `Source: ${r.source}`].filter(Boolean).join('\n');
   }
 
   function drawTranscript(entry) {
     const r = entry.result;
     const st = r.stats || {};
-    const tall = r.platform === 'tiktok' || r.platform === 'instagram' || /\/shorts\//.test(r.url);
+    const tall = r.platform === 'tiktok' || r.platform === 'instagram' || /\/shorts\//.test(r.url || '');
     const body = h('div', { class: 'transcript', tabindex: '0' });
     const fillBody = () => {
       body.replaceChildren();
@@ -413,7 +559,7 @@
       h('span', { class: 'grow' }),
       btn('.txt', () => saveFile(safeName(r.title) + '.txt', transcriptHeader(r) + '\n\n' + (entry.showTs ? timestampedText(r) : r.text)), 'btn small ghost', 'download'),
       r.segments && r.segments.length ? btn('.srt', () => saveFile(safeName(r.title) + '.srt', srtText(r)), 'btn small ghost', 'download') : null,
-      h('a', { class: 'btn small ghost', href: r.url, target: '_blank', rel: 'noopener noreferrer' }, icon('external'), 'Open'),
+      r.url && h('a', { class: 'btn small ghost', href: r.url, target: '_blank', rel: 'noopener noreferrer' }, icon('external'), 'Open'),
       btn('Remove', () => removeTranscript(entry), 'btn small ghost danger'));
     const meta = h('div', { class: 'meta' },
       platformTag(r.platform, r.platform_name),
@@ -424,7 +570,7 @@
     const top = h('div', { class: 'result-top' },
       img(r.thumbnail, tall ? 'thumb tall' : 'thumb'),
       h('div', { class: 'result-title' }, meta,
-        h('h3', null, h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', text: r.title })),
+        h('h3', null, r.url ? h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', text: r.title }) : r.title),
         chips));
     entry.card.replaceChildren(...[top, notes, toolbar, body].filter(Boolean)); // a bare null would print "null"
   }
@@ -524,6 +670,267 @@
   }
   $('#d-clear').addEventListener('click', () => { for (const e of [...dCards.values()]) if (isFinal(e.job)) removeDownload(e); });
   $('#d-open-folder').addEventListener('click', () => openFolder());
+
+  // ------------------------------------------------------------------ describe a video
+  const vCards = new Map();
+  const vUploader = makeUploader('v', { videoOnly: true, max: 10 });
+  const V_FIELDS = [['shot', 'Shot'], ['action', 'What happens'], ['people', 'People'], ['objects', 'Items'],
+    ['on_screen_text', 'On-screen text'], ['editing', 'Editing']];
+  const CLAUDE_NAMES = { 'claude-opus-5-5': 'Claude Opus 5.5', 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-haiku-5-5': 'Claude Haiku 5.5' };
+  // Rough cost at Standard detail with Opus, from frames × image tokens plus the written output.
+  const CLAUDE_PRICE_SHARE = { 'claude-opus-5-5': 1, 'claude-sonnet-5-5': 0.5, 'claude-haiku-5-5': 0.025 };
+
+  // 0:07, or 0:07.5 when the moment starts between seconds.
+  function vClock(sec) {
+    if (!isNum(sec)) return '–';
+    const whole = Math.floor(sec + 1e-6), tenth = Math.floor((sec - whole) * 10 + 1e-6);
+    return fmt.dur(whole) + (tenth > 0 ? '.' + tenth : '');
+  }
+  const money = usd => (usd < 0.01 ? '< $0.01' : '$' + (usd < 10 ? usd.toFixed(2) : usd.toFixed(0)));
+
+  function aiNote() {
+    const note = $('#v-ai-note');
+    const p = $('#v-provider').value;
+    const s = SETTINGS || {};
+    const goSettings = h('a', { href: '#', onclick: e => { e.preventDefault(); showTab('settings'); $('#s-describe').scrollIntoView({ block: 'start' }); } }, 'Open Settings');
+    note.classList.remove('warn');
+    let parts;
+    if (p === 'claude') {
+      const model = s.claude_model || 'claude-opus-5-5';
+      if (!s.anthropic_api_key_set) { note.classList.add('warn'); parts = ['Add a Claude API key first (or sign in with Anthropic\'s ant auth login tool). ', goSettings]; }
+      else {
+        const share = CLAUDE_PRICE_SHARE[model] ?? 1;
+        parts = [`${CLAUDE_NAMES[model] || model}. Rough cost at Standard detail: about ${money(0.3 * share)} for a 1-minute Short and ${money(1 * share)} for a 10-minute video. `
+          + 'High sends up to 2× the frames and Maximum up to 4×. The exact cost is shown when it finishes.'];
+      }
+    } else if (p === 'gemini') {
+      parts = s.gemini_api_key_set
+        ? [`Gemini (${s.gemini_model || 'default model'}). On the free tier, long videos wait between parts when Google asks the app to slow down.`]
+        : ['Add a Gemini API key first. ', goSettings];
+      if (!s.gemini_api_key_set) note.classList.add('warn');
+    } else if (p === 'openai') {
+      parts = s.openai_api_key_set
+        ? [`OpenAI (${s.openai_vision_model || 'default model'}). Paid per use from your OpenAI account.`]
+        : ['Add an OpenAI API key first. ', goSettings];
+      if (!s.openai_api_key_set) note.classList.add('warn');
+    } else if (p === 'ollama') {
+      parts = [`Ollama on this computer (${s.ollama_model || 'qwen3-vl'}). Free and private; Ollama must be running with that model downloaded. Slow without a strong graphics card.`];
+    } else {
+      parts = ['No AI: you get the frames on a timeline with the transcript, but nothing written about them.'];
+    }
+    note.replaceChildren(...parts);
+  }
+  $('#v-provider').addEventListener('change', aiNote);
+
+  $('#describe-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const text = $('#v-urls').value.trim();
+    if (vUploader.busy()) { toast('Wait for the files to finish uploading'); return; }
+    const files = vUploader.ready();
+    if (!text && !files.length) { toast('Paste a link or choose a video file'); $('#v-urls').focus(); return; }
+    const options = {
+      detail: $('#v-detail').value,
+      provider: $('#v-provider').value,
+      language: $('#v-language').value.trim() || 'English',
+      force_ai: $('#v-force-ai').checked,
+    };
+    try {
+      const { jobs } = await api.post('/api/jobs', { type: 'describe', urls: text, uploads: files.map(f => f.id), options });
+      $('#v-urls').value = '';
+      vUploader.clear();
+      for (const job of jobs.slice().reverse()) { addDescribeCard(job, options); remember(job.id, 'describe', options, job.url); }
+    } catch (err) { toast(err.message); }
+  });
+
+  function addDescribeCard(job, options, atEnd = false) {
+    const card = h('article', { class: 'card result describe' });
+    const entry = { card, job, options, result: null };
+    vCards.set(job.id, entry);
+    atEnd ? $('#v-results').append(card) : $('#v-results').prepend(card);
+    $('#v-head').hidden = false;
+    watch(job, j => { entry.job = j; renderDescribe(entry); });
+  }
+
+  function removeDescribe(entry, keepUpload = false) {
+    if (!keepUpload) dropUpload(entry.job);
+    vCards.delete(entry.job.id);
+    forget(entry.job.id);
+    entry.card.remove();
+    $('#v-head').hidden = vCards.size === 0;
+  }
+
+  async function retryDescribe(entry) {
+    removeDescribe(entry, true);
+    try {
+      const target = entry.job.upload_id ? { uploads: [entry.job.upload_id] } : { urls: entry.job.url };
+      const { jobs } = await api.post('/api/jobs', { type: 'describe', ...target, options: entry.options });
+      jobs.forEach(j => { addDescribeCard(j, entry.options); remember(j.id, 'describe', entry.options, j.url); });
+    } catch (err) { toast(err.message); }
+  }
+
+  function renderDescribe(entry) {
+    const { card, job } = entry;
+    if (!isFinal(job)) {
+      if (card.dataset.state !== 'running') { card.replaceChildren(linkHeader(job.url, !!job.upload_id)); card.dataset.state = 'running'; }
+      updateProgress(card, job, () => cancelJob(job.id));
+      return;
+    }
+    card.dataset.state = job.status;
+    if (job.status !== 'done') {
+      card.replaceChildren(linkHeader(job.url, !!job.upload_id), errorBox(job, { onRetry: () => retryDescribe(entry), onRemove: () => removeDescribe(entry) }));
+      return;
+    }
+    entry.result = job.result;
+    drawDescription(entry);
+  }
+
+  function momentText(m) {
+    const lines = [`[${vClock(m.start)} - ${vClock(m.end)}]`];
+    for (const [key, label] of V_FIELDS) if (m[key]) lines.push(`${label}: ${m[key]}`);
+    if (m.speech) lines.push(`Said: "${m.speech}"`);
+    return lines.join('\n');
+  }
+
+  async function copyFile(url) {
+    const text = fetch(url).then(r => { if (!r.ok) throw new Error(); return r.text(); });
+    text.catch(() => {});
+    // Handing the clipboard a promise keeps the click's permission while the file loads (Safari needs this).
+    if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(t => new Blob([t], { type: 'text/plain' })) })]);
+        toast('Copied to clipboard');
+        return;
+      } catch { /* fall back to copying once the file has loaded */ }
+    }
+    try { await copyText(await text); } catch { toast("Couldn't read the saved file. Was it moved or deleted?"); }
+  }
+
+  function drawDescription(entry) {
+    const r = entry.result;
+    const moments = r.moments || [];
+    const vid = r.platform === 'youtube' ? youtubeId(r.url || '') : null;
+    const tall = r.height > r.width;
+    const files = r.files || {};
+    const cost = r.usage && isNum(r.usage.cost_usd) ? r.usage.cost_usd : null;
+    const tokens = r.usage ? `${fmt.int(r.usage.input_tokens)} tokens in, ${fmt.int(r.usage.output_tokens)} out` : '';
+    const segs = (r.transcript && r.transcript.segments) || [];
+
+    const chips = h('div', { class: 'chips' },
+      h('span', { class: 'chip' }, h('b', { text: fmt.int(moments.length) }), moments.length === 1 ? ' moment' : ' moments'),
+      h('span', { class: 'chip', title: 'Still frames the AI looked at' }, h('b', { text: fmt.int(r.frames_used) }), ' frames'),
+      h('span', { class: 'chip', text: r.described_by ? 'By ' + r.described_by : 'No AI' }),
+      h('span', { class: 'chip', text: r.transcript ? 'Speech: ' + r.transcript.source : 'No speech found' }),
+      cost != null && h('span', { class: 'chip', title: tokens }, '≈ ', h('b', { text: money(cost) })),
+      cost == null && r.usage && h('span', { class: 'chip', text: tokens }),
+      isNum(r.seconds) && h('span', { class: 'chip', text: 'took ' + fmt.dur(r.seconds) }));
+    const meta = h('div', { class: 'meta' },
+      platformTag(r.platform === 'upload' ? 'other' : r.platform, r.platform_name),
+      r.author && (r.author_url ? h('a', { href: r.author_url, target: '_blank', rel: 'noopener noreferrer', text: r.author }) : h('span', { text: r.author })),
+      isNum(r.duration) && h('span', { text: fmt.dur(r.duration) }),
+      r.width && r.height ? h('span', { text: `${r.width}×${r.height}` }) : null,
+      r.timestamp ? h('span', { text: fmt.date(r.timestamp) }) : null);
+    const top = h('div', { class: 'result-top' },
+      img(r.thumbnail, tall ? 'thumb tall' : 'thumb'),
+      h('div', { class: 'result-title' }, meta,
+        h('h3', null, r.url ? h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', text: r.title }) : r.title),
+        chips));
+    const notes = (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(n => h('li', { text: n }))) : null;
+    const dl = (f, label) => f && h('a', { class: 'btn small ghost', href: f.url + '?download=1', download: f.name }, icon('download'), label);
+    const toolbar = h('div', { class: 'toolbar' },
+      files.txt && btn('Copy all', () => copyFile(files.txt.url), 'btn small', 'copy'),
+      h('span', { class: 'grow' }),
+      dl(files.txt, '.txt'), dl(files.md, '.md'), dl(files.srt, '.srt'), dl(files.json, '.json'),
+      files.txt && btn('Show in folder', () => openFolder(files.txt.path), 'btn small ghost', 'folder'),
+      btn('Remove', () => removeDescribe(entry), 'btn small ghost danger'));
+
+    // ---- timeline
+    const momentEls = [];
+    const timeLink = (sec, label) => (vid
+      ? h('a', { class: 'ts', href: `https://www.youtube.com/watch?v=${vid}&t=${Math.floor(sec)}s`, target: '_blank', rel: 'noopener noreferrer', title: 'Open the video at this point', text: label })
+      : h('span', { class: 'ts', text: label }));
+    const list = h('div', { class: 'moments' });
+    moments.forEach((m, i) => {
+      const frames = m.frames || [];
+      const first = frames[0];
+      const strip = frames.length > 1 ? h('div', { class: 'strip' },
+        frames.slice(1, 9).map(f => h('a', { href: f.url, target: '_blank', rel: 'noopener', title: 'Frame at ' + vClock(f.t) },
+          h('img', { src: f.url, alt: 'Frame at ' + vClock(f.t), loading: 'lazy' }))),
+        frames.length > 9 && h('span', { class: 'muted small', text: `+${frames.length - 9}` })) : null;
+      const fields = h('dl', { class: 'fields' }, V_FIELDS.filter(([k]) => m[k]).map(([k, label]) =>
+        [h('dt', { text: label }), h('dd', { class: k === 'on_screen_text' ? 'onscreen' : null, text: m[k] })]).flat());
+      const el = h('section', { class: 'moment' + (tall ? ' tall' : ''), 'data-start': m.start },
+        h('div', { class: 'shot' },
+          first && h('a', { href: first.url, target: '_blank', rel: 'noopener', title: 'Open this frame full size' },
+            h('img', { src: first.url, alt: 'Frame at ' + vClock(first.t), loading: 'lazy' })),
+          strip),
+        h('div', { class: 'body' },
+          h('div', { class: 'when' },
+            h('span', { class: 'idx', text: '#' + (i + 1) }),
+            timeLink(m.start, vClock(m.start)), h('span', { class: 'muted', text: ' – ' + vClock(m.end) }),
+            h('span', { class: 'grow' }),
+            btn('Copy', () => copyText(momentText(m)), 'btn small ghost', 'copy', { 'aria-label': `Copy moment ${i + 1}` })),
+          m.missing && h('p', { class: 'muted small', text: "The AI didn't describe this part (see the notes above)." }),
+          fields.childElementCount ? fields : null,
+          m.speech && h('blockquote', { class: 'speech' }, h('span', { class: 'said', text: 'Said: ' }), m.speech)));
+      el.dataset.search = (momentText(m)).toLowerCase();
+      momentEls.push(el);
+      list.append(el);
+    });
+    const count = h('span', { class: 'muted small' });
+    const search = h('input', { type: 'search', class: 'short', placeholder: 'Find in the timeline…', 'aria-label': 'Find in the timeline' });
+    const filter = () => {
+      const q = search.value.trim().toLowerCase();
+      let shown = 0;
+      for (const el of momentEls) { const ok = !q || el.dataset.search.includes(q); el.hidden = !ok; if (ok) shown++; }
+      count.textContent = q ? `${shown} of ${momentEls.length}` : '';
+    };
+    search.addEventListener('input', filter);
+    const timeline = h('details', { class: 'section', open: true },
+      h('summary', null, h('span', { text: `Timeline: ${moments.length} ${moments.length === 1 ? 'moment' : 'moments'}` })),
+      moments.length > 3 && h('div', { class: 'toolbar slim' }, search, count),
+      list);
+
+    function jumpTo(sec) {
+      if (search.value) { search.value = ''; filter(); }
+      timeline.open = true;
+      let target = momentEls[0];
+      for (const el of momentEls) if (Number(el.dataset.start) <= sec + 0.05) target = el;
+      if (!target) return;
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.classList.remove('flash');
+      void target.offsetWidth;
+      target.classList.add('flash');
+    }
+
+    // ---- overall summary
+    let summary = null;
+    const s = r.summary;
+    if (s) {
+      const block = (title, text) => text && h('div', { class: 'sum-block' }, h('h4', { text: title }), h('p', { text }));
+      summary = h('details', { class: 'section summary-box', open: true },
+        h('summary', null, h('span', { text: 'Summary' })),
+        s.overview && h('p', { class: 'overview', text: s.overview }),
+        h('div', { class: 'sum-grid' },
+          block('Hook (first seconds)', s.hook),
+          block('Settings', s.settings),
+          block('Visual style', s.visual_style),
+          s.people?.length ? h('div', { class: 'sum-block' }, h('h4', { text: 'People' }),
+            h('ul', null, s.people.map(p => h('li', null, h('b', { text: p.label }), p.description ? ' – ' + p.description : '')))) : null),
+        s.key_moments?.length ? h('div', { class: 'sum-block' }, h('h4', { text: 'Key moments' }),
+          h('ul', { class: 'key-moments' }, s.key_moments.map(k => h('li', null,
+            h('button', { type: 'button', class: 'linkish ts', title: 'Show in the timeline', onclick: () => jumpTo(k.time), text: vClock(k.time) }),
+            ' ', k.what)))) : null);
+    }
+
+    // ---- full transcript
+    const transcript = segs.length ? h('details', { class: 'section' },
+      h('summary', null, h('span', { text: `Transcript: ${segs.length} lines` })),
+      h('div', { class: 'transcript', tabindex: '0' }, segs.map(sg => [timeLink(sg.start, `[${vClock(sg.start)}]`), sg.text + '\n']).flat())) : null;
+
+    entry.card.replaceChildren(...[top, notes, toolbar, summary, timeline, transcript].filter(Boolean));
+  }
+
+  $('#v-clear').addEventListener('click', () => { for (const e of [...vCards.values()]) if (isFinal(e.job)) removeDescribe(e); });
 
   // ------------------------------------------------------------------ analytics
   let lastAnalytics = null; // { result, state }
@@ -878,21 +1285,36 @@
 
   // ------------------------------------------------------------------ settings
   let SETTINGS = null;
-  const KEY_FIELDS = { groq_api_key: '#s-groq-key', openai_api_key: '#s-openai-key', youtube_api_key: '#s-youtube-key' };
-  const KEY_PLACEHOLDERS = { groq_api_key: 'Groq API key (gsk_…)', openai_api_key: 'OpenAI API key (sk-…)', youtube_api_key: 'YouTube Data API key (AIza…)' };
+  // Each saved key and the input(s) for it (the OpenAI key is used for transcripts and descriptions).
+  const KEY_FIELDS = {
+    groq_api_key: ['#s-groq-key'], openai_api_key: ['#s-openai-key', '#s-openai-key-v'], youtube_api_key: ['#s-youtube-key'],
+    anthropic_api_key: ['#s-anthropic-key'], gemini_api_key: ['#s-gemini-key'],
+  };
+  const KEY_PLACEHOLDERS = {
+    groq_api_key: 'Groq API key (gsk_…)', openai_api_key: 'OpenAI API key (sk-…)', youtube_api_key: 'YouTube Data API key (AIza…)',
+    anthropic_api_key: 'Claude API key (sk-ant-…)', gemini_api_key: 'Gemini API key (AIza…)',
+  };
 
   function fillSettings(s) {
     SETTINGS = s;
     $('#s-download-dir').value = s.download_dir || '';
     for (const r of $$('input[name="engine"]')) r.checked = r.value === s.transcribe_engine;
     $('#s-model').value = s.whisper_model;
-    for (const [key, sel] of Object.entries(KEY_FIELDS)) {
-      const input = $(sel);
-      input.value = '';
-      input.placeholder = s[key + '_set'] ? `Saved (${s[key + '_hint']}). Paste a new key to replace it.` : KEY_PLACEHOLDERS[key];
-      const clear = $(`[data-clear="${key}"]`);
-      if (clear) clear.hidden = !s[key + '_set'];
+    for (const [key, sels] of Object.entries(KEY_FIELDS)) {
+      for (const sel of sels) {
+        const input = $(sel);
+        input.value = '';
+        input.placeholder = s[key + '_set'] ? `Saved (${s[key + '_hint']}). Paste a new key to replace it.` : KEY_PLACEHOLDERS[key];
+      }
+      for (const clear of $$(`[data-clear="${key}"]`)) clear.hidden = !s[key + '_set'];
     }
+    for (const r of $$('input[name="vprovider"]')) r.checked = r.value === s.describe_provider;
+    $('#s-claude-model').value = s.claude_model || 'claude-opus-5-5';
+    $('#s-gemini-model').value = s.gemini_model || '';
+    $('#s-openai-model').value = s.openai_vision_model || '';
+    $('#s-ollama-url').value = s.ollama_url || '';
+    $('#s-ollama-model').value = s.ollama_model || '';
+    $('#s-describe-lang').value = s.describe_language || 'English';
     $('#s-browser').value = s.cookies_browser || '';
     $('#s-cookie-state').textContent = s.cookies_file ? 'A cookies.txt file is saved (it is used instead of the browser setting).' : 'No cookies.txt file saved.';
     $('#s-cookie-remove').hidden = !s.cookies_file;
@@ -900,6 +1322,30 @@
     $('#s-lang').value = s.transcript_language || 'en';
     $('#s-proxy').value = s.proxy || '';
     engineRows();
+    describeRows();
+    aiNote();
+  }
+
+  function describeRows() {
+    const p = ($('input[name="vprovider"]:checked') || {}).value || 'claude';
+    $('#s-claude-row').hidden = p !== 'claude';
+    $('#s-gemini-row').hidden = p !== 'gemini';
+    $('#s-openai-v-row').hidden = p !== 'openai';
+    $('#s-ollama-row').hidden = p !== 'ollama';
+    if (p === 'ollama') loadOllamaModels();
+  }
+  $$('input[name="vprovider"]').forEach(r => r.addEventListener('change', describeRows));
+
+  async function loadOllamaModels() {
+    const state = $('#s-ollama-state');
+    state.textContent = 'Looking for Ollama…';
+    try {
+      const { models } = await api.get('/api/ollama-models');
+      $('#s-ollama-models').replaceChildren(...models.map(m => h('option', { value: m })));
+      state.textContent = models.length
+        ? `Ollama is running with ${models.length === 1 ? '1 model' : models.length + ' models'}.`
+        : "Ollama isn't running at the saved address, or has no models yet.";
+    } catch { state.textContent = ''; }
   }
 
   function engineRows() {
@@ -926,6 +1372,7 @@
       row('YouTube helper (Deno)', STATUS.js_runtime, STATUS.js_runtime ? 'Installed' : 'Missing: some YouTube downloads may fail'),
       row('AI transcriber', STATUS.local_ai, STATUS.local_ai ? 'Installed' : 'Not installed: use Groq/OpenAI, or run the Start file again'),
       row('AI model', STATUS.model_cached ? true : null, STATUS.model_cached ? 'Downloaded' : 'Downloads automatically the first time it is needed'),
+      row('Claude connector', STATUS.claude_connector, STATUS.claude_connector ? 'Installed' : 'Missing: run the Start file again to describe videos with Claude'),
       row('Python', null, STATUS.python),
     ].flat());
   }
@@ -938,11 +1385,24 @@
       cookies_browser: $('#s-browser').value,
       transcript_language: $('#s-lang').value,
       proxy: $('#s-proxy').value,
+      describe_provider: ($('input[name="vprovider"]:checked') || {}).value || 'claude',
+      claude_model: $('#s-claude-model').value,
+      gemini_model: $('#s-gemini-model').value.trim(),
+      openai_vision_model: $('#s-openai-model').value.trim(),
+      ollama_url: $('#s-ollama-url').value.trim(),
+      ollama_model: $('#s-ollama-model').value.trim(),
+      describe_language: $('#s-describe-lang').value.trim(),
     };
-    for (const [key, sel] of Object.entries(KEY_FIELDS)) if ($(sel).value.trim()) body[key] = $(sel).value.trim();
+    for (const [key, sels] of Object.entries(KEY_FIELDS)) {
+      const typed = sels.map(sel => $(sel).value.trim()).find(Boolean);
+      if (typed) body[key] = typed;
+    }
     try {
       fillSettings(await api.post('/api/settings', body));
       $('#t-lang').value = SETTINGS.transcript_language;
+      $('#v-provider').value = SETTINGS.describe_provider || 'claude';
+      $('#v-language').value = SETTINGS.describe_language || 'English';
+      aiNote();
       $('#s-saved').textContent = 'Saved.';
       setTimeout(() => { $('#s-saved').textContent = ''; }, 2500);
       toast('Settings saved');
@@ -950,7 +1410,7 @@
     } catch (err) { toast(err.message); }
   });
   $$('[data-clear]').forEach(b => b.addEventListener('click', async () => {
-    try { fillSettings(await api.post('/api/settings', { [b.dataset.clear]: '' })); toast('Key removed'); }
+    try { fillSettings(await api.post('/api/settings', { [b.dataset.clear]: '' })); aiNote(); toast('Key removed'); }
     catch (err) { toast(err.message); }
   }));
   $('#s-open-folder').addEventListener('click', () => openFolder());
@@ -983,6 +1443,7 @@
       kept.push(item);
       if (item.kind === 'transcript') addTranscriptCard(job, item.options);
       else if (item.kind === 'download') addDownloadCard(job, item.options);
+      else if (item.kind === 'describe') addDescribeCard(job, item.options);
       else if (item.kind === 'analytics') { $('#a-url').value = job.url; startAnalytics(job, item.options); }
     }
     sessionStorage.setItem(STORE, JSON.stringify(kept));
@@ -995,7 +1456,10 @@
       const s = await api.get('/api/settings');
       SETTINGS = s;
       if ([...$('#t-lang').options].some(o => o.value === s.transcript_language)) $('#t-lang').value = s.transcript_language;
+      if (s.describe_provider) $('#v-provider').value = s.describe_provider;
+      if (s.describe_language) $('#v-language').value = s.describe_language;
     } catch { /* shown by the status pill */ }
+    aiNote();
     restore();
   })();
 })();

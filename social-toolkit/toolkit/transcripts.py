@@ -15,7 +15,7 @@ import tempfile
 import requests
 import yt_dlp
 
-from . import captions, reddit, settings, whisper_engine
+from . import captions, reddit, settings, uploads, whisper_engine
 from .errors import ToolkitError, friendly
 from .jobs import JobCancelled
 from .platforms import BROWSER_UA, PLATFORM_NAMES, classify
@@ -33,6 +33,8 @@ def run(job) -> dict:
     lang = (opts.get("language") or settings.load()["transcript_language"] or "en").lower()
     translate = bool(opts.get("translate"))
     force_ai = bool(opts.get("force_ai"))
+    if opts.get("upload_id"):
+        return file_transcript(job, opts["upload_id"], translate)
     link = classify(job.url)
 
     if link.kind in PROFILE_KINDS:
@@ -294,6 +296,28 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
         return build_result(url, platform, meta, segments, result["engine"], result.get("language"), notes)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------- a file from this computer
+
+def file_transcript(job, upload_id: str, translate: bool) -> dict:
+    from .frames import probe  # imported here: frames needs ffmpeg only when a file is used
+
+    path = uploads.path_for(upload_id)
+    if not path:
+        raise ToolkitError("The uploaded file isn't there any more.", "Choose the file again.")
+    job.update(0.03, "Reading the file…")
+    info = probe(str(path))
+    if not info["has_audio"]:
+        raise ToolkitError("This file has no sound, so there's nothing to transcribe.")
+    result = whisper_engine.transcribe(str(path), job=job, translate=translate, progress_range=(0.05, 0.98))
+    segments = captions.clean_segments(result["segments"])
+    if not segments:
+        raise ToolkitError("No speech was found in this file.", "It may only contain music or no talking.")
+    meta = {"title": path.stem, "duration": info["duration"] or result.get("duration")}
+    out = build_result(None, "upload", meta, segments, result["engine"], result.get("language"))
+    uploads.remove(upload_id)
+    return out
 
 
 # --------------------------------------------------------------------------- Reddit

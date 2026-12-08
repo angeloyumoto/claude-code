@@ -68,6 +68,7 @@ class Job:
             "result": self.result if self.status == "done" else None,
             "error": self.error,
             "hint": self.hint,
+            "upload_id": (self.options or {}).get("upload_id"),
         }
 
 

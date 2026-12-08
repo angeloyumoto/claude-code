@@ -16,6 +16,7 @@ PLATFORM_NAMES = {
     "facebook": "Facebook",
     "x": "X / Twitter",
     "other": "Web",
+    "upload": "Your file",
 }
 
 BROWSER_UA = (

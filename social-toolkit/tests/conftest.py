@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -58,6 +59,14 @@ def isolated_data(tmp_path, monkeypatch):
     yield {"data": data, "downloads": downloads}
     settings._cache = None
     settings._cache_mtime = None
+
+
+@pytest.fixture(autouse=True)
+def no_anthropic_env(monkeypatch):
+    """Claude keys, sign-in profiles and API addresses from this computer must never reach a test."""
+    for name in list(os.environ):
+        if name.startswith("ANTHROPIC_"):
+            monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
