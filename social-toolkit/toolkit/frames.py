@@ -23,6 +23,9 @@ DETAIL_LEVELS = {
     "max": {"interval": 0.5, "min_gap": 0.25, "max_frames": 600, "edge": 1280},
 }
 SCENE_THRESHOLD = 0.3
+# ffmpeg can "play" text files as ANSI art (and a few other text-art formats); those are not videos.
+_TEXT_FORMATS = {"tty", "bin", "xbin", "adf", "idf"}
+_TEXT_CODECS = {"ansi", "bintext", "xbin", "idf"}
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
@@ -49,6 +52,10 @@ def probe(path: str) -> dict:
     if "Invalid data found" in text or ("Stream #" not in text):
         raise ToolkitError("This file isn't a video or audio file the app can read.",
                            "Try another file, or download the video again.")
+    fmt = re.search(r"Input #0, ([\w,]+), from", text)
+    if fmt and set(fmt.group(1).split(",")) & _TEXT_FORMATS:
+        raise ToolkitError("This file isn't a video or audio file the app can read.",
+                           "Try another file, or download the video again.")
     info = {"duration": None, "start": 0.0, "width": None, "height": None, "has_video": False, "has_audio": False}
     m = re.search(r"Duration:\s*([\d:.]+)(?:,\s*start:\s*(-?[\d.]+))?", text)
     if m:
@@ -64,6 +71,9 @@ def probe(path: str) -> dict:
             continue
         if ": Video:" in line and not info["has_video"]:
             if "attached pic" in line:  # cover art inside an audio file is not a video picture
+                continue
+            codec = re.search(r": Video:\s*(\w+)", line)
+            if codec and codec.group(1).lower() in _TEXT_CODECS:
                 continue
             info["has_video"] = True
             size = re.search(r",\s*(\d{2,5})x(\d{2,5})", line)

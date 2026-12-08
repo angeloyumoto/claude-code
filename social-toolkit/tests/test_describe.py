@@ -109,10 +109,6 @@ def test_probe_rejects_other_files(media, tmp_path):
             frames.probe(str(path))
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "BUG frames.py probe(): ffmpeg opens any .txt (also .nfo/.asc/.diz/.ans) file with its 'tty' ANSI-art "
-    "demuxer and reports 'Stream #0:0: Video: ansi, 640x400', so probe() says has_video=True and a text "
-    "file uploaded to Describe is 'described' as a one-frame 640x400 video instead of being refused."))
 def test_probe_rejects_a_text_file(media):
     with pytest.raises(ToolkitError, match="isn't a video or audio file"):
         frames.probe(str(media["notes"]))
@@ -419,6 +415,19 @@ def test_a_declined_part_becomes_a_placeholder(media, fake_job, monkeypatch, spe
     assert r["usage"]["input_tokens"] == 250  # two parts and the summary
 
 
+def test_a_declined_part_still_counts_toward_the_cost(media, fake_job, monkeypatch, speech):
+    """A refusal can be billed: what the refused request used is added to the totals."""
+    def decline_second_part(numbers, job):
+        if 3 in numbers:
+            exc = vision.Declined("cyber")
+            exc.usage = {"input_tokens": 70, "output_tokens": 0, "model": "fake-model-1"}
+            raise exc
+
+    use_provider(monkeypatch, FakeProvider(decline_second_part))
+    r, _, _ = describe_upload(fake_job, media["cuts"])
+    assert r["usage"]["input_tokens"] == 320  # two parts, the refused part and the summary
+
+
 def test_bad_output_splits_the_part_and_retries(media, fake_job, monkeypatch, speech):
     def only_small_parts(numbers, job):
         if len(numbers) > 2:
@@ -623,10 +632,6 @@ def test_clock_and_srt():
                    "2\n00:00:02,500 --> 00:00:04,000\nWide\n[Text: HI]\n")
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "BUG describe.py clock(): with millis=True the milliseconds are rounded but the whole seconds are not "
-    "carried, so 1.9996 s prints as 00:00:01,000 (almost a second early) instead of 00:00:02,000; SRT cues "
-    "for such frame times jump backwards."))
 def test_clock_rounds_up_into_the_next_second():
     assert describe.clock(1.9996, millis=True) == "00:00:02,000"
     assert describe.clock(59.9996, millis=True) == "00:01:00,000"
@@ -649,11 +654,6 @@ def test_output_folder_names(isolated_data):
     assert first.parent == settings.download_dir() / "Video descriptions"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "BUG uploads.py safe_name(): os.path.splitext treats everything after the last dot as the extension and "
-    "drops it when it isn't a plain alphanumeric extension, so 'Ep. 5 - The finale' becomes 'Ep' and "
-    "'Dr. Who interview' becomes 'Dr'. describe._output_dir uses safe_name on the video title, so the output "
-    "folder of an uploaded 'Ep. 5 - The finale.mp4' (or a link titled 'v2.0 launch') is truncated."))
 def test_titles_with_dots_keep_their_whole_name(isolated_data):
     assert uploads.safe_name("Dr. Who interview") == "Dr. Who interview"
     assert describe._output_dir("Ep. 5 - The finale", None).name == "Ep. 5 - The finale"
@@ -673,17 +673,13 @@ def test_titles_with_dots_keep_their_whole_name(isolated_data):
     ("  .hidden.mp4  ", "hidden.mp4"),
     ("tab\there.mp4", "tab_here.mp4"),
     ("x" * 300 + ".webm", "x" * 120 + ".webm"),
-    ("weird.ext with space", "weird"),
-    ("archive.verylongextension", "archive"),
+    ("weird.ext with space", "weird.ext with space"),
+    ("archive.verylongextension", "archive.verylongextension"),
 ])
 def test_safe_name(raw, safe):
     assert uploads.safe_name(raw) == safe
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "BUG uploads.py safe_name(): only the part before the LAST dot is checked against Windows reserved names, "
-    "but Windows treats 'NUL.tar.gz' (reserved name + any extensions) as the NUL device too, so the upload "
-    "can't be written on Windows."))
 def test_safe_name_reserved_name_with_two_extensions():
     assert uploads.safe_name("nul.tar.gz") != "nul.tar.gz"
 

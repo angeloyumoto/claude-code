@@ -167,11 +167,15 @@ class _Part:
 
 def clock(seconds: float | None, millis: bool = False) -> str:
     seconds = max(0.0, float(seconds or 0))
+    if millis:
+        total = int(round(seconds * 1000))
+        h, rem = divmod(total, 3_600_000)
+        m, rem = divmod(rem, 60_000)
+        s, ms = divmod(rem, 1000)
+        return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
     whole = int(seconds)
     h, rem = divmod(whole, 3600)
     m, s = divmod(rem, 60)
-    if millis:
-        return f"{h:02d}:{m:02d}:{s:02d},{int(round((seconds - whole) * 1000)) % 1000:03d}"
     if h:
         return f"{h}:{m:02d}:{s:02d}"
     return f"{m:02d}:{s:02d}"
@@ -314,7 +318,11 @@ def _attach_speech(moments: list[dict], segments: list[dict]) -> None:
 
 
 def _ask(provider, system: str, parts: list, schema: dict, job, usage: dict) -> dict:
-    result, used = provider.generate(system, parts, schema, MAX_TOKENS, job)
+    try:
+        result, used = provider.generate(system, parts, schema, MAX_TOKENS, job)
+    except (vision.Declined, vision.BadOutput) as exc:
+        _add_usage(usage, getattr(exc, "usage", None) or {})  # a refused or cut-off answer can still be billed
+        raise
     _add_usage(usage, used)
     return result
 
@@ -322,6 +330,8 @@ def _ask(provider, system: str, parts: list, schema: dict, job, usage: dict) -> 
 def _add_usage(usage: dict, used: dict) -> None:
     for key in ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens"):
         usage[key] = usage.get(key, 0) + int(used.get(key) or 0)
+    if used.get("cost_usd") is not None:
+        usage["cost_usd"] = usage.get("cost_usd", 0.0) + float(used["cost_usd"])
     if used.get("model"):
         models = usage.setdefault("models", [])
         if used["model"] not in models:

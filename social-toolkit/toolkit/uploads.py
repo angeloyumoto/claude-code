@@ -23,14 +23,16 @@ def upload_root() -> Path:
 def safe_name(name: str, fallback: str = "video") -> str:
     """A file name that is valid on Windows, Mac and Linux (keeps the extension)."""
     name = os.path.basename((name or "").replace("\\", "/"))
-    name = _BAD_CHARS.sub("_", name).strip().strip(".")
+    name = _BAD_CHARS.sub("_", name).strip(" .")
     stem, ext = os.path.splitext(name)
+    if not re.fullmatch(r"\.[A-Za-z0-9]{1,11}", ext or ""):
+        stem, ext = name, ""  # a dot inside a title ("Ep. 5 - The finale") doesn't start an extension
+    stem = stem[:120].rstrip(". ")
     if not stem:
         stem = fallback
-    if stem.lower() in _RESERVED:
+    if stem.split(".")[0].rstrip(" ").lower() in _RESERVED:  # Windows reserves NUL, NUL.txt, NUL.tar.gz…
         stem = "_" + stem
-    ext = ext[:12] if re.fullmatch(r"\.[A-Za-z0-9]{1,11}", ext or "") else ""
-    return stem[:120].rstrip(". ") + ext
+    return stem + ext
 
 
 class TooBig(Exception):

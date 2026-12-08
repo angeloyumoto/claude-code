@@ -232,8 +232,11 @@ def test_claude_request_shape_and_answer(claude_api):
     p = vision.ClaudeProvider("claude-opus-5-5", "sk-ant-test-key-1234")
     answer, used = p.generate(SYSTEM, PARTS, SCHEMA, 1234)
     assert answer == ANSWER
+    cost = used.pop("cost_usd")
     assert used == {"input_tokens": 1500, "output_tokens": 50, "cache_write_tokens": 200,
                     "cache_read_tokens": 300, "model": "claude-opus-5-5"}
+    # 1000 fresh input at $4, 200 cache writes at 1.25x, 300 cache reads at $0.20, 50 output at $20 (per million)
+    assert cost == pytest.approx((1000 * 4 + 200 * 5 + 300 * 0.20 + 50 * 20) / 1e6)
 
     [req] = claude_api.requests
     # anthropic 2.x sends the beta endpoint as plain /v1/messages (older SDKs added ?beta=true)
@@ -349,10 +352,6 @@ def test_claude_401_is_not_retried(claude_api):
     assert len(claude_api.requests) == 1
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "BUG vision.py ClaudeProvider.generate: an error event inside a 200 stream (e.g. overloaded_error) is "
-    "raised by the SDK as APIStatusError with status_code 200, so the user sees 'Claude returned an error "
-    "(200): Overloaded ...' instead of the 'busy, try again in a few minutes' message used for 529/5xx."))
 def test_claude_overloaded_in_the_middle_of_a_stream(claude_api):
     events = sse([
         {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant",
@@ -364,6 +363,64 @@ def test_claude_overloaded_in_the_middle_of_a_stream(claude_api):
     with pytest.raises(ToolkitError) as err:
         vision.ClaudeProvider("claude-opus-5-5", "sk-ant-k").generate(SYSTEM, PARTS, SCHEMA, 100)
     assert "busy" in str(err.value)
+
+
+def test_claude_overload_mid_answer_is_tried_again(claude_api, waits):
+    overloaded = sse([
+        {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant",
+                                              "model": "claude-opus-5-5", "content": [], "stop_reason": None,
+                                              "stop_sequence": None, "usage": {"input_tokens": 5, "output_tokens": 1}}},
+        {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}},
+    ])
+    claude_reply(claude_api, overloaded)
+    claude_reply(claude_api, claude_stream([{"type": "text", "text": json.dumps(ANSWER)}]))
+    answer, _ = vision.ClaudeProvider("claude-opus-5-5", "sk-ant-k").generate(SYSTEM, PARTS, SCHEMA, 100)
+    assert answer == ANSWER and len(claude_api.requests) == 2 and waits == [15]
+
+
+def test_haiku_requests_have_no_server_side_fallback(claude_api):
+    """Anthropic has no fallback model for Claude Haiku 5.5, so the option isn't sent."""
+    claude_reply(claude_api, claude_stream([{"type": "text", "text": json.dumps(ANSWER)}], model="claude-haiku-5-5"))
+    vision.ClaudeProvider("claude-haiku-5-5", "sk-ant-k").generate(SYSTEM, PARTS, SCHEMA, 100)
+    [req] = claude_api.requests
+    assert "fallbacks" not in req["body"]
+    assert "server-side-fallback" not in req["headers"].get("anthropic-beta", "")
+
+
+@pytest.mark.parametrize("status, body, expected", [
+    (402, {"type": "error", "error": {"type": "billing_error", "message": "Payment required"}}, "out of credit"),
+    (429, {"type": "error", "error": {"type": "rate_limit_error", "message": "Spend limit reached",
+                                      "details": {"error_code": "enforced_spend_limit_reached"}}},
+     "monthly spend limit"),
+    (413, {"type": "error", "error": {"type": "request_too_large", "message": "Request too large"}},
+     "too much to send"),
+])
+def test_claude_account_errors(claude_api, status, body, expected):
+    claude_reply(claude_api, json.dumps(body).encode(), status=status, headers={"x-should-retry": "false"})
+    with pytest.raises(ToolkitError, match=expected):
+        vision.ClaudeProvider("claude-opus-5-5", "sk-ant-k").generate(SYSTEM, PARTS, SCHEMA, 100)
+
+
+def test_claude_refusal_carries_what_it_used(claude_api):
+    claude_reply(claude_api, claude_stream([], stop_reason="refusal", stop_details={"type": "refusal", "category": "cyber"}))
+    with pytest.raises(vision.Declined) as err:
+        vision.ClaudeProvider("claude-opus-5-5", "sk-ant-k").generate(SYSTEM, PARTS, SCHEMA, 100)
+    assert err.value.usage["input_tokens"] == 1500 and err.value.usage["cost_usd"] > 0
+
+
+def test_claude_cost_uses_the_model_that_answered():
+    used = {"input_tokens": 1_000_000, "output_tokens": 0}
+    assert vision.claude_request_cost("claude-opus-5-5", "claude-sonnet-5-5", used) == pytest.approx(4.0)
+    assert vision.claude_request_cost("claude-unknown-9", "claude-sonnet-5-5", used) == pytest.approx(2.0)
+
+
+def test_claude_cost_haiku_long_prompt():
+    """Claude Haiku 5.5 costs $0.50 / $2.50 per million when one request's prompt is over 100K tokens."""
+    short = {"input_tokens": 100_000, "output_tokens": 1_000}
+    long = {"input_tokens": 100_001, "output_tokens": 1_000}
+    assert vision.claude_request_cost("claude-haiku-5-5", "claude-haiku-5-5", short) == pytest.approx(0.0105)
+    assert vision.claude_request_cost("claude-haiku-5-5", "claude-haiku-5-5", long) == pytest.approx(
+        (100_001 * 0.50 + 1_000 * 2.50) / 1e6)
 
 
 def test_claude_unreachable(claude_api, monkeypatch):
@@ -423,10 +480,6 @@ def test_claude_cost_haiku_cache_reads():
     assert p.cost(usage) == pytest.approx(1.0 * 0.10 + 1.0 * 0.10 * 0.1 + 0.50)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "BUG vision.py ClaudeProvider.cost: cache reads are priced at 0.1x input for every model, but Claude "
-    "Opus 5.5 cache reads cost $0.20/MTok and Claude Sonnet 5.5 $0.10/MTok (0.05x input), so the estimate "
-    "for cache reads is doubled on those two models."))
 @pytest.mark.parametrize("model, per_million", [("claude-opus-5-5", 0.20), ("claude-sonnet-5-5", 0.10)])
 def test_claude_cost_cache_reads_on_5_5_models(model, per_million):
     p = vision.ClaudeProvider(model, "k")
@@ -521,11 +574,6 @@ def test_gemini_retry_delay_in_the_body(api, gemini, waits):
     assert waits == [7.0] and len(api.requests) == 2
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "BUG vision.py _no_quota(): any 429 whose text contains 'billing' counts as 'out of quota'. Gemini's "
-    "ordinary per-minute rate-limit 429 (RESOURCE_EXHAUSTED) says 'You exceeded your current quota, please "
-    "check your plan and billing details' and carries a RetryInfo retryDelay, so it is never retried and the "
-    "user is told the account has no quota left."))
 def test_gemini_per_minute_rate_limit_is_retried(api, gemini, waits):
     api.reply(429, {"error": {
         "code": 429,
@@ -541,6 +589,20 @@ def test_gemini_per_minute_rate_limit_is_retried(api, gemini, waits):
     api.reply(body=gemini_answer([{"text": json.dumps(ANSWER)}]))
     assert gemini.generate(SYSTEM, PARTS, SCHEMA, 100)[0] == ANSWER
     assert waits == [12.0]
+
+
+def test_gemini_daily_limit_is_not_retried(api, gemini, waits):
+    api.reply(429, {"error": {
+        "code": 429,
+        "message": "You exceeded your current quota, please check your plan and billing details.",
+        "status": "RESOURCE_EXHAUSTED",
+        "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+                        {"quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                         "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]},
+                    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "30s"}]}})
+    with pytest.raises(ToolkitError, match="daily limit"):
+        gemini.generate(SYSTEM, PARTS, SCHEMA, 100)
+    assert waits == [] and len(api.requests) == 1
 
 
 # --------------------------------------------------------------------------- OpenAI

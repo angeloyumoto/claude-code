@@ -22,6 +22,15 @@ CLAUDE_MODELS = {
     "claude-sonnet-5-5": ("Claude Sonnet 5.5", 2.00, 10.00),
     "claude-haiku-5-5": ("Claude Haiku 5.5", 0.10, 0.50),
 }
+# $ per million tokens: input, output, cache read (cache writes cost 1.25x input). From Anthropic's price list.
+CLAUDE_PRICES = {
+    "claude-opus-5-5": (4.00, 20.00, 0.20),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),
+}
+HAIKU_LONG_PROMPT = 100_000  # Haiku 5.5 costs more when one request's prompt is longer than this
+HAIKU_LONG_PRICES = (0.50, 2.50, 0.05)
+NO_SERVER_FALLBACK = {"claude-haiku-5-5"}  # models Anthropic can't hand a declined request to
 PROVIDERS = {
     "claude": "Claude",
     "gemini": "Gemini",
@@ -40,6 +49,34 @@ class Declined(Exception):
 
 class BadOutput(Exception):
     """The answer was cut off or wasn't valid JSON; the caller retries with fewer frames."""
+
+
+def _failed(exc: Exception, used: dict) -> Exception:
+    """Attach what a failed request used, so it still counts toward the cost shown."""
+    exc.usage = used  # type: ignore[attr-defined]
+    return exc
+
+
+def _parse(text: str, used: dict) -> dict:
+    try:
+        return parse_json(text)
+    except BadOutput as exc:
+        raise _failed(exc, used) from None
+
+
+def claude_request_cost(answered_by: str, requested: str, used: dict, one_request: bool = True) -> float:
+    """Dollars for one request, at the prices of the model that answered (it can differ after a fallback)."""
+    model = next((m for m in CLAUDE_PRICES if answered_by == m or str(answered_by).startswith(m + "-")), None)
+    if model is None:  # a model this app has no prices for: count it at the chosen model's prices
+        model = requested if requested in CLAUDE_PRICES else "claude-opus-5-5"
+    price_in, price_out, price_read = CLAUDE_PRICES[model]
+    total_in = used.get("input_tokens", 0)
+    if one_request and model == "claude-haiku-5-5" and total_in > HAIKU_LONG_PROMPT:
+        price_in, price_out, price_read = HAIKU_LONG_PRICES
+    write, read = used.get("cache_write_tokens", 0), used.get("cache_read_tokens", 0)
+    fresh = max(0, total_in - write - read)
+    return (fresh * price_in + write * price_in * 1.25 + read * price_read
+            + used.get("output_tokens", 0) * price_out) / 1_000_000
 
 
 def _proxies() -> dict | None:
@@ -134,50 +171,46 @@ class ClaudeProvider(Provider):
                                 "source": {"type": "base64", "media_type": "image/jpeg", "data": _b64(value)}})
             else:
                 content.append({"type": "text", "text": str(value)})
-        try:
-            with client.beta.messages.stream(
-                model=self.model,
-                max_tokens=max_tokens,
-                # If this model declines for safety reasons, the API retries on its default fallback model.
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-                system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-                output_config={"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
-                messages=[{"role": "user", "content": content}],
-            ) as stream:
-                for _event in stream:
-                    if job is not None:
-                        job.check_cancel()
-                message = stream.get_final_message()
-        except TypeError as exc:  # raised before sending when no credentials could be found
-            if "authentication" in str(exc).lower():
-                raise _no_claude_key() from exc
-            raise
-        except anthropic.AuthenticationError as exc:
-            raise ToolkitError("Claude rejected the API key.", "Check the Claude key in " + SETTINGS_HINT) from exc
-        except anthropic.PermissionDeniedError as exc:
-            raise ToolkitError(f"Your Claude API key isn't allowed to use {self.label}: {exc.message}",
-                               "Pick another Claude model in " + SETTINGS_HINT) from exc
-        except anthropic.NotFoundError as exc:
-            raise ToolkitError(f"Claude doesn't offer the model '{self.model}' to your account.",
-                               "Pick another Claude model in " + SETTINGS_HINT) from exc
-        except anthropic.RateLimitError as exc:
-            raise ToolkitError("Claude says you've hit your rate limit.",
-                               "Wait a minute and try again, or choose a lower detail level.") from exc
-        except anthropic.BadRequestError as exc:
-            text = str(exc.message or exc)
-            if "credit" in text.lower() or "billing" in text.lower():
-                raise ToolkitError("Your Anthropic account is out of credit.",
-                                   "Add credit at platform.claude.com (Billing), then try again.") from exc
-            raise ToolkitError(f"Claude couldn't take this request: {text[:300]}") from exc
-        except anthropic.APIStatusError as exc:
-            if exc.status_code >= 500:
-                raise ToolkitError("Claude is busy or having trouble right now.",
-                                   "Try again in a few minutes.") from exc
-            raise ToolkitError(f"Claude returned an error ({exc.status_code}): {str(exc.message)[:300]}") from exc
-        except anthropic.APIConnectionError as exc:
-            raise ToolkitError("Couldn't reach Claude (api.anthropic.com).",
-                               "Check your internet connection, or the proxy in Settings.") from exc
+        request = {
+            "model": self.model,
+            "max_tokens": max_tokens,
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
+            "messages": [{"role": "user", "content": content}],
+        }
+        if self.model not in NO_SERVER_FALLBACK:
+            # If this model declines for safety reasons, the API retries on its default fallback model.
+            request.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+        attempt = 0
+        while True:
+            try:
+                with client.beta.messages.stream(**request) as stream:
+                    for _event in stream:
+                        if job is not None:
+                            job.check_cancel()
+                    message = stream.get_final_message()
+                break
+            except TypeError as exc:  # raised before sending when no credentials could be found
+                if "authentication" in str(exc).lower():
+                    raise _no_claude_key() from exc
+                raise
+            except anthropic.APIStatusError as exc:
+                # The SDK already retried a failed start; an error in the middle of an answer gets two more tries.
+                if attempt < 2 and exc.status_code == 200 and exc.type in ("overloaded_error", "api_error"):
+                    attempt += 1
+                    _wait_again(job, 15 * attempt)
+                    continue
+                raise _claude_error(exc, self.label, self.model) from exc
+            except anthropic.APITimeoutError as exc:
+                raise ToolkitError("Claude took too long to answer.",
+                                   "Try again, or choose a lower detail level.") from exc
+            except anthropic.APIConnectionError as exc:
+                if attempt < 1:  # the connection dropped while the answer was coming in
+                    attempt += 1
+                    _wait_again(job, 10)
+                    continue
+                raise ToolkitError("Couldn't reach Claude (api.anthropic.com).",
+                                   "Check your internet connection, or the proxy in Settings.") from exc
 
         usage = message.usage
         used = {
@@ -188,23 +221,61 @@ class ClaudeProvider(Provider):
             "cache_read_tokens": getattr(usage, "cache_read_input_tokens", 0) or 0,
             "model": message.model,
         }
+        used["cost_usd"] = claude_request_cost(message.model, self.model, used)
         if message.stop_reason == "refusal":
             details = getattr(message, "stop_details", None)
-            raise Declined(getattr(details, "category", None) or "safety")
+            raise _failed(Declined(getattr(details, "category", None) or "safety"), used)
         if message.stop_reason == "max_tokens":
-            raise BadOutput("cut off")
+            raise _failed(BadOutput("cut off"), used)
         # After a fallback, only the text written after the last switch is the answer.
         blocks = list(message.content)
         last_switch = max((i for i, b in enumerate(blocks) if b.type == "fallback"), default=-1)
         text = "".join(b.text for b in blocks[last_switch + 1:] if b.type == "text")
-        return parse_json(text), used
+        return _parse(text, used), used
 
     def cost(self, usage):
-        _, price_in, price_out = CLAUDE_MODELS[self.model]
-        fresh = usage.get("input_tokens", 0) - usage.get("cache_write_tokens", 0) - usage.get("cache_read_tokens", 0)
-        return (fresh * price_in + usage.get("cache_write_tokens", 0) * price_in * 1.25
-                + usage.get("cache_read_tokens", 0) * price_in * 0.1
-                + usage.get("output_tokens", 0) * price_out) / 1_000_000
+        if usage.get("cost_usd") is not None:  # added up request by request
+            return usage["cost_usd"]
+        return claude_request_cost(self.model, self.model, usage, one_request=False)
+
+
+def _wait_again(job, seconds: float) -> None:
+    if job is not None:
+        job.update(stage=f"Claude is busy, trying again in {int(seconds)} s…")
+    _sleep(seconds, job)
+
+
+def _claude_error(exc, label: str, model: str) -> ToolkitError:
+    """A plain explanation for an error from the Claude API, by its error type (the status can be 200 mid-answer)."""
+    kind = getattr(exc, "type", None) or ""
+    code = getattr(exc, "error_code", None) or ""
+    status = exc.status_code
+    text = str(getattr(exc, "api_message", None) or getattr(exc, "message", None) or exc)
+    low = text.lower()
+    if kind == "authentication_error" or status == 401:
+        return ToolkitError("Claude rejected the API key.", "Check the Claude key in " + SETTINGS_HINT)
+    if code == "enforced_spend_limit_reached" or "spend limit" in low:
+        return ToolkitError("Your Anthropic account has reached its monthly spend limit.",
+                            "Raise the limit at platform.claude.com (Settings > Limits), or wait until it resets.")
+    if kind == "billing_error" or status == 402 or "credit balance" in low or (status == 400 and "billing" in low):
+        return ToolkitError("Your Anthropic account is out of credit.",
+                            "Add credit at platform.claude.com (Billing), then try again.")
+    if kind == "permission_error" or status == 403:
+        return ToolkitError(f"Your Claude API key isn't allowed to use {label}: {text[:200]}",
+                            "Pick another Claude model in " + SETTINGS_HINT)
+    if kind == "not_found_error" or status == 404:
+        return ToolkitError(f"Claude doesn't offer the model '{model}' to your account.",
+                            "Pick another Claude model in " + SETTINGS_HINT)
+    if kind == "rate_limit_error" or status == 429:
+        return ToolkitError("Claude says you've hit your rate limit.",
+                            "Wait a minute and try again, or choose a lower detail level.")
+    if kind == "request_too_large" or status == 413:
+        return ToolkitError("That was too much to send to Claude at once.", "Choose a lower detail level.")
+    if kind in ("overloaded_error", "api_error") or status >= 500:
+        return ToolkitError("Claude is busy or having trouble right now.", "Try again in a few minutes.")
+    if status == 400 or kind == "invalid_request_error":
+        return ToolkitError(f"Claude couldn't take this request: {text[:300]}")
+    return ToolkitError(f"Claude returned an error ({status}): {text[:300]}")
 
 
 def _no_claude_key() -> ToolkitError:
@@ -262,8 +333,11 @@ def _retry_after(r: requests.Response) -> float | None:
 
 
 def _no_quota(r: requests.Response) -> bool:
-    text = (r.text or "").lower()
-    return r.status_code == 429 and ("insufficient_quota" in text or "billing" in text)
+    """A 429 that waiting a minute can't fix: no credit left (OpenAI) or a daily limit used up (Gemini)."""
+    if r.status_code != 429:
+        return False
+    text = (r.text or "").lower().replace("_", "")
+    return "insufficientquota" in text or "perday" in text
 
 
 def _error_text(r: requests.Response) -> str:
@@ -290,10 +364,15 @@ def _raise_for(r: requests.Response, label: str, model: str, key_hint: str) -> N
         raise ToolkitError(f"{label} doesn't know the model '{model}'.",
                            "Check the model name in " + SETTINGS_HINT)
     if r.status_code == 429:
-        if "quota" in low or "billing" in low:
+        if "insufficient_quota" in (r.text or "").lower():
             raise ToolkitError(f"{label} says your account has no quota left: {msg}",
                                "Check your plan or billing with " + label + ".")
-        raise ToolkitError(f"{label} says you've hit your rate limit.", "Wait a minute and try again.")
+        if _no_quota(r):
+            raise ToolkitError(f"{label}'s daily limit for this key is used up.",
+                               "Try again tomorrow, set up billing with " + label + ", or pick another AI in "
+                               + SETTINGS_HINT)
+        raise ToolkitError(f"{label} says you've hit your rate limit.",
+                           "Wait a minute and try again, or choose a lower detail level.")
     if r.status_code == 403:
         raise ToolkitError(f"{label} refused the request: {msg}", key_hint)
     if r.status_code >= 500:
@@ -349,19 +428,19 @@ class GeminiProvider(Provider):
                 "model": data.get("modelVersion") or self.model}
         blocked = (data.get("promptFeedback") or {}).get("blockReason")
         if blocked:
-            raise Declined(blocked)
+            raise _failed(Declined(blocked), used)
         cands = data.get("candidates") or []
         if not cands:
-            raise BadOutput("no answer")
+            raise _failed(BadOutput("no answer"), used)
         cand = cands[0]
         reason = cand.get("finishReason") or ""
         if reason in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "IMAGE_SAFETY"):
-            raise Declined(reason)
+            raise _failed(Declined(reason), used)
         if reason == "MAX_TOKENS":
-            raise BadOutput("cut off")
+            raise _failed(BadOutput("cut off"), used)
         text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or []
                        if not p.get("thought"))
-        return parse_json(text), used
+        return _parse(text, used), used
 
 
 # --------------------------------------------------------------------------- OpenAI
@@ -407,16 +486,16 @@ class OpenAIProvider(Provider):
                 "model": data.get("model") or self.model}
         choices = data.get("choices") or []
         if not choices:
-            raise BadOutput("no answer")
+            raise _failed(BadOutput("no answer"), used)
         choice = choices[0]
         msg = choice.get("message") or {}
         if msg.get("refusal"):
-            raise Declined("refusal")
+            raise _failed(Declined("refusal"), used)
         if choice.get("finish_reason") == "content_filter":
-            raise Declined("content_filter")
+            raise _failed(Declined("content_filter"), used)
         if choice.get("finish_reason") == "length":
-            raise BadOutput("cut off")
-        return parse_json(msg.get("content") or ""), used
+            raise _failed(BadOutput("cut off"), used)
+        return _parse(msg.get("content") or "", used), used
 
 
 # --------------------------------------------------------------------------- Ollama (local)
