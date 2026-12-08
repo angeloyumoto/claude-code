@@ -85,7 +85,9 @@ def summarize(items: list[dict], metric: str, followers: int | None = None, enga
         base = it.get("views") if engagement_by == "views" else followers if engagement_by == "followers" else None
         it["engagement"] = (sum(actions) / base) if actions and _num(base) and base > 0 else None
     values = [it[metric] for it in items if _num(it.get(metric))]
-    median = statistics.median(values) if values else None
+    # Pinned posts (often old hits a creator keeps at the top) would skew the "normal post" baseline.
+    baseline = [it[metric] for it in items if _num(it.get(metric)) and not it.get("pinned")] or values
+    median = statistics.median(baseline) if baseline else None
     for it in items:
         it["outlier"] = round(it[metric] / median, 2) if median and _num(it.get(metric)) else None
 
@@ -93,7 +95,7 @@ def summarize(items: list[dict], metric: str, followers: int | None = None, enga
         xs = [it[key] for it in items if _num(it.get(key))]
         return sum(xs) / len(xs) if xs else None
 
-    stamps = sorted(it["timestamp"] for it in items if _num(it.get("timestamp")))
+    stamps = sorted(it["timestamp"] for it in items if _num(it.get("timestamp")) and not it.get("pinned"))
     per_week = None
     if len(stamps) >= 2 and stamps[-1] > stamps[0]:
         per_week = (len(stamps) - 1) / ((stamps[-1] - stamps[0]) / 604800)
@@ -114,6 +116,7 @@ def summarize(items: list[dict], metric: str, followers: int | None = None, enga
         "first": stamps[0] if stamps else None,
         "last": stamps[-1] if stamps else None,
         "outliers": sum(1 for it in items if (it.get("outlier") or 0) >= 2),
+        "pinned": sum(1 for it in items if it.get("pinned")),
         "engagement_by": engagement_by,
     }
 
@@ -172,11 +175,19 @@ def single_post(job, link) -> dict:
     job.update(0.15, "Reading the post…")
     key = settings.load().get("youtube_api_key")
     try:
-        info = extract(link.url, {"skip_download": True, "ignore_no_formats_error": True})
+        # extract_flat: if the link turns out to be a whole channel or playlist, list it instead of
+        # opening every video in it (which can take hours).
+        info = extract(link.url, {"skip_download": True, "ignore_no_formats_error": True,
+                                  "extract_flat": "in_playlist", "playlistend": 50})
     except ToolkitError:
         if link.platform == "youtube" and link.id and key:
             return _youtube_api_post(link, key)
         raise
+    stubs = [e for e in (info.get("entries") or []) if e and e.get("_type") in ("url", "url_transparent")]
+    if stubs:
+        raise ToolkitError("This link is a list of videos, not a single post.",
+                           "For a channel or profile, paste its main link (e.g. https://www.youtube.com/@name). "
+                           "For one video, open it and copy its own link.")
     job.update(0.8, "Calculating…")
     entry = first_media_entry(info)
     meta = meta_from_info(entry)
@@ -245,7 +256,9 @@ def _yt_avatar(info: dict) -> str | None:
 
 
 def youtube_profile(job, link, opts, limit) -> dict:
-    tab = opts.get("youtube_tab") if opts.get("youtube_tab") in ("videos", "shorts", "streams") else "videos"
+    chosen = opts.get("youtube_tab") if opts.get("youtube_tab") in ("videos", "shorts", "streams") else ""
+    # "Auto": use the tab in the link (…/@name/shorts), else Videos.
+    tab = chosen or link.extra.get("tab") or "videos"
     key = settings.load().get("youtube_api_key")
     notes: list[str] = []
     if key and link.kind == "channel":
@@ -259,14 +272,30 @@ def youtube_profile(job, link, opts, limit) -> dict:
         except ToolkitError as exc:
             notes.append(f"The YouTube API key didn't work ({exc}), so the normal scan was used.")
 
-    url = youtube_channel_tab_url(link.url, tab) if link.kind == "channel" else link.url
+    def load(tab):
+        url = youtube_channel_tab_url(link.url, tab) if link.kind == "channel" else link.url
+        return extract(url, {
+            "extract_flat": "in_playlist",
+            "playlistend": limit,
+            "skip_download": True,
+            "extractor_args": {"youtubetab": {"approximate_date": [""]}},
+        })
+
     job.update(0.05, "Loading the channel's video list…")
-    info = extract(url, {
-        "extract_flat": "in_playlist",
-        "playlistend": limit,
-        "skip_download": True,
-        "extractor_args": {"youtubetab": {"approximate_date": [""]}},
-    })
+    try:
+        info = load(tab)
+    except ToolkitError as exc:
+        missing_tab = "does not have a" in str(exc) and "tab" in str(exc)
+        if not (missing_tab and link.kind == "channel"):
+            raise
+        if chosen or link.extra.get("tab") or tab != "videos":
+            names = {"videos": "Videos", "shorts": "Shorts", "streams": "Live"}
+            raise ToolkitError(f"This channel has no {names[tab]} tab.",
+                               "Choose another tab in the YouTube tab menu (Videos / Shorts / Live).") from exc
+        # Auto with a plain channel link: Shorts-only channels have no Videos tab.
+        notes.append("This channel has no long videos, so its Shorts are shown.")
+        tab = "shorts"
+        info = load(tab)
     entries = [e for e in (info.get("entries") or []) if e and e.get("id")][:limit]
     if not entries:
         raise ToolkitError("No videos were found on that page.",
@@ -426,6 +455,7 @@ def _reddit_item(p: dict) -> dict:
         "thumbnail": f["thumbnail"],
         "author": f["author"],
         "subreddit": f["subreddit"],
+        "pinned": f["stickied"],
     }
 
 
@@ -477,6 +507,7 @@ def reddit_post(job, link) -> dict:
 
 def reddit_listing(job, link, opts, limit, user: bool) -> dict:
     name = link.handle
+    # The menu's "Auto" sends nothing: then the sort in the link (/r/x/new/) or a sensible default is used.
     sort = opts.get("reddit_sort") or link.extra.get("sort") or ("new" if user else "top")
     if sort not in ("top", "new", "hot", "rising", "controversial"):
         sort = "top"
@@ -502,4 +533,8 @@ def reddit_listing(job, link, opts, limit, user: bool) -> dict:
     label = sort + (f", past {period}" if params.get("t") and period != "all" else ", all time" if params.get("t") else "")
     result = profile_result("reddit", profile, items, "score", notes, f"Reddit ({label})", RD_KEYS, engagement_by="none")
     result["summary"]["best_hours"] = best_hours(items)
+    if sort != "new":
+        # Top/hot lists are a fixed number of posts picked from a time window, so their spread says
+        # nothing about how often people post there.
+        result["summary"]["uploads_per_week"] = None
     return result

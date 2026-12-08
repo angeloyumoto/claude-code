@@ -30,16 +30,30 @@ def _ts(value: str) -> float:
 
 
 def _cue_blocks(text: str):
-    """Yield (start, end, [lines]) for every cue in a VTT/SRT file."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("﻿")
-    for block in re.split(r"\n\s*\n", text):
-        lines = [ln for ln in block.split("\n")]
-        for i, line in enumerate(lines):
-            if "-->" in line:
-                start_s, _, end_s = line.partition("-->")
-                body = [ln for ln in lines[i + 1:] if ln.strip()]
-                yield _ts(start_s), _ts(end_s.strip().split(" ")[0]), body
-                break
+    """Yield (start, end, [lines]) for every cue in a VTT/SRT file.
+
+    A cue's text runs from its timing line to the next blank line. Files that leave out the blank
+    lines still split correctly, because every timing line starts a new cue.
+    """
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").split("\n")
+    cue, closed = None, False
+    for i, line in enumerate(lines):
+        if "-->" in line:
+            if cue:
+                yield cue
+            start_s, _, end_s = line.partition("-->")
+            cue, closed = (_ts(start_s), _ts(end_s.strip().split(" ")[0]), []), False
+            continue
+        if cue is None or closed:
+            continue  # header, NOTE/STYLE blocks, cue numbers and ids between cues
+        if not line.strip():
+            closed = True
+            continue
+        if line.strip().isdigit() and i + 1 < len(lines) and "-->" in lines[i + 1]:
+            continue  # the next cue's number, in an SRT file without blank lines
+        cue[2].append(line)
+    if cue:
+        yield cue
 
 
 def _clean_line(line: str) -> str:
@@ -67,7 +81,7 @@ def parse_vtt(text: str) -> list[Segment]:
 def parse_srt(text: str) -> list[Segment]:
     segments = []
     for start, end, body in _cue_blocks(text):
-        line = " ".join(_clean_line(b) for b in body if not b.strip().isdigit())
+        line = " ".join(_clean_line(b) for b in body)
         if line:
             segments.append({"start": start, "end": end, "text": line})
     return segments

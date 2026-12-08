@@ -99,6 +99,7 @@ def post_fields(p: dict) -> dict:
         "subreddit_subscribers": p.get("subreddit_subscribers"),
         "thumbnail": _preview(p),
         "is_self": bool(p.get("is_self")),
+        "stickied": bool(p.get("stickied") or p.get("pinned")),
     }
 
 

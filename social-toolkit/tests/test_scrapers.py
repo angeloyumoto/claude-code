@@ -123,7 +123,7 @@ def test_instagram_node_item_reel_and_carousel():
     item = instagram.node_item(reel)
     assert item == {"id": "C1", "url": "https://www.instagram.com/reel/C1/", "title": "Caption line",
                     "timestamp": 1, "duration": 15.2, "views": 5000, "likes": 300, "comments": 12, "type": "reel",
-                    "thumbnail": "https://scontent.cdninstagram.com/t.jpg"}
+                    "thumbnail": "https://scontent.cdninstagram.com/t.jpg", "pinned": False}
     side = instagram.node_item({"shortcode": "C2", "__typename": "GraphSidecar", "is_video": False,
                                 "edge_media_preview_like": {"count": -1}})
     assert side["type"] == "carousel" and side["views"] is None and side["likes"] is None

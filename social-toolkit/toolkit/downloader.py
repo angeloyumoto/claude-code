@@ -156,12 +156,18 @@ def run(job) -> dict:
         extra["postprocessors"].append({"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"})
 
     job.update(0.01, "Reading the page…")
+    errors: list[str] = []
     try:
         with make_ydl(extra) as ydl:
+            errors = getattr(ydl.params.get("logger"), "errors", errors)
             info = ydl.extract_info(job.url, download=True)
     except yt_dlp.utils.DownloadError as exc:
         raise ToolkitError(*friendly(exc)) from exc
-    if info is None and not finished:
+    if not finished and (info is None or errors):
+        # With whole playlists allowed, yt-dlp logs errors instead of raising; show the real reason.
+        if errors:
+            message, hint = friendly(yt_dlp.utils.DownloadError(errors[-1]))
+            raise ToolkitError(message, hint)
         raise ToolkitError("Nothing could be downloaded from this link.")
 
     files, seen = [], set()

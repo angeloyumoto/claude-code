@@ -112,6 +112,7 @@ def node_item(node: dict) -> dict:
         "type": "reel" if is_reel else "carousel" if typename == "GraphSidecar" else
                 "video" if node.get("is_video") else "image",
         "thumbnail": node.get("thumbnail_src") or node.get("display_url"),
+        "pinned": bool(node.get("pinned_for_users")),
     }
 
 
@@ -139,6 +140,7 @@ def feed_item(x: dict) -> dict:
         "comments": _count(x.get("comment_count")),
         "type": "reel" if is_reel else "carousel" if media_type == 8 else "video" if media_type == 2 else "image",
         "thumbnail": candidates[-1]["url"] if candidates else None,
+        "pinned": bool(x.get("timeline_pinned_user_ids")),
     }
 
 

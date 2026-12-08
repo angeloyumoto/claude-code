@@ -293,7 +293,7 @@ def moment(n: int) -> dict:
 def speech(monkeypatch):
     calls = []
 
-    def fake_transcribe(path, job=None, translate=False, progress_range=(0.3, 0.98)):
+    def fake_transcribe(path, job=None, translate=False, progress_range=(0.3, 0.98), target_lang=None):
         calls.append({"path": path, "translate": translate})
         return {"segments": [dict(s) for s in SPEECH], "language": "en", "duration": 10.0,
                 "engine": "AI transcription (stand-in)"}

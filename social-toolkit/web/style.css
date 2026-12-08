@@ -321,6 +321,7 @@ table.data td.title-cell { min-width: 260px; max-width: 460px; }
 table.data td.title-cell a { color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 table.data img.row-thumb { width: 64px; height: 36px; object-fit: cover; border-radius: 4px; background: var(--surface-2); display: block; }
 .type { font-size: 11px; color: var(--text-2); background: var(--surface-2); border-radius: 4px; padding: 1px 6px; margin-right: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+.type.pinned { color: var(--accent-strong); background: var(--accent-wash); }
 .out { display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
 .out i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); display: inline-block; }
 .out.hi { font-weight: 650; }

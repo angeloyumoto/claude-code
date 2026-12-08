@@ -34,7 +34,7 @@ def run(job) -> dict:
     translate = bool(opts.get("translate"))
     force_ai = bool(opts.get("force_ai"))
     if opts.get("upload_id"):
-        return file_transcript(job, opts["upload_id"], translate)
+        return file_transcript(job, opts["upload_id"], translate, lang)
     link = classify(job.url)
 
     if link.kind in PROFILE_KINDS:
@@ -136,7 +136,12 @@ def youtube_captions(job, url: str, video_id: str, lang: str, translate: bool) -
     translated = False
     if pick is None:
         # Nothing in the wanted language: take the spoken-language track, translating it if asked.
-        base = next((t for t in available if t.is_generated), None) or available[0]
+        spoken = next((t for t in available if t.is_generated), None)
+        base = spoken or available[0]
+        if spoken:  # the creator's own captions in the spoken language are better than the auto ones
+            code = spoken.language_code.split("-")[0].lower()
+            base = next((t for t in available if not t.is_generated
+                         and t.language_code.split("-")[0].lower() == code), spoken)
         pick = base
         if translate and base.is_translatable and any(
                 tl.language_code == lang for tl in base.translation_languages):
@@ -166,12 +171,34 @@ _SUB_EXT_ORDER = ("json3", "vtt", "srt", "json")
 _SKIP_SUB_LANGS = {"live_chat", "danmaku", "rechat", "comments"}
 
 
+def _is_hls(track: dict) -> bool:
+    return str(track.get("protocol") or "").startswith("m3u8") or ".m3u8" in str(track.get("url") or "").split("?")[0]
+
+
 def _best_format(tracks: list[dict]) -> dict | None:
-    for ext in _SUB_EXT_ORDER:
-        for t in tracks:
-            if (t.get("ext") or "").lower() == ext and (t.get("url") or t.get("data")):
-                return t
+    # A caption track can be a plain file or an HLS playlist of pieces (Reddit, X); plain files first.
+    for hls in (False, True):
+        for ext in _SUB_EXT_ORDER:
+            for t in tracks:
+                if (t.get("ext") or "").lower() == ext and (t.get("url") or t.get("data")) and _is_hls(t) == hls:
+                    return t
     return None
+
+
+def read_track(ydl, track: dict, workdir: str) -> str:
+    """The text of a caption track; HLS tracks are downloaded and joined by yt-dlp."""
+    if track.get("data"):
+        return track["data"]
+    if _is_hls(track):
+        folder = os.path.join(workdir, "captions")  # kept out of workdir itself, where the audio goes
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "captions." + (track.get("ext") or "vtt"))
+        info = {**track, "protocol": track.get("protocol") or "m3u8_native"}
+        info.setdefault("http_headers", {})
+        ydl.dl(path, info, subtitle=True)
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    return ydl.urlopen(track["url"]).read().decode("utf-8", "replace")
 
 
 def pick_subtitle(info: dict, lang: str, translate: bool):
@@ -197,9 +224,15 @@ def pick_subtitle(info: dict, lang: str, translate: bool):
     def any_code(code):
         return True
 
+    # The spoken language, from the auto track YouTube marks as the original (es-orig)
+    spoken = [c[:-5] for c in auto if c.lower().endswith("-orig")]
+
+    def manual_spoken(code):
+        return any(captions.lang_matches(code, s.split("-")[0]) for s in spoken)
+
     return (first(manual, same_lang, "manual")
             or first(auto, orig_same_lang, "auto")
-            or (None if translate else first(auto, orig_any, "auto"))
+            or (None if translate else first(manual, manual_spoken, "manual") or first(auto, orig_any, "auto"))
             or first(auto, lambda c: same_lang(c) and not c.lower().endswith("-orig"), "auto")
             or first(manual, any_code, "manual")
             or first(auto, orig_any, "auto")
@@ -263,7 +296,7 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
                     track, code, kind = picked
                     job.update(at(0.2), "Downloading captions…")
                     try:
-                        raw = track.get("data") or ydl.urlopen(track["url"]).read().decode("utf-8", "replace")
+                        raw = read_track(ydl, track, workdir)
                         segments = captions.clean_segments(captions.parse_any(raw, track.get("ext")))
                     except Exception:  # noqa: BLE001 - fall through to AI transcription
                         segments = []
@@ -277,7 +310,9 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
             job.update(at(0.05), "No captions here, downloading the audio for AI transcription…")
             try:
                 ydl.process_ie_result(ydl.sanitize_info(entry, True), download=True)
-            except yt_dlp.utils.DownloadError as exc:
+            except JobCancelled:
+                raise
+            except yt_dlp.utils.YoutubeDLError as exc:
                 if not entry.get("webpage_url"):
                     raise ToolkitError(*friendly(exc)) from exc
                 try:
@@ -288,7 +323,9 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
         audio = _downloaded_file(workdir)
         if not audio:
             raise ToolkitError("The audio couldn't be downloaded from this link.")
-        result = whisper_engine.transcribe(audio, job=job, translate=translate, progress_range=(at(0.32), at(0.98)))
+        result = whisper_engine.transcribe(audio, job=job, translate=translate, progress_range=(at(0.32), at(0.98)),
+                                           target_lang=lang)
+        notes += result.get("notes") or []
         segments = captions.clean_segments(result["segments"])
         if not segments:
             raise ToolkitError("No speech was found in this video.", "It may only contain music or no talking.")
@@ -300,7 +337,7 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
 
 # --------------------------------------------------------------------------- a file from this computer
 
-def file_transcript(job, upload_id: str, translate: bool) -> dict:
+def file_transcript(job, upload_id: str, translate: bool, lang: str = "en") -> dict:
     from .frames import probe  # imported here: frames needs ffmpeg only when a file is used
 
     path = uploads.path_for(upload_id)
@@ -310,12 +347,14 @@ def file_transcript(job, upload_id: str, translate: bool) -> dict:
     info = probe(str(path))
     if not info["has_audio"]:
         raise ToolkitError("This file has no sound, so there's nothing to transcribe.")
-    result = whisper_engine.transcribe(str(path), job=job, translate=translate, progress_range=(0.05, 0.98))
+    result = whisper_engine.transcribe(str(path), job=job, translate=translate, progress_range=(0.05, 0.98),
+                                       target_lang=lang)
     segments = captions.clean_segments(result["segments"])
     if not segments:
         raise ToolkitError("No speech was found in this file.", "It may only contain music or no talking.")
     meta = {"title": path.stem, "duration": info["duration"] or result.get("duration")}
-    out = build_result(None, "upload", meta, segments, result["engine"], result.get("language"))
+    out = build_result(None, "upload", meta, segments, result["engine"], result.get("language"),
+                       list(result.get("notes") or []))
     uploads.remove(upload_id)
     return out
 
@@ -331,12 +370,13 @@ def reddit_transcript(job, url: str, opts: dict, lang: str, translate: bool, for
     thread = reddit.fetch_thread(url, comment_limit=limit)
     post = thread["post"]
     text = reddit.thread_to_text(thread)
-    segments, notes, duration = [], [], None
+    segments, notes, duration, video_text = [], [], None, ""
     source = "Reddit post" + (" + top comments" if thread["comments"] else "")
     if post["is_video"]:
         try:
             video = media_transcript(job, post["permalink"], lang, translate, force_ai, "reddit", progress=(0.15, 1.0))
-            text += "\n\n──────── Video transcript ────────\n\n" + video["text"]
+            video_text = video["text"]
+            text += "\n\n──────── Video transcript ────────\n\n" + video_text
             segments, duration = video["segments"], video["duration"]
             source += " + video (" + video["source"] + ")"
         except JobCancelled:
@@ -357,4 +397,6 @@ def reddit_transcript(job, url: str, opts: dict, lang: str, translate: bool, for
     result = build_result(url, "reddit", meta, segments, source, None, notes, text=text,
                           extra={"subreddit": post.get("subreddit")})
     result["stats"]["post_words"] = captions.count_words(post["title"] + "\n" + post["body"])
+    # Speaking pace is about the video alone, not the post and comments around it.
+    result["stats"]["wpm"] = captions.text_stats(video_text, duration)["wpm"] if segments else None
     return result

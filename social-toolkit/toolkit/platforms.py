@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
@@ -34,6 +34,17 @@ _URL_RE = re.compile(
 _YT_ID = r"[A-Za-z0-9_-]{11}"
 _YT_TABS = {"featured", "videos", "shorts", "streams", "live", "playlists", "community", "about",
             "podcasts", "releases", "store", "channels", "search", "posts", "courses"}
+# First path parts on youtube.com that are pages of their own, not old-style channel names (youtube.com/<name>).
+_YT_RESERVED = {"watch", "watch_popup", "shorts", "live", "embed", "v", "e", "playlist", "results", "feed", "hashtag",
+                "clip", "channel", "c", "user", "post", "attribution_link", "redirect", "account", "premium", "gaming",
+                "music", "kids", "signin", "logout", "t", "about", "ads", "creators", "howyoutubeworks", "source",
+                "trending", "subscription_manager", "upload", "index", "oops", "error", "sitemap.xml", "robots.txt",
+                "favicon.ico", "s", "yt", "img", "api", "youtubei", "supported_browsers", "new", "copyright",
+                "jobs", "press", "podcasts", "courses", "learning", "storefront", "movies", "tv", "show",
+                "view_play_list", "playlists", "channels", "edit", "verify_age", "das_captcha", "comment",
+                "dashboard", "studio", "notifications", "reporthistory", "paid_memberships", "purchases"}
+# A tab in a channel link (…/@name/shorts) that the Analytics tab can open.
+_YT_LIST_TABS = {"videos": "videos", "shorts": "shorts", "streams": "streams", "live": "streams"}
 _IG_RESERVED = {"explore", "accounts", "direct", "reels", "reel", "stories", "about", "developer", "legal",
                 "p", "tv", "web", "api", "challenge", "emails", "privacy", "terms", "session", "s", "share",
                 "graphql", "directory", "topics", "locations", "ar", "lite", "press", "jobs", "help"}
@@ -135,10 +146,20 @@ def classify(url: str) -> LinkInfo:
         elif first == "playlist" and qs.get("list"):
             info.kind, info.id = "playlist", qs["list"][0]
         elif first.startswith("@"):
-            info.kind, info.handle = "channel", parts[0]
+            # Browsers copy non-Latin handles percent-encoded (@%E4%B8%AD…); the API wants the real text.
+            info.kind, info.handle = "channel", unquote(parts[0])
         elif first in ("channel", "c", "user") and len(parts) > 1:
-            info.kind, info.id = "channel", parts[1]
-            info.handle = parts[1] if first != "channel" else None
+            info.kind, info.id = "channel", unquote(parts[1])
+            info.handle = info.id if first != "channel" else None
+        elif first and first not in _YT_RESERVED and len(parts) <= 2 \
+                and (len(parts) == 1 or parts[1].lower() in _YT_TABS) and re.fullmatch(r"[\w.\-%]+", parts[0]):
+            # Old-style channel link: youtube.com/<name> or youtube.com/<name>/videos
+            info.kind, info.handle = "channel", unquote(parts[0])
+            info.extra["legacy_name"] = True
+        if info.kind == "channel":
+            tab_index = 2 if first in ("channel", "c", "user") else 1
+            if len(parts) > tab_index and parts[tab_index].lower() in _YT_LIST_TABS:
+                info.extra["tab"] = _YT_LIST_TABS[parts[tab_index].lower()]
         return info
 
     if info.platform == "tiktok":
@@ -163,6 +184,9 @@ def classify(url: str) -> LinkInfo:
         elif first == "share":
             info.kind = "short"
         elif len(parts) == 1 and first not in _IG_RESERVED:
+            info.kind, info.handle = "channel", parts[0]
+        elif len(parts) == 2 and first not in _IG_RESERVED and lowered[1] in ("reels", "tagged", "saved", "feed"):
+            # A profile's tab, as the address bar shows it: instagram.com/<name>/reels/
             info.kind, info.handle = "channel", parts[0]
         return info
 

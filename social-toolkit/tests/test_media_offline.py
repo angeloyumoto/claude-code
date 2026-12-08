@@ -126,7 +126,7 @@ def test_transcript_from_the_pages_own_captions(site, fake_job, monkeypatch):
 def test_transcript_falls_back_to_ai(site, fake_job, monkeypatch):
     seen = {}
 
-    def fake_transcribe(path, job=None, translate=False, progress_range=(0.3, 0.98)):
+    def fake_transcribe(path, job=None, translate=False, progress_range=(0.3, 0.98), target_lang=None):
         seen["size"] = os.path.getsize(path)
         seen["streams"] = probe(Path(path))
         return {"segments": [{"start": 0.0, "end": 2.9, "text": " A tone, and nothing else. "}],

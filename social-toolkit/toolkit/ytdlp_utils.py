@@ -50,6 +50,7 @@ class _QuietLogger:
 
     def __init__(self):
         self.warnings: list[str] = []
+        self.errors: list[str] = []  # kept for when yt-dlp is told to skip errors instead of raising
 
     def debug(self, msg):  # noqa: D401 - yt-dlp logger interface
         pass
@@ -61,7 +62,7 @@ class _QuietLogger:
         self.warnings.append(str(msg))
 
     def error(self, msg):
-        pass
+        self.errors.append(str(msg))
 
 
 def base_options(cookies: bool = True) -> dict:
@@ -141,6 +142,9 @@ def first_media_entry(info: dict) -> dict:
             if entry.get("formats") or entry.get("url") or entry.get("subtitles"):
                 merged = {k: v for k, v in info.items() if k != "entries" and v is not None}
                 merged.update({k: v for k, v in entry.items() if v is not None})
+                # Processed entries carry no _type, so the playlist's would stay and make yt-dlp
+                # treat this one video as an empty playlist ("There are no entries").
+                merged["_type"] = entry.get("_type") or "video"
                 return merged
         if entries:
             return entries[0]

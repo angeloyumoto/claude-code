@@ -48,6 +48,8 @@ class Job:
 
     def cancel(self) -> None:
         self._cancel.set()
+        if self.status == "queued":  # not started yet: show it as cancelled now, not when a worker frees up
+            self.status, self.stage, self.finished = "cancelled", "Cancelled", time.time()
 
     @property
     def cancelled(self) -> bool:
@@ -100,7 +102,8 @@ class JobManager:
 
     def _run(self, job: Job, func: Callable[[Job], object]) -> None:
         if job.cancelled:
-            job.status, job.stage, job.finished = "cancelled", "Cancelled", time.time()
+            job.status, job.stage = "cancelled", "Cancelled"
+            job.finished = job.finished or time.time()
             return
         job.status = "running"
         job.update(stage="Starting…")

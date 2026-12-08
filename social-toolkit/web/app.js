@@ -1039,7 +1039,8 @@
       isNum(sm.average) && tile(`Average ${word}`, fmt.compact(sm.average), isNum(sm.median) ? `median ${fmt.compact(sm.median)}` : null),
       isNum(sm.avg_engagement) && tile('Average engagement', fmt.pct(sm.avg_engagement),
         sm.engagement_by === 'followers' ? 'likes + comments ÷ followers' : 'interactions ÷ views'),
-      isNum(sm.uploads_per_week) && tile('Posts per week', sm.uploads_per_week >= 10 ? fmt.int(sm.uploads_per_week) : sm.uploads_per_week.toFixed(1)),
+      isNum(sm.uploads_per_week) && tile('Posts per week', sm.uploads_per_week >= 10 ? fmt.int(sm.uploads_per_week) : sm.uploads_per_week.toFixed(1),
+        sm.pinned ? `not counting ${sm.pinned} pinned` : null),
       isNum(sm.median) && tile('Outliers', fmt.int(sm.outliers), `posts with 2× the median ${word} or more`),
       (sm.best_hours || []).length ? tile('Best hours to post', sm.best_hours.map(b => String(b.hour).padStart(2, '0') + ':00').join(', '), 'UTC, by average upvotes') : null);
 
@@ -1244,6 +1245,7 @@
         h('td', null, box),
         h('td', null, img(it.thumbnail, 'row-thumb')),
         h('td', { class: 'title-cell' }, h('a', { href: it.url, target: '_blank', rel: 'noopener noreferrer', title: it.title || '' },
+          it.pinned && h('span', { class: 'type pinned', text: 'pinned', title: 'Pinned to the top of the profile. Left out of the median and posts per week.' }),
           it.type && h('span', { class: 'type', text: it.type }), it.title || '(no caption)')),
         h('td', { class: 'num' + (it.approx_date ? ' approx' : ''), style: 'white-space:nowrap', text: fmt.date(it.timestamp, it.approx_date) }),
         cols.map(c => {

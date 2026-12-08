@@ -62,8 +62,27 @@ def engine_label() -> str:
     return f"AI transcription (Whisper {s['whisper_model']}, on this computer)"
 
 
-def transcribe(path: str, job=None, translate: bool = False, progress_range=(0.3, 0.98)) -> dict:
-    """Transcribe an audio/video file. Returns {segments, language, duration, engine}."""
+def transcribe(path: str, job=None, translate: bool = False, progress_range=(0.3, 0.98),
+               target_lang: str | None = None) -> dict:
+    """Transcribe an audio/video file. Returns {segments, language, duration, engine, notes}.
+
+    Whisper can only translate into English, so translate is ignored when another language is wanted.
+    """
+    notes: list[str] = []
+    if translate and target_lang and target_lang.lower().split("-")[0] not in ("en", "eng"):
+        translate = False
+        notes.append("AI transcription can only translate into English, so the text is in the language "
+                     "spoken in the video.")
+    result = _transcribe(path, job, translate, progress_range)
+    if translate:
+        if result.get("language") and str(result["language"]).lower() not in ("en", "english"):
+            notes.append(f"Translated into English from '{result['language']}' by the AI transcriber.")
+        result["language"] = "en"
+    result["notes"] = notes
+    return result
+
+
+def _transcribe(path: str, job, translate: bool, progress_range) -> dict:
     s = settings.load()
     engine = s["transcribe_engine"]
     if engine in API_ENGINES:
@@ -102,34 +121,42 @@ def _get_model(name: str):
 def _transcribe_local(path, name, job, translate, progress_range) -> dict:
     lo, hi = progress_range
     _set(job, stage="Waiting for the AI transcriber (one video at a time)…")
-    with _model_lock:
-        if not (_model is not None and _model_name == name):
-            if model_cached(name):
-                _set(job, stage=f"Loading the AI model ({name})…")
-            else:
-                _set(job, None, f"Downloading the AI model '{name}' (one time only, can take a few minutes)…")
-        try:
-            model = _get_model(name)
-        except Exception as exc:  # noqa: BLE001
-            raise ToolkitError(f"Couldn't load the AI model: {exc}",
-                               "Check your internet connection (the model downloads once), or pick a smaller "
-                               "model in Settings.") from exc
-        _set(job, lo, "Transcribing…")
-        segments_iter, info = model.transcribe(
-            path,
-            task="translate" if translate else "transcribe",
-            vad_filter=True,
-            beam_size=5,
-        )
-        duration = float(info.duration or 0)
-        segments = []
-        for seg in segments_iter:
-            segments.append({"start": float(seg.start), "end": float(seg.end), "text": seg.text.strip()})
-            if duration:
-                frac = min(seg.end / duration, 1.0)
-                _set(job, lo + (hi - lo) * frac, f"Transcribing… {int(frac * 100)}%")
-            else:
-                _set(job)
+    while not _model_lock.acquire(timeout=0.5):  # wait for the other video, but let Cancel work meanwhile
+        _set(job)
+    try:
+        return _transcribe_locked(path, name, job, translate, lo, hi)
+    finally:
+        _model_lock.release()
+
+
+def _transcribe_locked(path, name, job, translate, lo, hi) -> dict:
+    if not (_model is not None and _model_name == name):
+        if model_cached(name):
+            _set(job, stage=f"Loading the AI model ({name})…")
+        else:
+            _set(job, None, f"Downloading the AI model '{name}' (one time only, can take a few minutes)…")
+    try:
+        model = _get_model(name)
+    except Exception as exc:  # noqa: BLE001
+        raise ToolkitError(f"Couldn't load the AI model: {exc}",
+                           "Check your internet connection (the model downloads once), or pick a smaller "
+                           "model in Settings.") from exc
+    _set(job, lo, "Transcribing…")
+    segments_iter, info = model.transcribe(
+        path,
+        task="translate" if translate else "transcribe",
+        vad_filter=True,
+        beam_size=5,
+    )
+    duration = float(info.duration or 0)
+    segments = []
+    for seg in segments_iter:
+        segments.append({"start": float(seg.start), "end": float(seg.end), "text": seg.text.strip()})
+        if duration:
+            frac = min(seg.end / duration, 1.0)
+            _set(job, lo + (hi - lo) * frac, f"Transcribing… {int(frac * 100)}%")
+        else:
+            _set(job)
     return {
         "segments": segments,
         "language": info.language,
