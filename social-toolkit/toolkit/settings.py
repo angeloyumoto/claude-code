@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import sys
 import threading
 from pathlib import Path
+
+from .errors import MAC_FOLDER_HINT, WINDOWS_BROWSER_HINT
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
@@ -59,6 +62,9 @@ CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 ENGINES = ("local", "groq", "openai")
 WHISPER_MODELS = ("tiny", "base", "small", "medium", "large-v3-turbo")
 BROWSERS = ("chrome", "firefox", "edge", "safari", "brave", "opera", "vivaldi", "chromium")
+# Since Chrome 127 (2024) these lock their logins on Windows with App-Bound Encryption, which no other app can
+# undo, even with the browser closed (yt-dlp issues 10927 and 7271). Opera, Vivaldi and Chromium don't yet.
+WINDOWS_BLOCKED_BROWSERS = ("chrome", "edge", "brave")
 
 if sys.platform.startswith("win"):
     _FOLDER_EXAMPLE = r"C:\Users\Name\Videos"
@@ -170,6 +176,8 @@ def _check_folder(path: str) -> None:
         if not is_file:
             folder.mkdir(parents=True, exist_ok=True)
     except (OSError, ValueError) as exc:  # no permission, a drive that isn't connected, a bad character…
+        if is_mac_privacy_block(exc):
+            raise ValueError(MAC_FOLDER_HINT) from exc
         reason = getattr(exc, "strerror", None) or str(exc)
         raise ValueError(f"That folder can't be used ({reason}). Check the path, "
                          "and that the drive is connected.") from exc
@@ -177,15 +185,25 @@ def _check_folder(path: str) -> None:
         raise ValueError("That is a file, not a folder. Choose a folder for downloads.")
 
 
+def is_mac_privacy_block(exc: BaseException) -> bool:
+    """macOS refused the app a protected folder (Downloads, Desktop, Documents): a privacy setting, not a drive."""
+    return sys.platform == "darwin" and isinstance(exc, PermissionError) and exc.errno == errno.EPERM
+
+
 def save(updates: dict) -> dict:
     """Validate and store the given settings. Unknown keys are ignored."""
     global _cache, _cache_mtime
     current = load()
+    old_browser = current["cookies_browser"]
     # Compared as cleaned paths, so a folder saved with quotes by an older version doesn't count as a change.
     old_folder = _folder_text(current["download_dir"])
     for key, value in updates.items():
         if key in DEFAULTS and key not in INTERNAL_KEYS:
             current[key] = _clean(key, value)
+    # Only a new choice is refused: one saved before must not block saving the other settings.
+    if (sys.platform.startswith("win") and current["cookies_browser"] in WINDOWS_BLOCKED_BROWSERS
+            and current["cookies_browser"] != old_browser):
+        raise ValueError(WINDOWS_BROWSER_HINT)
     new_folder = _folder_text(current["download_dir"])
     if new_folder != old_folder:
         # Checked only when it changes, so an unplugged drive doesn't block saving other settings.

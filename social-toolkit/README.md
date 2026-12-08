@@ -21,7 +21,7 @@ one runs free on your own computer).
 
 You need **Python 3.11 or newer**; 3.14 or 3.13 is recommended. The free AI transcriber doesn't work with
 Python 3.15 or newer yet (nor with 3.14 on an older Mac with an Intel processor).
-The first start takes a few minutes because it installs what the app needs (about 700 MB on disk, half of it for the free AI transcriber). After that it starts in seconds.
+The first start takes a few minutes because it installs what the app needs (about 700 MB on disk, half of it for the free AI transcriber, plus about 190 MB for the on-screen text reader). After that it starts in seconds.
 
 ### Windows
 
@@ -104,6 +104,11 @@ and a `frames` folder with every frame, named by its time.
   *No AI* gives you the frames on a timeline with the transcript, for free.
 - **Write in**: the language of the descriptions (any language, e.g. *Spanish*). On-screen text and speech are
   kept in their original language.
+- **On-screen text** is also read word for word by a text reader on this computer (OCR), which passes it to
+  the AI with each frame, so prices, numbers, names and @handles come out exactly as written. With *No AI* it
+  fills in the on-screen text itself. Every description also lists the text on a timeline ("On-screen text").
+  It reads English and other languages written with the Latin alphabet best; for other scripts the AI reads
+  the text by itself.
 - The AI sees still frames and reads the transcript. It doesn't hear sounds or music, so those aren't described.
 
 ### Download
@@ -170,9 +175,13 @@ With Claude, if a model declines part of a video for safety reasons, Anthropic a
 on its default fallback model, and the description notes any part that still couldn't be described.
 
 **Use my browser login.** Instagram, Facebook, some TikToks and age-restricted YouTube videos only work when
-you're logged in. Pick the browser you're logged in with and the app borrows that login.
+you're logged in. Pick the browser you're logged in with and the app borrows that login. YouTube gets it only
+when YouTube asks for a login (an age-restricted or members-only video, or a robot check): logged-in downloads
+can put your Google account at risk and often get fewer video qualities.
 
-- On Windows, Chrome and Edge lock their login data while they're open. **Firefox** works best, or:
+- On Windows, Chrome, Edge and Brave lock away their logins so no other app can read them, even when they're
+  closed (a security feature added in 2024). Use **Firefox**: install it, log in there once to the sites you
+  need, and pick Firefox in Settings (you can keep using Chrome for everything else). Or:
 - Upload a **cookies.txt** file: install a browser extension such as *Get cookies.txt LOCALLY*, open
   Instagram (or the site you need) while logged in, export, and upload the file in Settings.
 - Your login only goes to the site it belongs to. Using a spare account for heavy Instagram scanning is wise:
@@ -215,7 +224,9 @@ Most errors show a plain explanation and a suggestion right under them. Common o
 |---|---|
 | "Sign in to confirm you're not a bot" (YouTube) | Settings → Use my browser login → pick your browser. |
 | Instagram says login required, or only 12 posts | Settings → Use my browser login (or upload cookies.txt). |
-| "Could not copy Chrome cookie database" (Windows) | Close Chrome completely, use Firefox, or upload a cookies.txt file. |
+| "Could not copy Chrome cookie database" or "Failed to decrypt with DPAPI" (Windows) | Chrome, Edge and Brave logins can't be read on Windows, even with the browser closed. Log in with Firefox and pick it in Settings, or upload a cookies.txt file. |
+| "Operation not permitted" with Safari (Mac) | System Settings → Privacy & Security → Full Disk Access → turn on Terminal, then start the app again. Or pick Firefox or Chrome in Settings. |
+| "This content isn't available, try again later" (YouTube) | YouTube is limiting your connection for up to an hour after many videos. Wait, then do fewer at once. |
 | A site that used to work suddenly fails | Close the black window and start the app again: it checks for fixes to the download engine once a day. |
 | AI transcription is slow | Choose a smaller model (Settings → Model → *Base*), or use a free Groq key. |
 | AI transcription won't install or start | Use a free Groq key instead (Settings → AI transcription → Groq). On Python 3.15 or newer it can't install yet: install Python 3.14 (3.13 on an Intel Mac), delete the `.venv` folder inside `social-toolkit` and start again. |
@@ -237,7 +248,12 @@ To start completely fresh, delete the `data` folder (this removes your settings,
 - Built with Python ([yt-dlp](https://github.com/yt-dlp/yt-dlp), youtube-transcript-api, faster-whisper,
   FastAPI, the official `anthropic` SDK) and a plain HTML/JavaScript page. The server only listens on `127.0.0.1`, so nothing on your network
   or the internet can reach it.
-- Run it yourself: `python run.py` (options: `--no-browser`, `--skip-install`).
+- Run it yourself: `python run.py` (options: `--no-browser`, `--skip-install`, `--stable-engine`). Only one
+  copy runs from a folder at a time: starting it again opens the copy that's already running.
+- The download engine (yt-dlp) is updated from its nightly builds, as yt-dlp recommends, about once a day and
+  at the next start after a site's page couldn't be read. To stay on its stable releases, start with
+  `--stable-engine` or create an empty file `data/stable-engine`.
+- When something fails, the technical details go to `data/logs/app.log` (keys and passwords left out).
 - Describe video: ffmpeg picks frames in one pass (a fixed interval plus scene cuts), they're sent to the AI in
   batches of up to 20 with the matching transcript lines, a running summary and the list of people seen so far,
   and the AI answers in a fixed JSON format. A final request writes the overall summary.

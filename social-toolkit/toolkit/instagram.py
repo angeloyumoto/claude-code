@@ -6,6 +6,7 @@ cookies (Settings > "Use my browser login") it also allows paging through older 
 
 from __future__ import annotations
 
+import io
 import time
 
 import requests
@@ -20,22 +21,17 @@ FEED_URL = "https://www.instagram.com/api/v1/feed/user/{user_id}/"
 
 
 def _load_cookies():
-    s = settings.load()
-    try:
-        if settings.COOKIES_FILE.exists():
-            from yt_dlp.cookies import YoutubeDLCookieJar
+    """The login set in Settings as a cookie jar (None without one). Read once and shared with yt-dlp."""
+    from yt_dlp.cookies import YoutubeDLCookieJar
 
-            jar = YoutubeDLCookieJar(str(settings.COOKIES_FILE))
-            jar.load()
-            return jar
-        if s.get("cookies_browser"):
-            from yt_dlp.cookies import extract_cookies_from_browser
+    from .ytdlp_utils import load_login
 
-            return extract_cookies_from_browser(s["cookies_browser"])
-    except Exception as exc:  # noqa: BLE001
-        raise ToolkitError(f"Couldn't read your browser login cookies: {exc}",
-                           "Close the browser completely and try again, or upload a cookies.txt file.") from exc
-    return None
+    text, _ = load_login()  # raises LoginReadError, with a hint for the browser that failed
+    if text is None:
+        return None
+    jar = YoutubeDLCookieJar(io.StringIO(text))
+    jar.load()
+    return jar
 
 
 def session() -> tuple[requests.Session, bool]:

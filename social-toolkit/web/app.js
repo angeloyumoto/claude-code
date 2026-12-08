@@ -698,13 +698,16 @@
       return;
     }
     const r = job.result;
-    const files = h('div', { class: 'files' }, r.files.map(f => h('div', { class: 'file' },
+    // The buttons are one group, so in a narrow window they move under the name together instead of pushing
+    // the row past the edge of the page.
+    const files = h('div', { class: 'files' }, r.files.map(f => h('div', { class: 'file saved-file' },
       icon(f.kind === 'audio' ? 'audio' : f.kind === 'image' ? 'image' : 'video'),
       h('span', { class: 'name', title: f.name, text: f.name }),
       h('span', { class: 'muted small num', text: fmt.bytes(f.size) }),
-      h('a', { class: 'btn small ghost', href: f.url, target: '_blank', rel: 'noopener' }, icon('play'), 'Open'),
-      btn('Show in folder', () => openFolder(f.path), 'btn small ghost', 'folder'),
-      h('a', { class: 'btn small ghost', href: f.url + '?download=1', download: f.name }, icon('download'), 'Save copy'))));
+      h('span', { class: 'file-actions' },
+        h('a', { class: 'btn small ghost', href: f.url, target: '_blank', rel: 'noopener' }, icon('play'), 'Open'),
+        btn('Show in folder', () => openFolder(f.path), 'btn small ghost', 'folder'),
+        h('a', { class: 'btn small ghost', href: f.url + '?download=1', download: f.name }, icon('download'), 'Save copy')))));
     card.replaceChildren(
       h('div', { class: 'result-top' },
         img(r.thumbnail, r.platform === 'tiktok' || r.platform === 'instagram' ? 'thumb tall' : 'thumb'),
@@ -1573,11 +1576,15 @@
       const typed = sels.map(sel => $(sel).value.trim()).find(Boolean);
       if (typed) body[key] = typed;
     }
+    const before = SETTINGS || {};
     try {
-      fillSettings(await api.post('/api/settings', body));
-      $('#t-lang').value = SETTINGS.transcript_language;
-      $('#v-provider').value = SETTINGS.describe_provider || 'claude';
-      $('#v-language').value = SETTINGS.describe_language || 'English';
+      const s = await api.post('/api/settings', body);
+      fillSettings(s);
+      // The other tabs keep what the user picked there (say Gemini, after adding its key from the Describe tab's
+      // note), unless this save changed the default itself.
+      if (s.transcript_language !== before.transcript_language) $('#t-lang').value = s.transcript_language;
+      if (s.describe_provider !== before.describe_provider) $('#v-provider').value = s.describe_provider || 'claude';
+      if (s.describe_language !== before.describe_language) $('#v-language').value = s.describe_language || 'English';
       aiNote();
       $('#s-saved').textContent = 'Saved.';
       setTimeout(() => { $('#s-saved').textContent = ''; }, 2500);

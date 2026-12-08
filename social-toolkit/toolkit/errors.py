@@ -17,13 +17,74 @@ COOKIE_HINT = (
     "Open Settings, choose the browser where you're logged in under "
     "\"Use my browser login\" (or upload a cookies.txt file), then try again."
 )
+# Chrome 127+ (July 2024) locks its logins with App-Bound Encryption on Windows; Edge and Brave followed.
+# yt-dlp can't read them (yt-dlp issues 10927 and 7271), and closing the browser doesn't help.
+WINDOWS_BROWSER_HINT = (
+    "On Windows, Chrome, Edge and Brave lock away their logins so no other app can read them, even when "
+    "they're closed (a security feature added in 2024). Use Firefox instead: install it, log in to Instagram, "
+    "YouTube or the site you need there once, then pick Firefox under \"Use my browser login\" in Settings. "
+    "You can keep using Chrome for everything else. Or upload a cookies.txt file."
+)
+COOKIE_READ_HINT = (
+    "The app couldn't read your browser's login. In Settings, check that the browser picked under "
+    "\"Use my browser login\" is installed and that you've logged in to the site with it (Firefox works best), "
+    "or upload a cookies.txt file."
+)
+SAFARI_HINT = (
+    "macOS is blocking the app from reading Safari's logins. Open System Settings > Privacy & Security > "
+    "Full Disk Access, turn on Terminal (or the app you started Social Toolkit from), then close the Terminal "
+    "window and start the app again. Full Disk Access is broad, so you can pick Firefox or Chrome in Settings "
+    "instead."
+)
+MAC_FOLDER_HINT = (
+    "macOS is blocking the app from saving in this folder. Open System Settings > Privacy & Security > "
+    "Files and Folders > Terminal (or the app you started Social Toolkit from) and turn on Downloads Folder, "
+    "or choose another download folder in Settings."
+)
+BOT_CHECK_HINT = "YouTube wants a login check. " + COOKIE_HINT
+JS_RUNTIME_HINT = (
+    "The YouTube helper isn't installed, which makes YouTube ask for a login. Close the app and run the "
+    "Start file again (it reinstalls the helper)."
+)
+SITE_CHANGED_HINT = (
+    "This site changed something, and the app's video engine doesn't understand it yet. Fixes usually arrive "
+    "within a day or two: close the black window and start the app again to get the latest one. If it still "
+    "fails, try again tomorrow."
+)
 
+# Checked in order, so the specific ones come before the general login, 403 and "not found" ones
+# (a Facebook or Instagram text also says "logged-in").
 _HINTS: list[tuple[str, str]] = [
-    (r"confirm you.?re not a bot|sign in to confirm",
-     "YouTube wants a login check. " + COOKIE_HINT),
-    (r"could not copy chrome cookie|failed to decrypt|cookie database|could not find .* cookies|keyring",
-     "The app couldn't read your browser's login cookies. Close that browser completely and try again, "
-     "use Firefox instead, or upload a cookies.txt file in Settings."),
+    (r"operation not permitted.*(com\.apple\.safari|cookies\.binarycookies)|could not find safari cookies",
+     SAFARI_HINT),
+    (r"operation not permitted.*/(downloads|desktop|documents)\b", MAC_FOLDER_HINT),
+    (r"unsupported platform", "Safari logins can only be used on a Mac. Pick Firefox in Settings."),
+    (r"failed to decrypt with dpapi|issues/10927|could not copy chrome cookie|issues/7271", WINDOWS_BROWSER_HINT),
+    (r"could not copy .* cookie|failed to decrypt|cookie database|could not find .* cookies|keyring|"
+     r"failed to load cookies",
+     COOKIE_READ_HINT),
+    (r"isn.t available, try again later|rate-limited by youtube",
+     "YouTube is limiting this computer for now (too many videos in a short time). Wait about an hour, "
+     "then try again with fewer videos at once."),
+    (r"captcha",
+     "YouTube wants a robot check from this network. Wait a while or try another network; setting your "
+     "browser login in Settings can also help."),
+    (r"confirm your age|age-restricted",
+     "This video is age-restricted, so YouTube needs a login. " + COOKIE_HINT),
+    (r"confirm you.?re not a bot|sign in to confirm", BOT_CHECK_HINT),
+    (r"status code 10231|not available from your location",
+     "This video is blocked in your country. A VPN set to another country may work."),
+    (r"your ip address is blocked",
+     "TikTok is blocking your network for this post. Try again later or on another network."),
+    (r"no video found|cannot parse data",
+     "Facebook didn't hand over the video. Check it plays in a private browser window; private or "
+     "friends-only posts can't be read."),
+    (r"there is no video in this post", "This Instagram post is a photo, so there's no video or sound."),
+    (r"empty media response",
+     "Instagram didn't send this post. If it plays in a private browser window, wait a while and try again; "
+     "otherwise set your browser login in Settings."),
+    (r"\[instagram:user\].*unable to extract data",
+     "Whole Instagram profiles can't be read this way; use the Analytics tab."),
     (r"login required|rate-?limit reached|requested content is not available|checkpoint|log ?in to|logged.in|"
      r"not available.*login|use --cookies",
      "This site wants you to be logged in. " + COOKIE_HINT),
@@ -35,7 +96,8 @@ _HINTS: list[tuple[str, str]] = [
      "The site is limiting requests right now. Wait a few minutes and try again."),
     (r"http error 403|forbidden",
      "The site refused the request. Try again later, or set your browser login in Settings."),
-    (r"video unavailable|has been removed|no longer available|does not exist|http error 404|not found",
+    (r"video unavailable|video is unavailable|has been removed|no longer available|does not exist|"
+     r"http error 404|not found",
      "The video or page is unavailable (deleted, private, region-locked or a wrong link)."),
     (r"ffmpeg|ffprobe",
      "The video converter (ffmpeg) failed. Close the app and run the Start file again."),
@@ -46,24 +108,52 @@ _HINTS: list[tuple[str, str]] = [
     (r"no video formats|requested format is not available",
      "No downloadable video was found at this link (it may be a photo post or a live stream)."),
 ]
+# yt-dlp's wording when a site changed its pages and the engine needs an update. Only used when no hint above
+# fits: a login or private-video error can carry the same "please report" text.
+_SITE_CHANGED = re.compile(r"please report this issue|unable to extract|unable to parse|failed to parse json|"
+                           r"cannot parse data", re.I)
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+# Command-line advice yt-dlp adds to its messages, which means nothing to someone using the app.
+_CLI_ADVICE = (
+    (r"[;,.]?\s*please report this issue on\s.*?yt-dlp -U\.?", re.I | re.S),
+    (r"\s*Otherwise, if the post is accessible in browser without being logged-in\.?$", 0),
+    (r"\s*(?:If it is not, then u|U)se --(?:cookies|username)[\s\S]*?(?:manually pass cookies|account credentials)"
+     r"\.?", 0),
+    (r"\s*Also see\s+\S+\s+for tips on effectively exporting YouTube cookies\.?", 0),
+    (r"\s*Check if this post is accessible in your browser without being logged-in\.", 0),
+    (r"\s*If you are able to get the channel_id .*$", re.S),
+    (r"\s*It is recommended to use `[^`]+`.*$", re.S),
+)
 
 
 def clean_message(text: str) -> str:
     text = _ANSI.sub("", str(text)).strip()
     text = re.sub(r"^(ERROR:\s*)+", "", text)
     text = re.sub(r"^\[[\w:.-]+\]\s*[\w.-]*:\s*", "", text)  # "[youtube] abc123: " prefix
-    text = text.replace("; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , "
-                        "filling out the appropriate issue template. Confirm you are on the latest version "
-                        "using  yt-dlp -U", "")
+    for pattern, flags in _CLI_ADVICE:
+        text = re.sub(pattern, "", text, flags=flags)
+    text = re.sub(r"[ \t]{2,}", " ", text)
     return text.strip() or "Something went wrong."
+
+
+def _js_runtime_missing() -> bool:
+    try:
+        from .ytdlp_utils import js_runtime_available  # here, not at the top: ytdlp_utils imports this module
+
+        return not js_runtime_available()
+    except Exception:  # noqa: BLE001 - a hint must never fail
+        return False
 
 
 def hint_for(text: str) -> str | None:
     lowered = text.lower()
     for pattern, hint in _HINTS:
         if re.search(pattern, lowered):
+            # Without its JavaScript helper yt-dlp falls back to a client YouTube bot-checks: a login won't fix it.
+            if hint is BOT_CHECK_HINT and _js_runtime_missing():
+                return JS_RUNTIME_HINT
             return hint
     return None
 
@@ -72,7 +162,12 @@ def friendly(exc: BaseException) -> tuple[str, str | None]:
     """Turn any exception into (message, hint) for the UI."""
     if isinstance(exc, ToolkitError):
         return str(exc), exc.hint
-    message = clean_message(str(exc) or exc.__class__.__name__)
+    raw = _ANSI.sub("", str(exc) or exc.__class__.__name__)
+    # The hint comes from the raw text: cleaning removes the "use --cookies" advice some patterns rely on.
+    hint = hint_for(raw)
+    if hint is None and _SITE_CHANGED.search(raw):
+        hint = SITE_CHANGED_HINT
+    message = clean_message(raw)
     if len(message) > 600:
         message = message[:600] + "…"
-    return message, hint_for(message)
+    return message, hint

@@ -1,17 +1,23 @@
-"""Shared yt-dlp setup: ffmpeg, the JavaScript runtime YouTube needs, cookies and proxy."""
+"""Shared yt-dlp setup: ffmpeg, the JavaScript runtime YouTube needs, the user's login and proxy."""
 
 from __future__ import annotations
 
+import io
 import os
+import re
 import shutil
-import tempfile
-from contextlib import contextmanager
+import sys
+import threading
+import time
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache
+from pathlib import Path
 
 import yt_dlp
 
 from . import settings
-from .errors import ToolkitError, friendly
+from .errors import COOKIE_HINT, COOKIE_READ_HINT, ToolkitError, clean_message, friendly, hint_for
+from .platforms import PLATFORM_NAMES, classify
 
 
 @lru_cache(maxsize=1)
@@ -41,6 +47,38 @@ def deno_path() -> str | None:
     return shutil.which("deno")
 
 
+def _node_supported(path: str) -> bool:
+    """yt-dlp needs Node 22 or newer; an older one on the computer is ignored."""
+    try:
+        from yt_dlp.globals import supported_js_runtimes
+
+        info = supported_js_runtimes.value["node"](path=path).info
+        return bool(info and info.supported)
+    except Exception:  # noqa: BLE001 - treat an unreadable version as unusable
+        return False
+
+
+@lru_cache(maxsize=1)
+def node_path() -> str | None:
+    """Node.js: the YouTube helper where the Deno package can't be installed (Windows on ARM)."""
+    try:
+        import nodejs_wheel
+
+        base = os.path.dirname(nodejs_wheel.__file__)
+        exe = os.path.join(base, "node.exe") if os.name == "nt" else os.path.join(base, "bin", "node")
+        if os.path.exists(exe):
+            return exe
+    except Exception:  # noqa: BLE001 - optional dependency
+        pass
+    found = shutil.which("node")
+    return found if found and _node_supported(found) else None
+
+
+def js_runtime_available() -> bool:
+    """Whether YouTube's JavaScript helper (Deno or Node) is there. Without it YouTube bot-checks more."""
+    return bool(deno_path() or node_path())
+
+
 def ytdlp_version() -> str:
     return yt_dlp.version.__version__
 
@@ -58,12 +96,247 @@ class _QuietLogger:
     def info(self, msg):
         pass
 
-    def warning(self, msg):
+    def warning(self, msg, only_once=False):
         self.warnings.append(str(msg))
 
     def error(self, msg):
         self.errors.append(str(msg))
 
+
+# --------------------------------------------------------------------------- the user's login
+
+BROWSER_NAMES = {"chrome": "Chrome", "firefox": "Firefox", "edge": "Edge", "safari": "Safari", "brave": "Brave",
+                 "opera": "Opera", "vivaldi": "Vivaldi", "chromium": "Chromium"}
+# The name a Chromium browser's key has in the Mac keychain ("<name> Safe Storage").
+_MAC_KEYCHAIN_NAMES = {"chrome": "Chrome", "edge": "Microsoft Edge", "brave": "Brave", "opera": "Opera",
+                       "vivaldi": "Vivaldi", "chromium": "Chromium"}
+# site -> (cookie domains, cookies that must all be there, cookies of which one must be there). Sites rename
+# cookies now and then, so this says "looks logged in", never more.
+LOGIN_COOKIES = {
+    "youtube": (("youtube.com",), ("LOGIN_INFO",), ("SAPISID", "__Secure-3PAPISID")),
+    "instagram": (("instagram.com",), ("sessionid",), ()),
+    "tiktok": (("tiktok.com",), ("sessionid",), ()),
+    "facebook": (("facebook.com",), ("c_user",), ()),
+    "x": (("x.com", "twitter.com"), ("auth_token",), ()),
+    "reddit": (("reddit.com",), ("reddit_session",), ()),
+}
+LOGIN_EXPIRED_HINT = ("Your saved YouTube login has expired. Export a fresh cookies.txt (log in from a private "
+                      "window) or use your browser login.")
+_LOGIN_TTL = 600  # seconds a login that was read is reused
+_LOGIN_FAIL_TTL = 60  # seconds a login that couldn't be read isn't tried again
+_login_lock = threading.Lock()
+_login_cache: dict = {}
+
+
+class LoginReadError(ToolkitError):
+    """The browser login (or cookies.txt) set in Settings couldn't be read."""
+
+
+class _CaptureLogger:
+    """Keeps what yt-dlp says while reading a browser's cookies, for the login report."""
+
+    def __init__(self):
+        self.warnings: list[str] = []
+        self.errors: list[str] = []
+        self.database: str | None = None
+
+    def debug(self, msg):
+        found = re.match(r'Extracting cookies from: "(.*)"', str(msg))
+        if found:
+            self.database = found.group(1)
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg, only_once=False):  # yt-dlp's cookie code passes only_once
+        self.warnings.append(str(msg))
+
+    def error(self, msg):
+        self.errors.append(str(msg))
+
+
+def login_configured() -> bool:
+    """True when Settings has a browser login or a cookies.txt file."""
+    return settings.COOKIES_FILE.exists() or bool(settings.load().get("cookies_browser"))
+
+
+def _login_key() -> tuple:
+    try:
+        stat = settings.COOKIES_FILE.stat()
+        file_key = (str(settings.COOKIES_FILE), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        file_key = None
+    return file_key, None if file_key else (settings.load().get("cookies_browser") or None)
+
+
+def _profile_name(database: str | None) -> str | None:
+    if not database:
+        return None
+    folder = Path(database).parent
+    if folder.name.lower() == "network":  # newer Chrome keeps its Cookies file one level down
+        folder = folder.parent
+    return folder.name or None
+
+
+def _logged_in_sites(jar) -> dict:
+    names: dict[str, set] = {site: set() for site in LOGIN_COOKIES}
+    for cookie in jar:
+        domain = (cookie.domain or "").lstrip(".").lower()
+        for site, (domains, _, _) in LOGIN_COOKIES.items():
+            if cookie.value and any(domain == d or domain.endswith("." + d) for d in domains):
+                names[site].add(cookie.name)
+    return {site: all(n in names[site] for n in need) and (not one_of or any(n in names[site] for n in one_of))
+            for site, (_, need, one_of) in LOGIN_COOKIES.items()}
+
+
+def _login_problem(browser: str | None, total: int, warnings: list[str]) -> str | None:
+    label = BROWSER_NAMES.get(browser or "", browser or "")
+    text = " ".join(warnings).lower()
+    if browser and sys.platform == "darwin" and (
+            "find-generic-password failed" in text or "cannot decrypt v10 cookies: no key found" in text):
+        name = _MAC_KEYCHAIN_NAMES.get(browser, label)
+        return (f"Your Mac didn't let the app unlock {label}'s saved logins. Press Check login again and, when "
+                f"your Mac asks for your password for \"{name} Safe Storage\", type your Mac password and click "
+                "Always Allow.")
+    if total == 0:
+        if not browser:
+            return "This cookies.txt file has no logins in it. Export it again while logged in to the site."
+        return f"No logins were found in {label}. Open the site in {label}, log in, then press Check login again."
+    return None
+
+
+def _read_error_problem(browser: str | None, text: str) -> str:
+    if browser and re.search(r"could not find .* cookies database", text, re.I) and browser != "safari":
+        label = BROWSER_NAMES.get(browser, browser)
+        return (f"{label} isn't installed for this user, or hasn't been opened yet. Pick the browser you use "
+                "under \"Use my browser login\", or upload a cookies.txt file.")
+    return hint_for(text) or COOKIE_READ_HINT
+
+
+def _read_login(file_key, browser) -> tuple[str | None, dict]:
+    """Read the login now. Returns (cookies.txt text, report); raises LoginReadError."""
+    report = {"configured": bool(file_key or browser), "source": "file" if file_key else "browser" if browser else None,
+              "browser": None if file_key else browser, "profile": None, "total": 0,
+              "sites": {site: False for site in LOGIN_COOKIES}, "problem": None, "warnings": []}
+    if not file_key and not browser:
+        return None, report
+    from yt_dlp.cookies import YoutubeDLCookieJar, extract_cookies_from_browser
+
+    logger = _CaptureLogger()
+    try:
+        if file_key:
+            jar = YoutubeDLCookieJar(str(settings.COOKIES_FILE))
+            jar.load()
+        else:
+            jar = extract_cookies_from_browser(browser, logger=logger)
+        text = io.StringIO()
+        jar.save(text)
+    except Exception as exc:  # noqa: BLE001 - every way of failing gets explained the same way
+        raw = str(exc) or exc.__class__.__name__
+        what = "Your cookies.txt file" if file_key else "Your browser login"
+        hint = ("Upload a fresh cookies.txt file in Settings, or remove it." if file_key
+                else _read_error_problem(browser, raw))
+        raise LoginReadError(f"{what} couldn't be read ({clean_message(raw)}).", hint) from exc
+    report.update(total=len(jar), sites=_logged_in_sites(jar), profile=_profile_name(logger.database),
+                  warnings=logger.warnings[:10], problem=_login_problem(browser if not file_key else None,
+                                                                         len(jar), logger.warnings))
+    return text.getvalue(), report
+
+
+def load_login(force: bool = False) -> tuple[str | None, dict]:
+    """The login set in Settings as cookies.txt text (None when there is none), and a report on it.
+
+    Reading a browser's cookies is slow (a profile can hold many thousands of files, and a Mac may ask for its
+    password), so the result is reused for 10 minutes; a failure is retried after a minute. Changing the
+    browser or the cookies.txt file reads it afresh. Raises LoginReadError when the login can't be read.
+    """
+    with _login_lock:  # parallel jobs wait for one read instead of each reading the browser
+        key = _login_key()
+        cached = _login_cache
+        if not force and cached.get("key") == key:
+            age = time.time() - cached["at"]
+            if cached.get("error") and age < _LOGIN_FAIL_TTL:
+                message, hint = cached["error"]
+                raise LoginReadError(message, hint)
+            if not cached.get("error") and age < _LOGIN_TTL:
+                return cached["text"], dict(cached["report"])
+        _login_cache.clear()
+        try:
+            text, report = _read_login(*key)
+        except LoginReadError as exc:
+            _login_cache.update(key=key, at=time.time(), error=(str(exc), exc.hint))
+            raise
+        _login_cache.update(key=key, at=time.time(), text=text, report=report)
+        return text, dict(report)
+
+
+def forget_login() -> None:
+    """Read the login afresh next time (the user may have logged in since)."""
+    with _login_lock:
+        _login_cache.clear()
+
+
+def _cached_report() -> dict | None:
+    with _login_lock:
+        if _login_cache.get("key") == _login_key() and "report" in _login_cache:
+            return dict(_login_cache["report"])
+    return None
+
+
+def login_summary(report: dict) -> str:
+    """One plain sentence about the login, e.g. "Firefox (profile abc.default): looks logged in to YouTube."."""
+    if not report.get("configured"):
+        return "No browser login or cookies.txt file is set."
+    if report.get("source") == "file":
+        who = "Your cookies.txt file"
+    else:
+        who = BROWSER_NAMES.get(report.get("browser") or "", report.get("browser") or "Your browser")
+        if report.get("profile"):
+            who += f" (profile {report['profile']})"
+    names = {site: PLATFORM_NAMES.get(site, site).split(" /")[0] for site in LOGIN_COOKIES}
+    yes = [names[s] for s, ok in (report.get("sites") or {}).items() if ok]
+    no = [names[s] for s, ok in (report.get("sites") or {}).items() if not ok]
+    if not yes:
+        return f"{who}: not logged in to any of {', '.join(no)}."
+    return f"{who}: looks logged in to {', '.join(yes)}." + (f" Not logged in to {', '.join(no)}." if no else "")
+
+
+def check_login() -> dict:
+    """For Settings' "Check login" button: read the login now and say what it covers. Never raises."""
+    try:
+        _, report = load_login(force=True)
+        report["ok"] = report["configured"] and not report.get("problem")
+    except LoginReadError as exc:
+        key = _login_key()
+        report = {"configured": True, "source": "file" if key[0] else "browser", "browser": key[1],
+                  "profile": None, "total": 0, "sites": {site: False for site in LOGIN_COOKIES},
+                  "problem": exc.hint or str(exc), "warnings": [], "ok": False, "error": str(exc)}
+    report["summary"] = login_summary(report)
+    return report
+
+
+def explain_login_trouble(url: str, hint: str | None) -> str | None:
+    """A better hint when a site still asks for a login although one is set in Settings."""
+    if not hint or COOKIE_HINT not in hint or not login_configured():
+        return hint
+    report = _cached_report()
+    forget_login()  # the user may log in now; read the browser again on the next try
+    if report and report.get("problem"):
+        return report["problem"]
+    site = PLATFORM_NAMES.get(classify(url).platform, "This site").split(" /")[0] if url else "The site"
+    if site in ("Web", "Your file"):
+        site = "The site"
+    if settings.COOKIES_FILE.exists():
+        return (f"Your cookies.txt file is set, but {site} still wants a login. Press Check login in Settings to "
+                f"see if the file has a {site} login. If it does, {site} may be blocking your internet "
+                "connection for a while: try again in an hour.")
+    browser = BROWSER_NAMES.get(settings.load().get("cookies_browser") or "", "browser")
+    return (f"Your {browser} login is set, but {site} still wants a login. Press Check login in Settings to see "
+            f"if {browser} is logged in to {site}. If it is, {site} may be blocking your internet connection for "
+            "a while: try again in an hour.")
+
+
+# --------------------------------------------------------------------------- yt-dlp instances
 
 def base_options(cookies: bool = True) -> dict:
     s = settings.load()
@@ -84,54 +357,163 @@ def base_options(cookies: bool = True) -> dict:
     }
     if ffmpeg := ffmpeg_path():
         opts["ffmpeg_location"] = ffmpeg
+    runtimes = {}
     if deno := deno_path():
-        opts["js_runtimes"] = {"deno": {"path": deno}}
+        runtimes["deno"] = {"path": deno}
+    if node := node_path():
+        runtimes["node"] = {"path": node}
+    if runtimes:
+        opts["js_runtimes"] = runtimes
     if s.get("proxy"):
         opts["proxy"] = s["proxy"]
-    if cookies:
-        if settings.COOKIES_FILE.exists():
-            opts["cookiefile"] = str(settings.COOKIES_FILE)
-        elif s.get("cookies_browser"):
-            opts["cookiesfrombrowser"] = (s["cookies_browser"],)
+    if cookies and login_configured():
+        text, _ = load_login()  # raises LoginReadError
+        if text is not None:
+            # Read once and kept in memory: each instance gets its own copy, as yt-dlp writes it back on close.
+            opts["cookiefile"] = io.StringIO(text)
     return opts
 
 
 @contextmanager
 def make_ydl(extra: dict | None = None, cookies: bool = True):
-    """A YoutubeDL instance with the app's settings applied.
-
-    yt-dlp writes cookies back to the cookie file when it closes, so each instance gets its own
-    copy; this keeps parallel jobs from overwriting each other's copy of the user's cookies.txt.
-    """
+    """A YoutubeDL instance with the app's settings applied (and the user's login unless cookies=False)."""
     opts = base_options(cookies=cookies)
-    temp_cookie = None
-    if "cookiefile" in opts:
-        fd, temp_cookie = tempfile.mkstemp(prefix="cookies-", suffix=".txt", dir=settings.TEMP_DIR)
-        os.close(fd)
-        shutil.copyfile(opts["cookiefile"], temp_cookie)
-        opts["cookiefile"] = temp_cookie
     if extra:
         opts.update(extra)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        yield ydl
+
+
+# --------------------------------------------------------------------------- when to send the login
+
+LOGIN_UNREADABLE_NOTE = "Your browser login couldn't be read, so the link was opened without it."
+WITHOUT_LOGIN_NOTE = "This worked without your browser login."
+# YouTube asking for a login: every such yt-dlp message ends with "Use --cookies-from-browser or --cookies…".
+_NEEDS_LOGIN = re.compile(r"--cookies|sign in|members.only|join this channel|login required|log ?in to|"
+                          r"private video", re.I)
+_BOT_CHECK = re.compile(r"not a bot", re.I)
+# The login itself couldn't be read (a locked, encrypted or missing cookie store).
+_COOKIE_READ = re.compile(r"failed to load cookies|could not find .* cookies|failed to decrypt|could not copy .* "
+                          r"cookie|cookie database|keyring|unsupported platform|operation not permitted.*cookie",
+                          re.I)
+# TikTok and Facebook failures that a login explains, or that won't change without one.
+_NO_RETRY = re.compile(r"private|permission to view|login required|log ?in|age.?restricted|unsupported url|"
+                       r"does not exist|not available from your location|status code 10231|removed", re.I)
+_youtube_login_until = 0.0  # after YouTube's bot check, YouTube gets the login first until then
+
+
+def cookie_order(url: str) -> list[bool]:
+    """With or without the login, for the first try and the retry.
+
+    YouTube gets the login only when it asks for one: yt-dlp warns that using an account risks a ban, and
+    logged-in YouTube offers fewer formats. Other sites get it first.
+    """
+    if not login_configured():
+        return [False]
+    if classify(url).platform == "youtube" and time.time() >= _youtube_login_until:
+        return [False, True]
+    return [True, False]
+
+
+def _retry_kind(with_login: bool, platform: str, text: str) -> str | None:
+    """Why the next try (with the login switched) may work, or None when it won't."""
+    if not with_login:
+        return "login" if platform == "youtube" and _NEEDS_LOGIN.search(text) else None
+    if _COOKIE_READ.search(text):
+        return "unreadable"
+    if platform in ("tiktok", "facebook") and not _NO_RETRY.search(text):
+        return "without"  # yt-dlp issues 18045 (TikTok) and 17720 (Facebook): fails only when logged in
+    return None
+
+
+def _as_toolkit_error(exc: BaseException, logger) -> ToolkitError:
+    if isinstance(exc, ToolkitError):
+        return exc
+    errors = list(getattr(logger, "errors", None) or [])
+    if isinstance(exc, yt_dlp.cookies.CookieLoadError) and errors:
+        exc = yt_dlp.utils.DownloadError(errors[-1])  # "failed to load cookies": the cause is only in the log
+    message, hint = friendly(exc)
+    if any("cookies are no longer valid" in w for w in getattr(logger, "warnings", None) or []):
+        hint = LOGIN_EXPIRED_HINT
+    error = ToolkitError(message, hint)
+    error.__cause__ = exc
+    return error
+
+
+def _try_link(url, extra, download, with_login, done):
+    """One go at the link: (stack, ydl, info, None) when it worked, or (None, ydl, info, error) when not."""
+    stack = ExitStack()
+    ydl = info = None
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            yield ydl
-    finally:
-        if temp_cookie:
-            try:
-                os.remove(temp_cookie)
-            except OSError:
-                pass
+        ydl = stack.enter_context(make_ydl(extra, cookies=with_login))
+        info = ydl.extract_info(url, download=download)
+    except yt_dlp.utils.DownloadCancelled:  # also the app's own JobCancelled
+        stack.close()
+        raise
+    except (yt_dlp.utils.YoutubeDLError, ToolkitError) as exc:
+        stack.close()
+        return None, ydl, None, exc
+    except BaseException:
+        stack.close()
+        raise
+    if done(ydl, info):
+        return stack, ydl, info, None
+    stack.close()  # yt-dlp skipped the errors (whole playlists) and nothing came of it: the reasons are logged
+    errors = ydl.params["logger"].errors
+    return None, ydl, info, yt_dlp.utils.DownloadError(errors[-1] if errors else
+                                                       "Nothing could be downloaded from this link.")
 
 
-def extract(url: str, extra: dict | None = None, download: bool = False) -> dict:
+def _attempt_text(ydl, exc) -> str:
+    logger = ydl.params.get("logger") if ydl else None
+    return " ".join([str(exc), *(getattr(logger, "errors", None) or [])])
+
+
+@contextmanager
+def open_link(url: str, extra: dict | None = None, download: bool = False, notes: list | None = None,
+              done=None):
+    """make_ydl plus extract_info(url): yields (ydl, info), sending the user's login only when it helps.
+
+    See cookie_order. A YouTube login request is retried with the login; a login that can't be read, or a
+    TikTok/Facebook failure with it, is retried without it, and `notes` says so. Failures raise ToolkitError.
+    `done(ydl, info)` says whether it worked (by default: any info). When yt-dlp is told to skip errors (whole
+    playlists), pass a test that also checks something was downloaded.
+    """
+    global _youtube_login_until
+    done = done or (lambda ydl, info: info is not None)
+    platform = classify(url).platform
+    order = cookie_order(url)
+    first = None  # (ydl, error, kind) of a first try that is worth retrying
+    for index, with_login in enumerate(order):
+        stack, ydl, info, error = _try_link(url, extra, download, with_login, done)
+        if error is None:
+            break
+        text = _attempt_text(ydl, error)
+        kind = None
+        if first is None and index + 1 < len(order):
+            kind = "unreadable" if isinstance(error, LoginReadError) else _retry_kind(with_login, platform, text)
+        if kind:
+            first = (ydl, error, kind)
+            continue
+        if first is not None:  # the retry failed too: show the more useful of the two errors
+            first_ydl, first_error, first_kind = first
+            if first_kind == "without" or (first_kind == "unreadable" and _NEEDS_LOGIN.search(text)):
+                ydl, error = first_ydl, first_error
+        raise _as_toolkit_error(error, ydl and ydl.params.get("logger")) from error
+    if first is not None:
+        first_ydl, first_error, kind = first
+        if kind == "login" and _BOT_CHECK.search(_attempt_text(first_ydl, first_error)):
+            _youtube_login_until = time.time() + 3600  # this connection is bot-checked: log in straight away
+        elif kind in ("unreadable", "without") and notes is not None:
+            notes.append(LOGIN_UNREADABLE_NOTE if kind == "unreadable" else WITHOUT_LOGIN_NOTE)
+    with stack:
+        yield ydl, info
+
+
+def extract(url: str, extra: dict | None = None, download: bool = False, notes: list | None = None) -> dict:
     """Run yt-dlp on one link and return its info dict, raising ToolkitError on failure."""
-    try:
-        with make_ydl(extra) as ydl:
-            info = ydl.extract_info(url, download=download)
-            return ydl.sanitize_info(info) if not download else info
-    except yt_dlp.utils.DownloadError as exc:
-        message, hint = friendly(exc)
-        raise ToolkitError(message, hint) from exc
+    with open_link(url, extra, download, notes) as (ydl, info):
+        return ydl.sanitize_info(info) if not download else info
 
 
 def first_media_entry(info: dict) -> dict:

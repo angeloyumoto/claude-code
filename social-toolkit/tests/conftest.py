@@ -85,3 +85,14 @@ def no_anthropic_env(monkeypatch):
 @pytest.fixture
 def fake_job():
     return FakeJob
+
+
+@pytest.fixture(autouse=True)
+def no_real_ocr(monkeypatch):
+    """Tests never run the on-screen text reader, even where it's installed: Describe goes on as without it.
+
+    The OCR tests put a stand-in engine in its place.
+    """
+    from toolkit import ocr
+
+    monkeypatch.setattr(ocr, "available", lambda: False)

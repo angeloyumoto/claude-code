@@ -8,7 +8,9 @@ Run it with the Start file for your system rather than directly.
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -25,8 +27,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 STATE_FILE = DATA / "install-state.json"
+LOCK_FILE = DATA / "app.lock"  # held while this copy of the app runs (see take_lock)
+RUNNING_FILE = DATA / "running.json"  # where it runs: {"port", "pid", "browser"}
+UPDATE_NOW_FILE = DATA / "update-engine-now"  # left by the app when a site changed: update at the next start
+STABLE_FILE = DATA / "stable-engine"  # if it exists, stay on yt-dlp's stable releases (like --stable-engine)
 FIRST_PORT = 8765
 UPDATE_EVERY_SECONDS = 20 * 3600
+WAIT_FOR_OTHER_SECONDS = 600  # a second copy waits this long for the first to finish starting
 MIN_PYTHON = (3, 11)  # yt-dlp needs 3.11 or newer
 # Checked before trusting the install record: a deleted or rebuilt .venv starts empty. The app's
 # "run the Start file again" hints (ffmpeg, Claude connector) rely on a missing one forcing a reinstall.
@@ -37,9 +44,15 @@ RETRY_AFTER_SECONDS = 24 * 3600  # after MAX_TRIES failures, try again once a da
 OPTIONAL_PARTS = (
     ("deno", ["deno>=2.5"], "deno", "the YouTube helper (Deno)",
      "Some YouTube downloads may not work."),
+    # Only where Deno can't be installed (see node_needed): the Deno package has no Windows-on-ARM version.
+    ("node", ["nodejs-wheel-binaries>=22"], "nodejs_wheel", "the YouTube helper (Node)",
+     "Some YouTube downloads may not work."),
     ("ai", ["-r", str(ROOT / "requirements-ai.txt")], "faster_whisper",
      "the free AI transcriber (about 350 MB)",
      "You can still use a free Groq key in Settings for AI transcription."),
+    # Its own part, so existing installs get it and a failure here can't hold back the transcriber
+    ("ocr", ["rapidocr>=3.10.1", "onnxruntime"], "rapidocr", "the on-screen text reader (about 190 MB)",
+     "On-screen text will be read by the AI only."),
 )
 
 
@@ -92,6 +105,14 @@ def local_ai_unsupported() -> bool:
     return sys.version_info[:2] > tuple(map(int, ai_python().split(".")))
 
 
+def node_needed(state: dict) -> bool:
+    """Node stands in for Deno where Deno can't be installed, not after a passing network problem."""
+    if state.get("deno_ok") and installed("deno"):
+        return False
+    no_deno_package = sys.platform == "win32" and platform.machine().lower() not in ("amd64", "x86_64")
+    return no_deno_package or state.get("deno_tries", 0) >= MAX_TRIES
+
+
 def ensure_installed() -> bool:
     if sys.version_info < MIN_PYTHON:
         need = ".".join(map(str, MIN_PYTHON))
@@ -121,6 +142,8 @@ def ensure_installed() -> bool:
     for name, args, module, label, fallback in OPTIONAL_PARTS:
         if state.get(f"{name}_ok") and installed(module):
             continue
+        if name == "node" and not node_needed(state):
+            continue
         tries = state.get(f"{name}_tries", 0)
         if tries >= MAX_TRIES and time.time() - state.get(f"{name}_last_try", 0) < RETRY_AFTER_SECONDS:
             say(f"(Not installing {label} this time: it failed on the last few starts.")
@@ -143,16 +166,66 @@ def ensure_installed() -> bool:
     return True
 
 
+def engine_spec(deno: bool, nightly: bool) -> str:
+    """What pip is asked for. ">=0.0.dev0" allows pre-releases for yt-dlp alone (unlike --pre): its nightly
+    builds. The deno extra moves Deno up only when yt-dlp needs a newer one."""
+    return f"yt-dlp[default,curl-cffi{',deno' if deno else ''}]" + (">=0.0.dev0" if nightly else "")
+
+
+def stable_engine() -> bool:
+    """The user chose yt-dlp's stable releases instead of its nightly builds."""
+    return "--stable-engine" in sys.argv or STABLE_FILE.exists()
+
+
+def package_version(name: str) -> str | None:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def engine_starts() -> bool:
+    """The newly installed yt-dlp can be loaded (checked in a fresh Python: this one may have old copies)."""
+    try:
+        return subprocess.call([sys.executable, "-c", "import yt_dlp"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=60) == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def update_engine() -> None:
-    """Sites change often and yt-dlp keeps up, so fetch its newest version about once a day."""
+    """Sites change often and yt-dlp keeps up, so fetch its newest version about once a day.
+
+    It comes from yt-dlp's nightly builds, the channel yt-dlp recommends to regular users: its stable releases
+    can go two or three months without the fix for a site that changed. The app asks for an update at the next
+    start, whatever the time, when a site's page couldn't be read (UPDATE_NOW_FILE).
+    """
     state = load_state()
-    if time.time() - state.get("last_update", 0) < UPDATE_EVERY_SECONDS:
+    asked = UPDATE_NOW_FILE.exists()
+    if not asked and time.time() - state.get("last_update", 0) < UPDATE_EVERY_SECONDS:
         return
     say("Checking for video-engine updates...")
-    if pip_install(["--upgrade", "--timeout", "10", "--retries", "1",
-                    "yt-dlp[default,curl-cffi]", "youtube-transcript-api<2"], quiet=True, timeout=180):
+    nightly = not stable_engine()
+    before = package_version("yt-dlp")
+    deno = bool(state.get("deno_ok")) and installed("deno")
+
+    def upgrade(with_deno: bool) -> bool:
+        return pip_install(["--upgrade", "--timeout", "10", "--retries", "1", engine_spec(with_deno, nightly),
+                            "youtube-transcript-api<2"], quiet=True, timeout=180)
+
+    ok = upgrade(deno) or (deno and upgrade(False))  # a slow Deno download must not hold back yt-dlp
+    if ok and not engine_starts() and before:
+        say("(The newest video engine didn't start on this computer, so the one you had was put back.")
+        say(" The app will try a newer one tomorrow.)")
+        pip_install(["--timeout", "10", "--retries", "1", f"yt-dlp=={before}"], quiet=True, timeout=180)
+    if ok:  # after a put-back too: the next nightly will likely have the fix, no point retrying today
         state["last_update"] = time.time()
         save_state(state)
+    if asked:
+        try:
+            UPDATE_NOW_FILE.unlink()
+        except OSError:
+            pass
 
 
 def _local_get(url: str, timeout: float = 1.5) -> dict | None:
@@ -185,17 +258,117 @@ def open_when_ready(url: str) -> None:
     threading.Thread(target=wait_and_open, daemon=True).start()
 
 
+_lock_handle = None  # the open lock file: the lock lasts while it stays open
+
+
+def take_lock() -> bool:
+    """True when no other copy of the app is starting or running from this folder.
+
+    Two copies at once would run two installs into the same .venv (pip doesn't guard against that), which can
+    leave it broken. The system lets go of the lock when the process ends, however it ends, so it can't go stale.
+    """
+    global _lock_handle
+    try:
+        DATA.mkdir(parents=True, exist_ok=True)
+        handle = open(LOCK_FILE, "a+")
+    except OSError:
+        return True  # nowhere to keep a lock (a read-only folder): that mustn't stop the app
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        # Only "another copy has it" counts: a drive that can't lock files at all mustn't stop the app.
+        return not (isinstance(exc, BlockingIOError) or exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK))
+    _lock_handle = handle
+    return True
+
+
+def note_running(port: int, browser: bool) -> None:
+    """Tell a second copy where this one runs, and whether this one opens the browser itself."""
+    try:
+        RUNNING_FILE.write_text(json.dumps({"port": port, "pid": os.getpid(), "browser": browser}),
+                                encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _running() -> dict:
+    try:
+        info = json.loads(RUNNING_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def wait_for_other(no_browser: bool) -> int:
+    """Another copy of the app holds the lock: open that one in the browser rather than start a second one.
+
+    If it's still starting (a first install can take minutes), wait for it, so this window says what's going on.
+    """
+    deadline = time.time() + WAIT_FOR_OTHER_SECONDS
+    waited = False
+    while True:
+        info = _running()
+        port = info.get("port") if isinstance(info.get("port"), int) else FIRST_PORT
+        url = f"http://127.0.0.1:{port}"
+        status = _local_get(url + "/api/status")
+        if status and status.get("app") == "Social Toolkit":
+            if waited:
+                say(f"It's ready at {url}")
+            else:
+                say(f"Social Toolkit is already running at {url}")
+            # Once it has finished starting, the other window opens the browser itself (unless told not to).
+            if not no_browser and (not waited or info.get("browser") is False):
+                webbrowser.open(url)
+            return 0
+        if not waited:
+            say("Social Toolkit is already starting in another window. It will open in your browser when it's "
+                "ready; you can close this window.")
+            waited = True
+        if time.time() >= deadline:
+            return 0
+        time.sleep(2)
+
+
+def quick_edit_off() -> None:
+    """Windows: stop a click in the black window from pausing the app.
+
+    With QuickEdit on (the old console's default), a click starts selecting text and anything written to the window
+    waits until the selection ends, so the app seems frozen until a key is pressed. Text can still be copied with
+    Mark in the window's right-click menu. Windows Terminal doesn't pause and ignores this.
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.windll.kernel32
+        k32.GetStdHandle.restype = wintypes.HANDLE
+        handle = k32.GetStdHandle(-10)  # the window's input
+        mode = wintypes.DWORD()
+        if k32.GetConsoleMode(handle, ctypes.byref(mode)):
+            k32.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)  # QuickEdit off; 0x80 makes it stick
+    except Exception:  # noqa: BLE001 - no console (started some other way): nothing to change
+        pass
+
+
 def main() -> int:
     os.chdir(ROOT)
     sys.path.insert(0, str(ROOT))
     no_browser = "--no-browser" in sys.argv
+    quick_edit_off()
 
-    existing = _local_get(f"http://127.0.0.1:{FIRST_PORT}/api/status")
-    if existing and existing.get("app") == "Social Toolkit":
-        say(f"Social Toolkit is already running at http://127.0.0.1:{FIRST_PORT}")
-        if not no_browser:
-            webbrowser.open(f"http://127.0.0.1:{FIRST_PORT}")
-        return 0
+    if not take_lock():
+        return wait_for_other(no_browser)
+    # This is the only copy started from this folder, so it doesn't look for a copy on the first port: one that
+    # answers there runs from another folder (an older version, say), and this one starts on the next free port.
 
     if "--skip-install" not in sys.argv:
         if not ensure_installed():
@@ -207,6 +380,7 @@ def main() -> int:
         say("No free port found to run the app on.")
         return 1
     url = f"http://127.0.0.1:{port}"
+    note_running(port, not no_browser)
 
     import uvicorn
     from toolkit.server import app

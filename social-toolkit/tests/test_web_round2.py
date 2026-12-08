@@ -214,3 +214,35 @@ def test_settings_post_accepts_the_page_body(client):
     assert r.status_code == 200, r.text
     assert r.json().get("gemini_listen", False) is False  # stored once the back end knows the setting
     assert json.loads(settings.SETTINGS_FILE.read_text(encoding="utf-8"))["describe_provider"] == "claude"
+
+
+def save_handler() -> str:
+    js = read("app.js")
+    start = js.index("$('#s-save').addEventListener('click'")
+    return js[start:js.index("\n  });", start)]
+
+
+def test_saving_settings_keeps_the_ai_picked_in_the_describe_tab():
+    """Save moves the Describe/Transcripts menus only when the saved default itself changed, so a key added
+    through the Describe tab's 'Open Settings' link doesn't switch the AI the user picked back to the default."""
+    code = save_handler()
+    assert "$('#v-provider').value = SETTINGS.describe_provider" not in code
+    assert re.search(r"if \(s\.describe_provider !== before\.describe_provider\) \$\('#v-provider'\)\.value", code)
+    assert re.search(r"if \(s\.describe_language !== before\.describe_language\) \$\('#v-language'\)\.value", code)
+    assert re.search(r"if \(s\.transcript_language !== before\.transcript_language\) \$\('#t-lang'\)\.value", code)
+    assert code.index("const before = SETTINGS") < code.index("api.post('/api/settings'")
+
+
+def test_narrow_windows_fit_download_rows_and_settings():
+    """At phone width the Download tab's buttons wrap under the file name as one group, and a long menu
+    option in Settings can't widen the page."""
+    js, css = read("app.js"), read("style.css")
+    row = js[js.index("h('div', { class: 'file saved-file' }"):]
+    group = row[row.index("h('span', { class: 'file-actions' }"):row.index("'Save copy')")]
+    assert "'Open'" in group and "'Show in folder'" in group and "?download=1" in group
+    assert re.search(r"\.saved-file \{[^}]*flex-wrap: wrap", css)
+    assert re.search(r"\.saved-file \.name \{[^}]*flex: 1 1 \d+px", css)
+    assert re.search(r"\.file-actions \{[^}]*flex-wrap: wrap[^}]*margin-left: auto", css)
+    shrink = re.search(r"([^\n{}]*)\{ grid-template-columns: minmax\(0, 1fr\); \}", css).group(1)
+    for selector in (".panel", ".files", ".settings-grid", ".setting"):
+        assert selector in [s.strip() for s in shrink.split(",")]

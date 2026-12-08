@@ -4,7 +4,8 @@ For each moment: the shot and setting, what happens, every person's appearance a
 all on-screen text, the editing, and what is said. Steps:
   1. get the video (download a link, or use an uploaded file)
   2. get what is said (the site's captions, else AI transcription)
-  3. take still frames: regularly and at every cut, and measure the sound (music, silence, loud moments)
+  3. take still frames: regularly and at every cut, read the text in them (OCR, when installed), and measure
+     the sound (music, silence, loud moments)
   4. show the frames and the transcript to an AI vision model, a part of the video at a time
   5. ask for an overall summary, then save .txt / .md / .json / .srt files and the frames
 With "No AI", steps 4-5 are skipped: you get the frames on a timeline with the transcript.
@@ -28,13 +29,13 @@ from pathlib import Path
 
 import yt_dlp
 
-from . import captions, settings, sounds, transcripts, uploads, vision, whisper_engine
+from . import captions, ocr, settings, sounds, transcripts, uploads, vision, whisper_engine
 from . import frames as framelib
 from .downloader import file_entry
 from .errors import ToolkitError, friendly
 from .jobs import JobCancelled
 from .platforms import PLATFORM_NAMES, classify
-from .ytdlp_utils import ffmpeg_path, first_media_entry, make_ydl, meta_from_info, platform_from_info
+from .ytdlp_utils import ffmpeg_path, first_media_entry, meta_from_info, open_link, platform_from_info
 
 MAX_TOKENS = 32000
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # no console window pops up for ffmpeg on Windows
@@ -80,7 +81,10 @@ already has it.
 brands, maps, charts, screens.
 - on_screen_text: all readable text exactly as written, in reading order: captions and subtitles, titles, \
 labels, numbers, watermarks, usernames, app or website text, signs, text on clothing or products. Separate \
-pieces with " | ". Write [unclear] for text you can't read fully.
+pieces with " | ". Write [unclear] for text you can't read fully. Some frames come with the text an OCR program \
+read in them: use it to copy on-screen text exactly (spelling, numbers, prices, @handles, dates). It can miss \
+stylized or tiny text and can be wrong for non-Latin scripts; when it clearly disagrees with the picture, write \
+what you see.
 - editing: cuts and transitions, zooms, pans, slow motion, split screen, picture-in-picture, overlays, stickers, \
 emojis, arrows, highlights, filters, borders, progress bars, b-roll.
 - sound: music (mood, tempo, instruments, vocals), sound effects, silence, and how the words are spoken (tone, \
@@ -263,6 +267,8 @@ def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
 
     def hook(d):
         job.check_cancel()
+        if transcripts.is_caption_download(d):
+            return
         if d.get("status") == "downloading":
             lo, hi, what = _stream_share(d.get("info_dict") or {})
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
@@ -283,11 +289,7 @@ def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
     notes: list[str] = []
     transcript = None
     part.update(0.0, "Reading the video page…")
-    with make_ydl(extra) as ydl:
-        try:
-            info = ydl.extract_info(url, download=False)
-        except yt_dlp.utils.DownloadError as exc:
-            raise ToolkitError(*friendly(exc)) from exc
+    with open_link(url, extra, notes=notes) as (ydl, info):
         job.check_cancel()
         entry = first_media_entry(info)
         transcripts.refuse_live(entry, "described")
@@ -335,7 +337,7 @@ def _site_captions(job, ydl, url, link, entry, platform, lang, workdir) -> dict 
         return None
     track, code, kind = picked
     try:
-        raw = transcripts.read_track(ydl, track, workdir)
+        raw = transcripts.read_track(ydl, track, workdir, entry)
         parsed = captions.parse_any(raw, track.get("ext"))
         segments = captions.clean_segments(parsed)
     except JobCancelled:
@@ -401,6 +403,32 @@ def _attach_sounds(moments: list[dict], cues: list[dict]) -> None:
             if c["end"] > m["start"] and c["start"] < max(m["end"], m["start"] + 0.1) and c["label"] not in names:
                 names.append(c["label"])
         m["sound"] = "; ".join(names)
+
+
+def _read_on_screen_text(job, frames: list[dict], detail: str, duration: float | None, no_ai: bool,
+                         notes: list[str]) -> list[dict] | None:
+    """Read the text in every frame with OCR (into frame["ocr"]) and return it as a timeline.
+
+    None when the text reader isn't installed or failed: then the AI reads the text by itself.
+    """
+    if not ocr.available():
+        if no_ai:
+            notes.append("On-screen text wasn't read: the text reader isn't installed on this computer. Running "
+                         "the Start file again tries to install it.")
+        return None
+    try:
+        # At Maximum detail (a frame every half second) about one frame a second is read, plus every cut.
+        ocr.read_frames(frames, job, (0.48, 0.5), min_gap=0.9 if detail == "max" else 0.0)
+    except JobCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the pictures and words matter more
+        for fr in frames:
+            fr.pop("ocr", None)
+        message, _ = friendly(exc)
+        notes.append(f"The on-screen text reader failed ({message}), so "
+                     + ("on-screen text is missing." if no_ai else "the AI read the on-screen text by itself."))
+        return None
+    return ocr.text_track(frames, duration)
 
 
 # --------------------------------------------------------------------------- 4. the AI pass
@@ -556,6 +584,9 @@ def _batch_parts(run: _Run, batch, first_index: int, part_no: int, span, audio: 
     for i, fr in enumerate(batch):
         parts.append(("text", f"Frame {first_index + i} at {clock(fr['t'])} ({fr['t']:.1f} s)"
                               + (" – new shot" if fr.get("cut") else "")))
+        hint = _ocr_hint(fr, batch[i - 1] if i else None)
+        if hint:
+            parts.append(("text", hint))
         with open(fr["path"], "rb") as fh:
             parts.append(("image", fh.read()))
     clip = _audio_clip(run.audio_path, span) if audio and run.audio_path else None
@@ -565,6 +596,16 @@ def _batch_parts(run: _Run, batch, first_index: int, part_no: int, span, audio: 
                               "song lyrics)."))
         parts.append(("audio", clip))
     return parts
+
+
+def _ocr_hint(fr: dict, before: dict | None) -> str | None:
+    """The text OCR read in this frame, to go with its picture (shorter when it's the same as the frame before)."""
+    lines = fr.get("ocr")
+    if not lines:
+        return None
+    if before is not None and before.get("ocr") == lines:
+        return "Text read by OCR in this frame: the same as in the frame before."
+    return "Text read by OCR in this frame: " + " | ".join(f'"{line}"' for line in lines)
 
 
 def _soundtrack(path: str, workdir: str) -> str | None:
@@ -924,6 +965,9 @@ def to_text(r: dict, markdown: bool = False) -> str:
     if r.get("sounds"):
         out.append(heading("Sounds measured in the audio"))
         out += [f"{bullet}{tc(x['start'])}–{tc(x['end'])} {t(x['label'])}" for x in r["sounds"]] + [""]
+    if r.get("on_screen_text"):
+        out.append(heading("On-screen text (read by OCR)"))
+        out += [f"{bullet}{tc(x['start'])}–{tc(x['end'])} {t(x['text'])}" for x in r["on_screen_text"]] + [""]
     out.append(heading("Timeline"))
     out.append("")
     for m in r["moments"]:
@@ -1114,8 +1158,10 @@ def run(job) -> dict:
         sound_cues = sorted(sound_cues + sounds.from_captions((transcript or {}).get("sound_tags")),
                             key=lambda c: (c["start"], c["end"]))
         job.update(0.46, "Taking frames from the video…")
-        frame_list, plan = framelib.extract(video_path, frame_dir, duration, detail, job, (0.46, 0.5),
-                                            hdr=bool(info.get("hdr")), skip_same=True)
+        read_text = ocr.available()
+        frame_list, plan = framelib.extract(video_path, frame_dir, duration, detail, job,
+                                            (0.46, 0.48 if read_text else 0.5), hdr=bool(info.get("hdr")),
+                                            skip_same=True)
         if not duration:
             duration = frame_list[-1]["t"] + plan["interval"]
         if plan.get("same_skipped"):
@@ -1131,11 +1177,13 @@ def run(job) -> dict:
         elif plan["found"] > len(frame_list):
             notes.append(f"{plan['found']} frames were found; {len(frame_list)} spread over the whole video were "
                          f"used to stay within the {level_name} limit.{more}")
+        text_track = _read_on_screen_text(job, frame_list, detail, duration, provider is None, notes)
 
         summary = None
         run_info = None
         if provider is None:
-            moments = [{"first_frame": i + 1, **{k: "" for k, _ in FIELDS}} for i in range(len(frame_list))]
+            moments = [{"first_frame": i + 1, **{k: "" for k, _ in FIELDS},
+                        "on_screen_text": " | ".join(fr.get("ocr") or [])} for i, fr in enumerate(frame_list)]
             described_by = "No AI (frames and transcript only)"
         else:
             run_info = _Run(provider, len(frame_list), len(_batches(frame_list, provider.batch_frames)), duration,
@@ -1170,7 +1218,8 @@ def run(job) -> dict:
             frame_urls.append(file_entry(str(target), base)["url"])
         for i, m in enumerate(moments):
             last = moments[i + 1]["first_frame"] - 1 if i + 1 < len(moments) else len(frame_list)
-            m["frames"] = [{"url": frame_urls[n - 1], "t": frame_list[n - 1]["t"]}
+            m["frames"] = [{"url": frame_urls[n - 1], "t": frame_list[n - 1]["t"],
+                            **({"ocr": frame_list[n - 1]["ocr"]} if "ocr" in frame_list[n - 1] else {})}
                            for n in range(m["first_frame"], last + 1)]
             m.pop("first_frame", None)
             m["missing"] = bool(m.pop("_missing", False))
@@ -1211,6 +1260,7 @@ def run(job) -> dict:
             "cuts": plan.get("cuts"),
             "frame_interval": plan["interval"],
             "sounds": sound_cues,
+            "on_screen_text": text_track,  # read by OCR: [{start, end, text}], or None when it wasn't read
             "moments": moments,
             "transcript": ({"source": transcript["source"], "language": transcript.get("language"),
                             "segments": segments} if transcript else None),

@@ -6,12 +6,10 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
-import yt_dlp
-
 from . import settings
-from .errors import ToolkitError, friendly
+from .errors import ToolkitError
 from .platforms import PLATFORM_NAMES, classify
-from .ytdlp_utils import make_ydl, platform_from_info
+from .ytdlp_utils import open_link, platform_from_info
 
 # Each preset: (format, format_sort, audio_codec_or_None)
 # H.264 MP4 is preferred because it opens everywhere (Windows, Mac, CapCut, Premiere, phones).
@@ -93,6 +91,8 @@ def run(job) -> dict:
     settings.ensure_dirs()
     finished: list[str] = []
     state = {"item": 0, "title": ""}
+    # YouTube allows a guest about 300 videos an hour, then blocks for up to an hour: pause between videos.
+    paced = allow_playlist and link.platform == "youtube"
 
     def progress_hook(d):
         job.check_cancel()
@@ -134,7 +134,10 @@ def run(job) -> dict:
         finished.append(filename)
         if allow_playlist:
             state["item"] += 1
-            job.update(min(0.98, state["item"] / max_items), f"Downloaded {state['item']} file(s)…")
+            stage = f"Downloaded {state['item']} file(s)…"
+            if paced:
+                stage += " pausing a few seconds between videos so YouTube doesn't block this computer"
+            job.update(min(0.98, state["item"] / max_items), stage)
 
     extra = {
         "format": fmt,
@@ -158,24 +161,21 @@ def run(job) -> dict:
         extra["merge_output_format"] = "mp4"
     if allow_playlist:
         extra["playlistend"] = max_items
+    if paced:  # yt-dlp's advice for many YouTube videos: 5-10 s between downloads
+        extra.update(sleep_interval_requests=0.75, sleep_interval=5, max_sleep_interval=10)
     if opts.get("thumbnail"):
         extra["writethumbnail"] = True
         extra["postprocessors"].append({"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"})
 
     job.update(0.01, "Reading the page…")
-    errors: list[str] = []
-    try:
-        with make_ydl(extra) as ydl:
-            errors = getattr(ydl.params.get("logger"), "errors", errors)
-            info = ydl.extract_info(job.url, download=True)
-    except yt_dlp.utils.DownloadError as exc:
-        raise ToolkitError(*friendly(exc)) from exc
-    if not finished and (info is None or errors):
-        # With whole playlists allowed, yt-dlp logs errors instead of raising; show the real reason.
-        if errors:
-            message, hint = friendly(yt_dlp.utils.DownloadError(errors[-1]))
-            raise ToolkitError(message, hint)
-        raise ToolkitError("Nothing could be downloaded from this link.")
+    notes: list[str] = []
+
+    def got_something(ydl, info) -> bool:
+        # With whole playlists allowed, yt-dlp logs errors instead of raising; open_link shows the last one.
+        return bool(finished) or (info is not None and not ydl.params["logger"].errors)
+
+    with open_link(job.url, extra, download=True, notes=notes, done=got_something) as (_ydl, info):
+        pass
 
     files, seen = [], set()
     for path in finished:
@@ -205,4 +205,5 @@ def run(job) -> dict:
         "quality": quality,
         "folder": str(out_dir),
         "files": files,
+        "notes": notes,
     }

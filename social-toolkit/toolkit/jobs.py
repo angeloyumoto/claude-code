@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import threading
 import time
-import traceback
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
-from .errors import friendly
+from . import applog, settings
+from .errors import SITE_CHANGED_HINT, friendly
+from .ytdlp_utils import explain_login_trouble
 
 MAX_KEPT_JOBS = 300
 
@@ -74,6 +75,17 @@ class Job:
         }
 
 
+def _better_hint(job: Job) -> str | None:
+    """Make the hint fit this computer: a login that's set but not enough, or a site that changed."""
+    try:
+        if job.hint == SITE_CHANGED_HINT:  # the launcher checks for an engine update on the next start
+            settings.ensure_dirs()
+            (settings.DATA_DIR / "update-engine-now").touch()
+        return explain_login_trouble(job.url, job.hint)
+    except Exception:  # noqa: BLE001 - the error itself must still reach the page
+        return job.hint
+
+
 class JobManager:
     def __init__(self, max_workers: int = 3):
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="job")
@@ -122,8 +134,12 @@ class JobManager:
                 job.update(stage="Cancelled")
             else:
                 job.error, job.hint = friendly(exc)
+                job.hint = _better_hint(job)
+                # The details go to data/logs/app.log (a long traceback in the black window helps nobody there),
+                # before the job shows as failed, so whoever sees that finds the log written
+                applog.exception(f"[job {job.id}] {job.kind} failed for {job.url}")
+                print(f"[job {job.id}] {job.kind} failed: {job.error}", flush=True)
                 job.status = "error"
                 job.update(stage="Failed")
-                print(f"[job {job.id}] {job.kind} failed for {job.url}:\n{traceback.format_exc()}")
         finally:
             job.finished = time.time()

@@ -14,18 +14,40 @@ import tempfile
 
 import requests
 import yt_dlp
+from yt_dlp.networking import Request
 
 from . import captions, reddit, settings, uploads, whisper_engine
 from .errors import ToolkitError, friendly
 from .jobs import JobCancelled
 from .platforms import BROWSER_UA, PLATFORM_NAMES, classify
-from .ytdlp_utils import first_media_entry, make_ydl, meta_from_info, platform_from_info
+from .ytdlp_utils import first_media_entry, meta_from_info, open_link, platform_from_info
 
 PROFILE_KINDS = ("channel", "playlist", "subreddit", "reddit_user")
 
 
 class NoCaptions(Exception):
     pass
+
+
+class TranslationRefused(Exception):
+    """YouTube wouldn't hand over its translated captions (it limits them far more than the originals)."""
+
+
+def _is_english(lang: str) -> bool:
+    return lang.split("-")[0].lower() == "en"
+
+
+def original_language_note(language: str) -> str:
+    return (f"YouTube wouldn't translate the captions right now (it limits translated captions heavily), so "
+            f"they're in the original language ({language}). AI transcription can only translate into English.")
+
+
+class _TimeoutSession(requests.Session):
+    """youtube-transcript-api sends its requests without a time limit; a stalled connection would hang the job."""
+
+    def request(self, method, url, **kwargs):
+        kwargs.setdefault("timeout", (10, 30))
+        return super().request(method, url, **kwargs)
 
 
 def run(job) -> dict:
@@ -53,6 +75,8 @@ def run(job) -> dict:
             raise
         except NoCaptions:
             note = "This video has no YouTube captions, so it was transcribed another way."
+        except TranslationRefused:
+            note = "YouTube wouldn't translate the captions, so the audio was translated into English by AI."
         except Exception as exc:  # noqa: BLE001 - fall back to yt-dlp / AI
             name = type(exc).__name__
             if name in ("RequestBlocked", "IpBlocked"):
@@ -60,6 +84,8 @@ def run(job) -> dict:
             else:
                 note = "YouTube's caption service didn't work for this video, so a backup method was used."
         result = media_transcript(job, job.url, lang, translate, False, "youtube")
+        if note.endswith("by AI.") and "captions" in result["source"].lower():
+            note = "YouTube's caption service wouldn't translate the captions, so they were fetched another way."
         result["notes"].insert(0, note)
         return result
 
@@ -119,7 +145,9 @@ def youtube_captions(job, url: str, video_id: str, lang: str, translate: bool) -
 
     job.update(0.1, "Fetching YouTube captions…")
     proxy = settings.load().get("proxy")
-    api = YouTubeTranscriptApi(proxy_config=GenericProxyConfig(http_url=proxy, https_url=proxy) if proxy else None)
+    # A new session each time: the library's client isn't thread-safe, and jobs run side by side.
+    api = YouTubeTranscriptApi(proxy_config=GenericProxyConfig(http_url=proxy, https_url=proxy) if proxy else None,
+                               http_client=_TimeoutSession())
     try:
         available = list(api.list(video_id))
     except (TranscriptsDisabled, NoTranscriptFound) as exc:
@@ -149,7 +177,17 @@ def youtube_captions(job, url: str, video_id: str, lang: str, translate: bool) -
             translated = True
 
     job.update(0.5, "Downloading captions…")
-    fetched = pick.fetch()
+    refused_note = None
+    try:
+        fetched = pick.fetch()
+    except Exception as exc:  # noqa: BLE001 - YouTube refuses translated captions far more often (HTTP 429)
+        if not translated:
+            raise
+        if _is_english(lang):  # AI transcription can translate the audio into English instead
+            raise TranslationRefused() from exc
+        fetched = base.fetch()  # the original language isn't limited the same way
+        translated = False
+        refused_note = original_language_note(fetched.language)
     raw = [{"start": s.start, "end": s.start + s.duration, "text": s.text} for s in fetched.snippets]
     segments = captions.clean_segments(raw)
     if not segments:
@@ -160,7 +198,9 @@ def youtube_captions(job, url: str, video_id: str, lang: str, translate: bool) -
     if translated:
         source += ", translated by YouTube"
     notes = []
-    if not translated and not captions.lang_matches(fetched.language_code, lang):
+    if refused_note:
+        notes.append(refused_note)
+    elif not translated and not captions.lang_matches(fetched.language_code, lang):
         notes.append(f"No captions in your language; showing the original ({fetched.language}).")
     result = build_result(url, "youtube", meta, segments, source, fetched.language_code, notes)
     result["sound_tags"] = captions.sound_tags(raw)  # [Music] and the like, for describing the video
@@ -171,6 +211,12 @@ def youtube_captions(job, url: str, video_id: str, lang: str, translate: bool) -
 
 _SUB_EXT_ORDER = ("json3", "vtt", "srt", "json")
 _SKIP_SUB_LANGS = {"live_chat", "danmaku", "rechat", "comments"}
+_CAPTION_EXTS = ("json3", "vtt", "srv1", "srv2", "srv3", "ttml", "srt", "json")
+
+
+def is_caption_download(d: dict) -> bool:
+    """True when a yt-dlp progress report is about a caption file, not the video or its sound."""
+    return ((d.get("info_dict") or {}).get("ext") or "").lower() in _CAPTION_EXTS
 
 
 def _is_hls(track: dict) -> bool:
@@ -187,32 +233,77 @@ def _best_format(tracks: list[dict]) -> dict | None:
     return None
 
 
-def read_track(ydl, track: dict, workdir: str) -> str:
-    """The text of a caption track; HLS tracks are downloaded and joined by yt-dlp."""
+def read_track(ydl, track: dict, workdir: str, entry: dict | None = None) -> str:
+    """The text of a caption track, fetched the way yt-dlp itself does.
+
+    That means the video's own headers and, for YouTube, a browser-like connection (yt-dlp's fix for YouTube
+    answering caption requests with "too many requests"). HLS tracks are downloaded and joined by yt-dlp.
+    """
     if track.get("data"):
         return track["data"]
-    if _is_hls(track):
-        folder = os.path.join(workdir, "captions")  # kept out of workdir itself, where the audio goes
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, "captions." + (track.get("ext") or "vtt"))
-        info = {**track, "protocol": track.get("protocol") or "m3u8_native"}
-        info.setdefault("http_headers", {})
+    headers = track.get("http_headers") or (entry or {}).get("http_headers")
+    info = {**track, "http_headers": headers}  # None: yt-dlp fills in its usual ones
+    hls = _is_hls(track)
+    if hls:
+        info["protocol"] = track.get("protocol") or "m3u8_native"
+    folder = os.path.join(workdir, "captions")  # kept out of workdir itself, where the audio goes
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "captions." + (track.get("ext") or "vtt"))
+    try:
+        if os.path.exists(path):  # yt-dlp would take an old file for this one, already downloaded
+            os.remove(path)
         ydl.dl(path, info, subtitle=True)
         with open(path, encoding="utf-8", errors="replace") as fh:
             return fh.read()
-    return ydl.urlopen(track["url"]).read().decode("utf-8", "replace")
+    except JobCancelled:
+        raise
+    except Exception:  # noqa: BLE001 - the browser-like connection fails on some networks (yt-dlp issue 18198)
+        if hls:
+            raise
+    return ydl.urlopen(Request(track["url"], headers=headers or {})).read().decode("utf-8", "replace")
+
+
+def _read_segments(ydl, track: dict, workdir: str, entry: dict) -> list[dict]:
+    """A caption track as clean segments; [] when it can't be read."""
+    try:
+        raw = read_track(ydl, track, workdir, entry)
+        return captions.clean_segments(captions.parse_any(raw, track.get("ext")))
+    except JobCancelled:
+        raise
+    except Exception:  # noqa: BLE001 - the caller falls back to AI transcription
+        return []
+
+
+def _caption_tracks(info: dict) -> tuple[dict, dict]:
+    manual = {k: v for k, v in (info.get("subtitles") or {}).items() if v and k not in _SKIP_SUB_LANGS}
+    auto = {k: v for k, v in (info.get("automatic_captions") or {}).items() if v and k not in _SKIP_SUB_LANGS}
+    return manual, auto
+
+
+def _first_track(tracks: dict, test, kind):
+    for code, lst in tracks.items():
+        if test(code) and (fmt := _best_format(lst)):
+            return fmt, code, kind
+    return None
+
+
+def _spoken_languages(auto: dict) -> list[str]:
+    """The spoken language, from the auto track YouTube marks as the original (es-orig)."""
+    return [c[:-5] for c in auto if c.lower().endswith("-orig")]
+
+
+def pick_original(info: dict):
+    """The captions in the spoken language (the creator's own first), untranslated; like pick_subtitle."""
+    manual, auto = _caption_tracks(info)
+    spoken = _spoken_languages(auto)
+    return (_first_track(manual, lambda c: any(captions.lang_matches(c, s.split("-")[0]) for s in spoken), "manual")
+            or _first_track(auto, lambda c: c.lower().endswith("-orig"), "auto"))
 
 
 def pick_subtitle(info: dict, lang: str, translate: bool):
     """Choose the best caption track. Returns (track, language_code, 'manual'|'auto') or None."""
-    manual = {k: v for k, v in (info.get("subtitles") or {}).items() if v and k not in _SKIP_SUB_LANGS}
-    auto = {k: v for k, v in (info.get("automatic_captions") or {}).items() if v and k not in _SKIP_SUB_LANGS}
-
-    def first(tracks: dict, test, kind):
-        for code, lst in tracks.items():
-            if test(code) and (fmt := _best_format(lst)):
-                return fmt, code, kind
-        return None
+    manual, auto = _caption_tracks(info)
+    first = _first_track
 
     def same_lang(code):
         return captions.lang_matches(code, lang)
@@ -226,8 +317,7 @@ def pick_subtitle(info: dict, lang: str, translate: bool):
     def any_code(code):
         return True
 
-    # The spoken language, from the auto track YouTube marks as the original (es-orig)
-    spoken = [c[:-5] for c in auto if c.lower().endswith("-orig")]
+    spoken = _spoken_languages(auto)
 
     def manual_spoken(code):
         return any(captions.lang_matches(code, s.split("-")[0]) for s in spoken)
@@ -270,6 +360,8 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
 
     def hook(d):
         job.check_cancel()
+        if is_caption_download(d):
+            return
         if d.get("status") == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
             if total:
@@ -285,17 +377,13 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
         "progress_hooks": [hook],
         "overwrites": True,
     }
+    notes: list[str] = []
     try:
-        with make_ydl(extra) as ydl:
-            try:
-                info = ydl.extract_info(url, download=False)
-            except yt_dlp.utils.DownloadError as exc:
-                raise ToolkitError(*friendly(exc)) from exc
+        with open_link(url, extra, notes=notes) as (ydl, info):
             job.check_cancel()
             entry = first_media_entry(info)
             meta = meta_from_info(entry)
             platform = platform_from_info(entry, platform)
-            notes = []
             if len([e for e in (info.get("entries") or []) if e]) > 1:
                 notes.append("This post has several videos; the first one was transcribed.")
 
@@ -304,15 +392,21 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
                 if picked:
                     track, code, kind = picked
                     job.update(at(0.2), "Downloading captions…")
-                    try:
-                        raw = read_track(ydl, track, workdir)
-                        segments = captions.clean_segments(captions.parse_any(raw, track.get("ext")))
-                    except Exception:  # noqa: BLE001 - fall through to AI transcription
-                        segments = []
+                    segments = _read_segments(ydl, track, workdir, entry)
+                    original = None
+                    if (not segments and translate and not _is_english(lang)
+                            and "tlang=" in str(track.get("url") or "") and (original := pick_original(entry))):
+                        # YouTube limits translated captions; the original ones beat AI that can't translate.
+                        track, code, kind = original
+                        segments = _read_segments(ydl, track, workdir, entry)
+                        if segments:
+                            language = str(track.get("name") or code).replace(" (Original)", "")
+                            notes.append(original_language_note(language))
                     if segments:
                         name = PLATFORM_NAMES.get(platform, "Site")
                         source = f"{name} captions" + (" (auto-generated)" if kind == "auto" else "")
-                        if not captions.lang_matches(code, lang) and not code.lower().endswith("-orig"):
+                        if (not original and not captions.lang_matches(code, lang)
+                                and not code.lower().endswith("-orig")):
                             notes.append(f"Captions are in '{code}'.")
                         return build_result(url, platform, meta, segments, source, code.replace("-orig", ""), notes)
 
