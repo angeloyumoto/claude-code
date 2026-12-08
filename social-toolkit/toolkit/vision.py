@@ -9,12 +9,14 @@ from __future__ import annotations
 import base64
 import json
 import re
+import threading
 import time
 
 import requests
 
 from . import settings
 from .errors import ToolkitError
+from .jobs import JobCancelled
 
 # Claude models offered in Settings: label, $ per million input tokens, $ per million output tokens.
 CLAUDE_MODELS = {
@@ -27,6 +29,10 @@ CLAUDE_PRICES = {
     "claude-opus-5-5": (4.00, 20.00, 0.20),
     "claude-sonnet-5-5": (2.00, 10.00, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
+    # Models a declined request can be handed to (server-side fallback); never offered as a choice.
+    "claude-opus-5": (5.00, 25.00, 0.50),
+    "claude-opus-4-8": (5.00, 25.00, 0.50),
+    "claude-sonnet-5": (2.00, 10.00, 0.20),
 }
 HAIKU_LONG_PROMPT = 100_000  # Haiku 5.5 costs more when one request's prompt is longer than this
 HAIKU_LONG_PRICES = (0.50, 2.50, 0.05)
@@ -66,7 +72,10 @@ def _parse(text: str, used: dict) -> dict:
 
 def claude_request_cost(answered_by: str, requested: str, used: dict, one_request: bool = True) -> float:
     """Dollars for one request, at the prices of the model that answered (it can differ after a fallback)."""
-    model = next((m for m in CLAUDE_PRICES if answered_by == m or str(answered_by).startswith(m + "-")), None)
+    # The exact name, or the name with a date after it (claude-opus-5-20261001). A plain "starts with"
+    # would price claude-opus-5-5 as claude-opus-5.
+    name = re.sub(r"-\d{8}$", "", str(answered_by or ""))
+    model = name if name in CLAUDE_PRICES else None
     if model is None:  # a model this app has no prices for: count it at the chosen model's prices
         model = requested if requested in CLAUDE_PRICES else "claude-opus-5-5"
     price_in, price_out, price_read = CLAUDE_PRICES[model]
@@ -156,9 +165,16 @@ class ClaudeProvider(Provider):
         kwargs: dict = {"max_retries": 3, "timeout": 900.0}
         if self.api_key:
             kwargs["api_key"] = self.api_key
-        proxy = settings.load().get("proxy") or ""
+        proxy = (settings.load().get("proxy") or "").strip()
         if proxy:
-            kwargs["http_client"] = anthropic.DefaultHttpxClient(proxy=proxy)
+            if "://" not in proxy:
+                proxy = "http://" + proxy  # what the other parts of the app assume too
+            try:
+                kwargs["http_client"] = anthropic.DefaultHttpxClient(proxy=proxy)
+            except (ValueError, ImportError) as exc:  # e.g. socks5:// needs an extra package
+                raise ToolkitError("The proxy in Settings can't be used for Claude.",
+                                   "Use an address like http://host:port. SOCKS proxies don't work for the AI "
+                                   "providers.") from exc
         try:
             # With no key saved, the SDK still finds ANTHROPIC_API_KEY or an `ant auth login` sign-in.
             return anthropic, anthropic.Anthropic(**kwargs)
@@ -220,17 +236,15 @@ class ClaudeProvider(Provider):
                     continue
                 raise ToolkitError("Couldn't reach Claude (api.anthropic.com).",
                                    "Check your internet connection, or the proxy in Settings.") from exc
+            except AssertionError as exc:  # the stream ended before the answer began (a proxy or filter cut it)
+                if attempt < 1:
+                    attempt += 1
+                    _wait_again(job, 10)
+                    continue
+                raise ToolkitError("Claude's answer was cut off on the way.",
+                                   "Check your internet connection or the proxy in Settings, then try again.") from exc
 
-        usage = message.usage
-        used = {
-            "input_tokens": (usage.input_tokens or 0) + (getattr(usage, "cache_creation_input_tokens", 0) or 0)
-            + (getattr(usage, "cache_read_input_tokens", 0) or 0),
-            "output_tokens": usage.output_tokens or 0,
-            "cache_write_tokens": getattr(usage, "cache_creation_input_tokens", 0) or 0,
-            "cache_read_tokens": getattr(usage, "cache_read_input_tokens", 0) or 0,
-            "model": message.model,
-        }
-        used["cost_usd"] = claude_request_cost(message.model, self.model, used)
+        used = _claude_usage(message, self.model)
         if message.stop_reason == "refusal":
             details = getattr(message, "stop_details", None)
             raise _failed(Declined(getattr(details, "category", None) or "safety"), used)
@@ -246,6 +260,34 @@ class ClaudeProvider(Provider):
         if usage.get("cost_usd") is not None:  # added up request by request
             return usage["cost_usd"]
         return claude_request_cost(self.model, self.model, usage, one_request=False)
+
+
+def _tokens(u) -> dict:
+    write = getattr(u, "cache_creation_input_tokens", 0) or 0
+    read = getattr(u, "cache_read_input_tokens", 0) or 0
+    return {"input_tokens": (getattr(u, "input_tokens", 0) or 0) + write + read,
+            "output_tokens": getattr(u, "output_tokens", 0) or 0,
+            "cache_write_tokens": write, "cache_read_tokens": read}
+
+
+def _claude_usage(message, requested: str) -> dict:
+    """Tokens and dollars for one answer. After a server-side fallback the top-level usage covers only the
+    attempt that answered; the declined attempt is billed too, so every attempt is added at its own model's price."""
+    usage = message.usage
+    steps = [it for it in (getattr(usage, "iterations", None) or [])
+             if getattr(it, "type", "") in ("message", "fallback_message")]
+    if not any(getattr(it, "type", "") == "fallback_message" for it in steps):
+        used = {**_tokens(usage), "model": message.model}
+        used["cost_usd"] = claude_request_cost(message.model, requested, used)
+        return used
+    used = {"input_tokens": 0, "output_tokens": 0, "cache_write_tokens": 0, "cache_read_tokens": 0,
+            "model": message.model, "cost_usd": 0.0}
+    for it in steps:
+        part = _tokens(it)
+        for key, value in part.items():
+            used[key] += value
+        used["cost_usd"] += claude_request_cost(getattr(it, "model", None) or requested, requested, part)
+    return used
 
 
 def _wait_again(job, seconds: float) -> None:
@@ -302,8 +344,17 @@ def _post(url: str, label: str, job=None, retries: int = 4, **kwargs) -> request
         if job is not None:
             job.check_cancel()
         try:
-            r = requests.post(url, proxies=_proxies(), **kwargs)
-        except requests.ConnectionError as exc:
+            r = cancellable(lambda: requests.post(url, proxies=_proxies(), **kwargs), job)
+        except (requests.exceptions.ProxyError, requests.exceptions.SSLError) as exc:
+            raise ToolkitError(f"Couldn't reach {label}.", "Check your internet connection, or the proxy in "
+                               "Settings.") from exc
+        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError) as exc:
+            if attempt < min(retries, 2):  # a dropped connection: try again rather than lose the whole job
+                if job is not None:
+                    job.update(stage=f"Lost the connection to {label}, trying again…")
+                _sleep(delay, job)
+                delay = min(delay * 2, 60.0)
+                continue
             raise ToolkitError(f"Couldn't reach {label}.", "Check your internet connection, or the proxy in "
                                "Settings.") from exc
         except requests.Timeout as exc:
@@ -320,6 +371,32 @@ def _post(url: str, label: str, job=None, retries: int = 4, **kwargs) -> request
         _sleep(min(wait, 90.0), job)
         delay = min(delay * 2, 60.0)
     return r  # pragma: no cover - the loop always returns
+
+
+def cancellable(work, job, poll: float = 0.5):
+    """Run work() (a long request) on its own thread, so Cancel takes effect at once instead of after the answer.
+
+    A cancelled request is left to finish in the background; its answer is thrown away.
+    """
+    if job is None:
+        return work()
+    box: dict = {}
+
+    def run():
+        try:
+            box["value"] = work()
+        except BaseException as exc:  # noqa: BLE001 - handed back to the caller below
+            box["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    while thread.is_alive():
+        thread.join(poll)
+        if thread.is_alive():
+            job.check_cancel()
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 def _sleep(seconds: float, job=None) -> None:
@@ -373,6 +450,10 @@ def _raise_for(r: requests.Response, label: str, model: str, key_hint: str) -> N
         raise ToolkitError(f"{label} doesn't know the model '{model}'.",
                            "Check the model name in " + SETTINGS_HINT)
     if r.status_code == 429:
+        if re.search(r"limit:\s*0\b", r.text or ""):  # the model has no free use at all, not "used up"
+            raise ToolkitError(f"{label} doesn't let this key use '{model}' for free.",
+                               "Pick another model in " + SETTINGS_HINT + " (a Flash model works for free), "
+                               "or set up billing with " + label + ".")
         if "insufficient_quota" in (r.text or "").lower():
             raise ToolkitError(f"{label} says your account has no quota left: {msg}",
                                "Check your plan or billing with " + label + ".")
@@ -488,6 +569,11 @@ class OpenAIProvider(Provider):
         }
         r = _post(f"{self.base}/chat/completions", "OpenAI", job,
                   headers={"Authorization": f"Bearer {self.api_key}"}, json=body, timeout=600)
+        most = re.search(r"supports at most (\d+) completion tokens", r.text or "") if r.status_code == 400 else None
+        if most:  # an older model with a lower answer limit (gpt-4o: 16384): ask again within it
+            body["max_completion_tokens"] = int(most.group(1))
+            r = _post(f"{self.base}/chat/completions", "OpenAI", job,
+                      headers={"Authorization": f"Bearer {self.api_key}"}, json=body, timeout=600)
         _raise_for(r, "OpenAI", self.model, "Check the OpenAI key in " + SETTINGS_HINT)
         data = r.json()
         u = data.get("usage") or {}
@@ -541,7 +627,7 @@ class OllamaProvider(Provider):
             "options": {"num_ctx": 32768, "num_predict": max_tokens},
         }
         try:
-            r = requests.post(f"{self.base}/api/chat", json=body, timeout=3600)
+            r = cancellable(lambda: requests.post(f"{self.base}/api/chat", json=body, timeout=3600), job)
         except requests.ConnectionError as exc:
             raise ToolkitError(f"Ollama isn't running at {self.base}.",
                                "Install Ollama from ollama.com and start it, then download a vision model, "
