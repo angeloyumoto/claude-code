@@ -125,6 +125,7 @@ def parse_json(text: str) -> dict:
 class Provider:
     name = ""
     batch_frames = 20
+    hears_audio = False  # True when sound clips can be sent along with the pictures
 
     def __init__(self, model: str):
         self.model = model
@@ -483,6 +484,8 @@ class GeminiProvider(Provider):
     name = "gemini"
     batch_frames = BATCH_FRAMES["gemini"]
     base = "https://generativelanguage.googleapis.com/v1beta"
+    hears_audio = True  # takes sound clips in the same request as pictures
+    schema_rejected = False  # set when this model refuses responseJsonSchema
 
     def __init__(self, model: str, api_key: str):
         super().__init__(model)
@@ -501,17 +504,27 @@ class GeminiProvider(Provider):
         for kind, value in parts:
             if kind == "image":
                 gparts.append({"inlineData": {"mimeType": "image/jpeg", "data": _b64(value)}})
+            elif kind == "audio":
+                gparts.append({"inlineData": {"mimeType": "audio/mp3", "data": _b64(value)}})
             else:
                 gparts.append({"text": str(value)})
-        gparts.append({"text": _schema_instruction(schema)})
-        body = {
-            "systemInstruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": gparts}],
-            "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": max_tokens},
-        }
-        r = _post(f"{self.base}/models/{self.model}:generateContent", "Gemini", job,
-                  headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-                  json=body, timeout=600)
+        config = {"responseMimeType": "application/json", "maxOutputTokens": max_tokens}
+        while True:
+            # The answer is held to the schema when the model supports it; older models get it as instructions.
+            strict = not self.schema_rejected
+            body = {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": gparts if strict
+                              else gparts + [{"text": _schema_instruction(schema)}]}],
+                "generationConfig": {**config, "responseJsonSchema": schema} if strict else config,
+            }
+            r = _post(f"{self.base}/models/{self.model}:generateContent", "Gemini", job,
+                      headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
+                      json=body, timeout=600)
+            if strict and r.status_code == 400 and re.search(r"(?i)schema", _error_text(r)):
+                self.schema_rejected = True
+                continue
+            break
         _raise_for(r, "Gemini", self.model, "Check the Gemini key in " + SETTINGS_HINT)
         data = r.json()
         meta = data.get("usageMetadata") or {}

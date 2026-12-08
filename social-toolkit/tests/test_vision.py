@@ -513,15 +513,47 @@ def test_gemini_request_shape_and_answer(api, gemini):
     assert req["headers"]["x-goog-api-key"] == "AIzaTestKey" and "key=" not in req["path"]
     body = req["body"]
     assert body["systemInstruction"] == {"parts": [{"text": SYSTEM}]}
-    assert body["generationConfig"] == {"responseMimeType": "application/json", "maxOutputTokens": 1234}
+    # the answer is held to the schema by Gemini itself, so it isn't repeated as an instruction
+    assert body["generationConfig"] == {"responseMimeType": "application/json", "maxOutputTokens": 1234,
+                                        "responseJsonSchema": SCHEMA}
     [content] = body["contents"]
     assert content["role"] == "user"
     parts = content["parts"]
-    assert parts[:5] == [{"text": "Intro text"}, {"text": "Frame 1 at 00:00 (0.0 s)"},
-                         {"inlineData": {"mimeType": "image/jpeg", "data": b64(JPEG_1)}},
-                         {"text": "Frame 2 at 00:02 (2.0 s)"},
-                         {"inlineData": {"mimeType": "image/jpeg", "data": b64(JPEG_2)}}]
-    assert json.dumps(SCHEMA, separators=(",", ":")) in parts[5]["text"]  # the schema goes in as an instruction
+    assert parts == [{"text": "Intro text"}, {"text": "Frame 1 at 00:00 (0.0 s)"},
+                     {"inlineData": {"mimeType": "image/jpeg", "data": b64(JPEG_1)}},
+                     {"text": "Frame 2 at 00:02 (2.0 s)"},
+                     {"inlineData": {"mimeType": "image/jpeg", "data": b64(JPEG_2)}}]
+
+
+def test_gemini_model_without_schema_support_gets_it_as_instructions(api, gemini):
+    api.reply(400, {"error": {"code": 400, "message": "Invalid JSON payload received. Unknown name "
+                              "\"responseJsonSchema\" at 'generation_config': Cannot find field.",
+                              "status": "INVALID_ARGUMENT"}})
+    api.reply(body=gemini_answer([{"text": json.dumps(ANSWER)}]))
+    api.reply(body=gemini_answer([{"text": json.dumps(ANSWER)}]))
+    assert gemini.generate(SYSTEM, PARTS, SCHEMA, 99)[0] == ANSWER
+    assert gemini.generate(SYSTEM, PARTS, SCHEMA, 99)[0] == ANSWER  # remembered: no second refusal
+    strict, loose, again = (r["body"] for r in api.requests)
+    assert "responseJsonSchema" in strict["generationConfig"]
+    for body in (loose, again):
+        assert body["generationConfig"] == {"responseMimeType": "application/json", "maxOutputTokens": 99}
+        assert json.dumps(SCHEMA, separators=(",", ":")) in body["contents"][0]["parts"][-1]["text"]
+
+
+def test_gemini_other_bad_requests_are_not_retried(api, gemini):
+    api.reply(400, {"error": {"code": 400, "message": "Request contains an invalid argument.",
+                              "status": "INVALID_ARGUMENT"}})
+    with pytest.raises(ToolkitError):
+        gemini.generate(SYSTEM, PARTS, SCHEMA, 99)
+    assert len(api.requests) == 1
+
+
+def test_gemini_takes_sound_clips(api, gemini):
+    api.reply(body=gemini_answer([{"text": json.dumps(ANSWER)}]))
+    gemini.generate(SYSTEM, [("text", "Listen"), ("audio", b"ID3fake")], SCHEMA, 99)
+    parts = api.requests[0]["body"]["contents"][0]["parts"]
+    assert parts[1] == {"inlineData": {"mimeType": "audio/mp3", "data": b64(b"ID3fake")}}
+    assert vision.GeminiProvider.hears_audio and not vision.ClaudeProvider.hears_audio
 
 
 def test_gemini_thought_parts_are_skipped(api, gemini):

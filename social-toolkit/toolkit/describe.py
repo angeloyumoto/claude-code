@@ -4,7 +4,7 @@ For each moment: the shot and setting, what happens, every person's appearance a
 all on-screen text, the editing, and what is said. Steps:
   1. get the video (download a link, or use an uploaded file)
   2. get what is said (the site's captions, else AI transcription)
-  3. take still frames: every few seconds and at every cut
+  3. take still frames: regularly and at every cut, and measure the sound (music, silence, loud moments)
   4. show the frames and the transcript to an AI vision model, a part of the video at a time
   5. ask for an overall summary, then save .txt / .md / .json / .srt files and the frames
 With "No AI", steps 4-5 are skipped: you get the frames on a timeline with the transcript.
@@ -12,26 +12,34 @@ With "No AI", steps 4-5 are skipped: you get the frames on a timeline with the t
 
 from __future__ import annotations
 
+import bisect
+import csv
+import html
+import io
 import json
 import os
 import re
 import shutil
+import statistics
+import subprocess
 import tempfile
 import time
 from pathlib import Path
 
 import yt_dlp
 
-from . import captions, settings, transcripts, uploads, vision, whisper_engine
+from . import captions, settings, sounds, transcripts, uploads, vision, whisper_engine
 from . import frames as framelib
 from .downloader import file_entry
 from .errors import ToolkitError, friendly
 from .jobs import JobCancelled
 from .platforms import PLATFORM_NAMES, classify
-from .ytdlp_utils import first_media_entry, make_ydl, meta_from_info, platform_from_info
+from .ytdlp_utils import ffmpeg_path, first_media_entry, make_ydl, meta_from_info, platform_from_info
 
 MAX_TOKENS = 32000
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # no console window pops up for ffmpeg on Windows
 OUTPUT_FOLDER = "Video descriptions"
+DETAIL_NAMES = {"standard": "Standard", "high": "High", "max": "Maximum"}
 FIELDS = (  # (key, label) in the order they are shown and saved
     ("shot", "Shot"),
     ("action", "What happens"),
@@ -39,15 +47,18 @@ FIELDS = (  # (key, label) in the order they are shown and saved
     ("objects", "Items"),
     ("on_screen_text", "On-screen text"),
     ("editing", "Editing"),
+    ("sound", "Sound"),
 )
 
 SYSTEM_PROMPT = """You turn a video into a complete written description for a scriptwriter who needs to know \
 exactly what is on screen at every moment without watching it.
 
 You receive still frames from one part of the video, in time order. Each frame is labeled with its number and \
-timestamp. Frames were taken every few seconds and at every cut, so you can't see what happens between two \
-frames: describe what the frames show and don't invent motion or events you can't see. You also get what is said \
-during this part (from the transcript) and notes about earlier parts of the video.
+timestamp. Frames were taken at a regular spacing (given with the frames) and right after every cut, so you can't \
+see what happens between two frames: describe what the frames show and don't invent motion or events you can't see. A frame labeled "new \
+shot" comes right after a cut that was measured in the video. You also get what is said during this part (from \
+the transcript), any sounds measured in the audio, and notes about earlier parts of the video, including the \
+last moment before this part. Sometimes you also get the audio of this part itself.
 
 Group the frames into moments. Start a new moment whenever the shot changes (a cut, a new camera angle, a new \
 scene, a new graphic) or something important changes inside the shot (new on-screen text, a person enters or \
@@ -57,11 +68,14 @@ moment, so the moments cover the whole part with no gaps. Identify each moment b
 For every moment fill in every field. Be concrete: give exact colors, counts, brands, positions and sizes rather \
 than vague words. Write "none" when a field has nothing in it.
 - shot: the kind of shot and camera (close-up, medium, wide, overhead, handheld, screen recording, animation, \
-stock footage, slideshow, talking head...), the setting or location, lighting and main colors.
+stock footage, slideshow, talking head...), then the setting or location, lighting and main colors. When the \
+setting, lighting and colors are the same as in the moment before, say only the kind of shot and "same setting".
 - action: what happens and what changes across this moment's frames.
-- people: everyone visible, each with their label: approximate age range, gender presentation, skin tone, hair, \
-facial hair, eyes and glasses, makeup, clothing and accessories, facial expression and emotion, pose and gestures, \
-where they are in the frame and what they are doing.
+- people: everyone visible, by their label, with their facial expression and emotion, pose and gestures, where \
+they are in the frame and what they are doing. Describe a person's appearance (approximate age range, gender \
+presentation, skin tone, hair, facial hair, eyes and glasses, makeup, clothing and accessories) only the first \
+time they appear in the video or when it changes (other clothes, glasses on, a new prop); "People seen so far" \
+already has it.
 - objects: every notable item: products, food, vehicles, animals, furniture, devices, documents, props, logos and \
 brands, maps, charts, screens.
 - on_screen_text: all readable text exactly as written, in reading order: captions and subtitles, titles, \
@@ -69,6 +83,10 @@ labels, numbers, watermarks, usernames, app or website text, signs, text on clot
 pieces with " | ". Write [unclear] for text you can't read fully.
 - editing: cuts and transitions, zooms, pans, slow motion, split screen, picture-in-picture, overlays, stickers, \
 emojis, arrows, highlights, filters, borders, progress bars, b-roll.
+- sound: music (mood, tempo, instruments, vocals), sound effects, silence, and how the words are spoken (tone, \
+pace, emotion, emphasis). Use only the audio if you have it, the measured sounds, sound notes in the transcript \
+such as [Music], and how the transcript reads; never guess sounds from the pictures. Write "none" when nothing \
+is known about the sound.
 
 Never identify a person from their face or looks. Use a real name only if it is shown on screen or said in the \
 transcript, and then say where it came from, for example "Mark (named in the caption)". Otherwise use labels such \
@@ -76,8 +94,10 @@ as "Person A (man with a gray beard)". Use the same label for the same person th
 labels in "People seen so far".
 
 Also return "people": everyone visible in this part, with their label and a full description of their \
-appearance; and "summary": two or three sentences about what happens in this part, so the description of the \
-next part can continue the story.
+appearance; "summary": two or three sentences about what happens in this part, so the description of the next \
+part can continue the story; and "continues_previous_moment": true only when the first frame of this part is \
+not a new shot and shows the same shot and the same action as the last moment before this part, so the two \
+belong together (always false for the first part).
 
 Write all descriptions in {language}. Copy on-screen text exactly as written, in its original language."""
 
@@ -93,7 +113,14 @@ appear (timestamps in mm:ss).
 - settings: the places and backgrounds shown.
 - visual_style: camera work, editing pace, caption style (font, color, position, animation), colors, graphics \
 and effects.
-- key_moments: the most important moments, each with its time in seconds and what happens."""
+- key_moments: the most important moments, each with its time in seconds and what happens.
+- b_roll: every distinct kind of visual a video editor would need footage for (stock-style shots, locations, \
+objects, graphics, screen recordings), each with the time in seconds it first appears, what it shows, and 3 to 6 \
+search words to find similar stock footage (in English).
+- items: the main products, props, devices, vehicles and brands shown, each with the time in seconds it first \
+appears.
+- sound: the music, sound effects, silences and voice style across the video, as far as the material tells \
+("none" when nothing is known)."""
 
 MOMENT_SCHEMA = {
     "type": "object",
@@ -117,8 +144,9 @@ MOMENT_SCHEMA = {
             },
         },
         "summary": {"type": "string"},
+        "continues_previous_moment": {"type": "boolean"},
     },
-    "required": ["moments", "people", "summary"],
+    "required": ["moments", "people", "summary", "continues_previous_moment"],
     "additionalProperties": False,
 }
 
@@ -139,8 +167,29 @@ SUMMARY_SCHEMA = {
                 "additionalProperties": False,
             },
         },
+        "b_roll": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"time": {"type": "number"}, "shows": {"type": "string"},
+                               "search_terms": {"type": "string"}},
+                "required": ["time", "shows", "search_terms"],
+                "additionalProperties": False,
+            },
+        },
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"time": {"type": "number"}, "item": {"type": "string"}},
+                "required": ["time", "item"],
+                "additionalProperties": False,
+            },
+        },
+        "sound": {"type": "string"},
     },
-    "required": ["overview", "hook", "people", "settings", "visual_style", "key_moments"],
+    "required": ["overview", "hook", "people", "settings", "visual_style", "key_moments", "b_roll", "items",
+                 "sound"],
     "additionalProperties": False,
 }
 
@@ -165,8 +214,12 @@ class _Part:
         return self.job.cancelled
 
 
-def clock(seconds: float | None, millis: bool = False) -> str:
+def clock(seconds: float | None, millis: bool = False, tenths: bool = False) -> str:
+    """00:05 (cut to the second), 00:05.5 with tenths (only when it isn't a whole second) or 00:00:05,500."""
     seconds = max(0.0, float(seconds or 0))
+    if tenths:
+        whole, tenth = divmod(int(round(seconds * 10)), 10)
+        return clock(whole) + (f".{tenth}" if tenth else "")
     if millis:
         total = int(round(seconds * 1000))
         h, rem = divmod(total, 3_600_000)
@@ -188,6 +241,18 @@ def _clean_language(value: str) -> str:
 
 # --------------------------------------------------------------------------- 1-2. the video and its words
 
+def _stream_share(info: dict) -> tuple[float, float, str]:
+    """The stretch of the download bar for the file being downloaded, and what it is.
+
+    Separate video and audio files download one after the other, so each gets its own stretch. yt-dlp hands the
+    progress hook the format being downloaded (without requested_formats): its codecs tell which part it is.
+    """
+    audio = info.get("vcodec") == "none"
+    two = audio or info.get("acodec") == "none"
+    lo, hi = (0.85, 1.0) if audio else (0.1, 0.85 if two else 1.0)
+    return lo, hi, "the audio" if audio else "the video"
+
+
 def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
     """Download a link (at most 720p is plenty for frames) and grab captions on the way if there are any."""
     part = _Part(job, 0.02, 0.25)
@@ -199,12 +264,7 @@ def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
     def hook(d):
         job.check_cancel()
         if d.get("status") == "downloading":
-            info = d.get("info_dict") or {}
-            # Separate video and audio files download one after the other: give each its own stretch of the bar.
-            two = len(info.get("requested_formats") or []) > 1
-            audio = two and info.get("vcodec") == "none"
-            lo, hi = (0.85, 1.0) if audio else (0.1, 0.85 if two else 1.0)
-            what = "the audio" if audio else "the video"
+            lo, hi, what = _stream_share(d.get("info_dict") or {})
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
             if total:
                 frac = min((d.get("downloaded_bytes") or 0) / total, 1.0)
@@ -264,7 +324,8 @@ def _site_captions(job, ydl, url, link, entry, platform, lang, workdir) -> dict 
     if platform == "youtube" and link.kind == "video" and link.id:
         try:
             r = transcripts.youtube_captions(_Part(job, 0.02, 0.05), url, link.id, lang, False)
-            return {"segments": r["segments"], "source": r["source"], "language": r["language"]}
+            return {"segments": r["segments"], "source": r["source"], "language": r["language"],
+                    "sound_tags": r.get("sound_tags") or []}
         except JobCancelled:
             raise
         except Exception:  # noqa: BLE001 - try the captions yt-dlp found instead
@@ -275,7 +336,8 @@ def _site_captions(job, ydl, url, link, entry, platform, lang, workdir) -> dict 
     track, code, kind = picked
     try:
         raw = transcripts.read_track(ydl, track, workdir)
-        segments = captions.clean_segments(captions.parse_any(raw, track.get("ext")))
+        parsed = captions.parse_any(raw, track.get("ext"))
+        segments = captions.clean_segments(parsed)
     except JobCancelled:
         raise
     except Exception:  # noqa: BLE001 - fall back to AI transcription
@@ -284,7 +346,7 @@ def _site_captions(job, ydl, url, link, entry, platform, lang, workdir) -> dict 
         return None
     name = PLATFORM_NAMES.get(platform, "Site")
     return {"segments": segments, "source": f"{name} captions" + (" (auto-generated)" if kind == "auto" else ""),
-            "language": code.replace("-orig", "")}
+            "language": code.replace("-orig", ""), "sound_tags": captions.sound_tags(parsed)}
 
 
 def _transcribe(job, path: str, notes: list[str]) -> dict | None:
@@ -302,6 +364,45 @@ def _transcribe(job, path: str, notes: list[str]) -> dict | None:
     return {"segments": segments, "source": r["engine"], "language": r.get("language")}
 
 
+def _measure_sounds(job, path: str, duration: float | None, notes: list[str]) -> tuple[list[dict], bool]:
+    """The sound timeline (see sounds.py) and whether music and sound effects were identified."""
+    tag = sounds.tagger_installed()
+    if not tag:
+        notes.append("Music and sound effects weren't identified because the local AI add-on isn't installed "
+                     "(restart the app so it can finish installing). Silences and sudden loud sounds were still "
+                     "measured.")
+    elif not sounds.model_ready():
+        try:
+            sounds.ensure_model(job, (0.42, 0.44))
+        except JobCancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the pictures and words matter more
+            tag = False
+            message, _ = friendly(exc)
+            notes.append(f"The sound recognizer couldn't be downloaded ({message}), so music and sound effects "
+                         "weren't identified. Silences and sudden loud sounds were still measured.")
+    job.update(0.44, "Listening to the sound…")
+    try:
+        r = sounds.analyse(path, duration, job, (0.44, 0.46), tag=tag)
+    except JobCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        message, _ = friendly(exc)
+        notes.append(f"The sound couldn't be measured: {message}")
+        return [], False
+    return r["sounds"], r["tagged"]
+
+
+def _attach_sounds(moments: list[dict], cues: list[dict]) -> None:
+    """Without AI, a moment's Sound lists the measured sounds during it."""
+    for m in moments:
+        names = []
+        for c in cues:
+            if c["end"] > m["start"] and c["start"] < max(m["end"], m["start"] + 0.1) and c["label"] not in names:
+                names.append(c["label"])
+        m["sound"] = "; ".join(names)
+
+
 # --------------------------------------------------------------------------- 4. the AI pass
 
 def _said_between(segments: list[dict], start: float, end: float) -> list[dict]:
@@ -309,20 +410,44 @@ def _said_between(segments: list[dict], start: float, end: float) -> list[dict]:
 
 
 def _attach_speech(moments: list[dict], segments: list[dict]) -> None:
-    """Give every transcript line to the one moment its middle falls in."""
+    """Give each moment the words said during it.
+
+    A transcript line that runs over several moments (speech-to-text lines are often 5-15 s long) is split
+    between them by time: each moment gets the share of the words that matches its share of the line, with "…"
+    where the line goes on in the next moment.
+    """
     for m in moments:
         m["speech"] = []
     if not moments:
         return
     starts = [m["start"] for m in moments]
-    j = 0
     for seg in sorted(segments, key=lambda s: s["start"]):
-        mid = (seg["start"] + seg["end"]) / 2
-        while j + 1 < len(starts) and starts[j + 1] <= mid:
-            j += 1
-        while j > 0 and starts[j] > mid:
-            j -= 1
-        moments[j]["speech"].append(seg["text"])
+        a, b = seg["start"], max(seg["end"], seg["start"])
+        first = max(0, bisect.bisect_right(starts, a) - 1)
+        over = []
+        for j in range(first, len(moments)):
+            m = moments[j]
+            if j > first and m["start"] >= b:
+                break
+            share = min(b, m["end"]) - max(a, m["start"])
+            if share > 0 or j == first:
+                over.append((j, max(share, 0.0)))
+        words = seg["text"].split()
+        total = sum(x for _, x in over)
+        if len(over) < 2 or total <= 0 or len(words) < 2:
+            moments[over[0][0]]["speech"].append(seg["text"])
+            continue
+        done, cut = 0.0, 0
+        pieces = []
+        for j, x in over:
+            done += x
+            end = round(len(words) * done / total)
+            if end > cut:
+                pieces.append((j, " ".join(words[cut:end])))
+                cut = end
+        for n, (j, text) in enumerate(pieces):
+            text = ("…" if n else "") + text + ("…" if n + 1 < len(pieces) else "")
+            moments[j]["speech"].append(text)
     for m in moments:
         m["speech"] = " ".join(m["speech"]).strip()
 
@@ -351,11 +476,17 @@ def _add_usage(usage: dict, used: dict) -> None:
 class _Context:
     """What the next part of the video needs to know about the earlier parts."""
 
+    MAX_PEOPLE = 40  # sent with each part: the people seen most recently
+
     def __init__(self):
         self.people: dict[str, str] = {}
+        self.seen: dict[str, int] = {}  # label -> the part it was last seen in
+        self.part = 0
         self.summaries: list[tuple[float, str]] = []
+        self.last: str | None = None  # the last moment described, so the next part can tell whether it continues
 
     def add_people(self, people) -> None:
+        self.part += 1
         for p in people or []:
             if isinstance(p, str) and ":" in p:  # "Person A: man in a grey hoodie"
                 p = dict(zip(("label", "description"), (x.strip() for x in p.split(":", 1))))
@@ -365,9 +496,24 @@ class _Context:
             desc = _text(p.get("description"))
             if label and (label not in self.people or len(desc) > len(self.people[label])):
                 self.people[label] = desc[:1500]
+            if label:
+                self.seen[label] = self.part
 
-    def people_text(self) -> str:
-        return "\n".join(f"- {k}: {v}" for k, v in list(self.people.items())[:40])
+    def mark_seen(self, text: str) -> None:
+        """People named in this part's moments were seen in it too, even if the AI didn't list them again."""
+        for label in self.people:
+            short = label.split(" (")[0].strip()
+            if short and re.search(r"(?<!\w)" + re.escape(short) + r"(?!\w)", text or ""):
+                self.seen[label] = self.part
+
+    def people_text(self, limit: int | None = MAX_PEOPLE, max_chars: int = 1500) -> str:
+        """The people seen so far, most recently seen first (all of them with limit=None)."""
+        order = sorted(self.people, key=lambda k: -self.seen.get(k, 0))  # sorted() keeps first-seen order on ties
+        shown = order if limit is None else order[:limit]
+        lines = [f"- {k}: {self.people[k][:max_chars]}" for k in shown]
+        if len(order) > len(shown):
+            lines.append(f"- (and {len(order) - len(shown)} more people seen earlier in the video)")
+        return "\n".join(lines)
 
 
 class _Run:
@@ -380,56 +526,128 @@ class _Run:
         self.ctx = _Context()
         self.usage: dict = {}
         self.notes: list[str] = []
+        self.interval: float | None = None  # seconds between regular frames
+        self.sounds: list[dict] = []  # measured in the audio: {start, end, label}
+        self.audio_path: str | None = None  # the soundtrack, for an AI that can listen to it
+        self.audio_refused = 0  # parts the AI wouldn't take with their sound
 
 
-def _batch_parts(run: _Run, batch, first_index: int, part_no: int, span) -> list:
+def _batch_parts(run: _Run, batch, first_index: int, part_no: int, span, audio: bool = True) -> list:
     meta, ctx = run.meta, run.ctx
     lines = [f"Video: {meta.get('title') or 'Untitled'}" + (f" by {meta['author']}" if meta.get("author") else ""),
              f"Length: {clock(run.duration)}. This is part {part_no} of {run.parts_total}: {clock(span[0])} to "
              f"{clock(span[1])}, frames {first_index} to {first_index + len(batch) - 1} of {run.frames_total}."]
+    if run.interval:
+        lines.append(f"Frames: one every {run.interval:g} s, plus one right after each cut.")
     if ctx.summaries:
         lines.append("\nEarlier in the video:\n" + "\n".join(f"[{clock(t)}] {s}" for t, s in ctx.summaries[-4:]))
     lines.append("\nPeople seen so far:\n" + (ctx.people_text() or "- nobody yet"))
+    if ctx.last:
+        lines.append("\nThe last moment before this part (already described):\n" + ctx.last)
     said = _said_between(run.segments, span[0] - 1, span[1] + 1)
     lines.append("\nSaid during this part (transcript):\n"
-                 + ("\n".join(f"[{clock(s['start'])}] {s['text']}" for s in said) or "(nothing)"))
+                 + ("\n".join(f"[{clock(s['start'], tenths=True)}] {s['text']}" for s in said) or "(nothing)"))
+    heard = [x for x in run.sounds if x["end"] > span[0] - 1 and x["start"] < span[1] + 1]
+    if heard:
+        lines.append("\nSounds measured in the audio during this part:\n" + "\n".join(
+            f"[{clock(x['start'], tenths=True)}–{clock(x['end'], tenths=True)}] {x['label']}" for x in heard))
     lines.append("\nThe frames:")
     parts: list[tuple[str, object]] = [("text", "\n".join(lines))]
     for i, fr in enumerate(batch):
-        parts.append(("text", f"Frame {first_index + i} at {clock(fr['t'])} ({fr['t']:.1f} s)"))
+        parts.append(("text", f"Frame {first_index + i} at {clock(fr['t'])} ({fr['t']:.1f} s)"
+                              + (" – new shot" if fr.get("cut") else "")))
         with open(fr["path"], "rb") as fh:
             parts.append(("image", fh.read()))
+    clip = _audio_clip(run.audio_path, span) if audio and run.audio_path else None
+    if clip:
+        parts.append(("text", f"The sound of this part: 0:00 in this clip is {clock(span[0], tenths=True)} "
+                              "in the video. Describe what you hear in each moment's sound field (don't write out "
+                              "song lyrics)."))
+        parts.append(("audio", clip))
     return parts
 
 
+def _soundtrack(path: str, workdir: str) -> str | None:
+    """The sound as a small MP3 (16 kHz mono, about 240 KB a minute), for an AI that can listen."""
+    out = os.path.join(workdir, "sound.mp3")
+    try:
+        subprocess.run([ffmpeg_path() or "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-map", "0:a:0",
+                        "-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", out],
+                       check=True, capture_output=True, timeout=1800, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out if os.path.getsize(out) > 0 else None
+
+
+def _audio_clip(path: str, span) -> bytes | None:
+    """The stretch of the soundtrack this part covers."""
+    try:
+        r = subprocess.run([ffmpeg_path() or "ffmpeg", "-nostdin", "-v", "error", "-ss", f"{max(0.0, span[0]):.2f}",
+                            "-to", f"{max(span[1], span[0] + 0.5):.2f}", "-i", path, "-c", "copy", "-f", "mp3",
+                            "pipe:1"], check=True, capture_output=True, timeout=120, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout or None
+
+
 def _placeholder(first_index: int, reason: str) -> dict:
-    return {"first_frame": first_index, "shot": f"Not described: {reason}", "action": "", "people": "",
-            "objects": "", "on_screen_text": "", "editing": "", "_missing": True}
+    return {"first_frame": first_index, **{k: "" for k, _ in FIELDS}, "shot": f"Not described: {reason}",
+            "_missing": True}
 
 
-def _describe_batch(run: _Run, batch, first_index: int, part_no: int, span, depth: int = 0) -> list[dict]:
+def _describe_batch(run: _Run, batch, first_index: int, part_no: int, span, depth: int = 0,
+                    audio: bool = True) -> list[dict]:
     """Moments for these frames. Splits the batch in two when an answer comes back cut off or garbled."""
-    parts = _batch_parts(run, batch, first_index, part_no, span)
+    parts = _batch_parts(run, batch, first_index, part_no, span, audio)
     try:
         answer = _ask(run.provider, run.system, parts, MOMENT_SCHEMA, run.job, run.usage)
     except vision.Declined as exc:
+        if any(kind == "audio" for kind, _ in parts):  # e.g. Gemini won't take some songs: try without the sound
+            run.audio_refused += 1
+            return _describe_batch(run, batch, first_index, part_no, span, depth, audio=False)
         run.notes.append(f"{clock(span[0])}–{clock(span[1])} wasn't described: the AI declined it ({exc}).")
+        run.ctx.last = None
         return [_placeholder(first_index, "the AI declined this part.")]
     except vision.BadOutput:
         if len(batch) > 1 and depth < 3:
             half = len(batch) // 2
             mid = batch[half]["t"]
-            return (_describe_batch(run, batch[:half], first_index, part_no, (span[0], mid), depth + 1)
-                    + _describe_batch(run, batch[half:], first_index + half, part_no, (mid, span[1]), depth + 1))
+            return (_describe_batch(run, batch[:half], first_index, part_no, (span[0], mid), depth + 1, audio)
+                    + _describe_batch(run, batch[half:], first_index + half, part_no, (mid, span[1]), depth + 1,
+                                      audio))
         run.notes.append(f"{clock(span[0])}–{clock(span[1])} wasn't described: the AI's answer couldn't be read.")
+        run.ctx.last = None
         return [_placeholder(first_index, "the AI's answer couldn't be read.")]
     run.ctx.add_people(answer.get("people"))
+    run.ctx.mark_seen(" ".join(_text(m.get("people")) for m in answer.get("moments") or [] if isinstance(m, dict)))
     if _text(answer.get("summary")):
         run.ctx.summaries.append((span[0], _text(answer["summary"])[:1200]))
     moments = _clean_moments(answer.get("moments"), first_index, len(batch))
     if moments[0].get("_missing"):
         run.notes.append(f"{clock(span[0])}–{clock(span[1])} wasn't described: the AI's answer had no usable moments.")
+        run.ctx.last = None
+        return moments
+    if _yes(answer.get("continues_previous_moment")) and not batch[0].get("cut"):
+        moments[0]["_continues"] = True
+    last = moments[-1]
+    start = batch[last["first_frame"] - first_index]["t"]
+    bits = [f"{k}: {last[k]}" for k in ("shot", "action", "on_screen_text") if last.get(k)]
+    run.ctx.last = (f"frames {last['first_frame']} to {first_index + len(batch) - 1}, {clock(start)} to "
+                    f"{clock(span[1])}: " + " / ".join(bits))[:1500]
     return moments
+
+
+def _yes(value) -> bool:
+    return value is True or str(value).strip().lower() in ("true", "yes", "1")
+
+
+def _merge(into: dict, more: dict) -> None:
+    """One moment carried on across two parts of the video: add what the second half says that's new."""
+    for key, _ in FIELDS:
+        new = more.get(key) or ""
+        old = into.get(key) or ""
+        if new and new not in old:
+            into[key] = f"{old}{' | ' if key == 'on_screen_text' else ' '}{new}" if old else new
 
 
 def _text(value) -> str:
@@ -488,30 +706,53 @@ def _clean_moments(raw, first_index: int, count: int) -> list[dict]:
     return ordered
 
 
+def _batches(frames: list[dict], size: int) -> list[tuple[int, list[dict]]]:
+    """(number of the first frame, frames) for each part sent to the AI: about `size` frames each.
+
+    A part ends just before a new shot in its last third when there is one, so a shot isn't split in two.
+    """
+    out: list[tuple[int, list[dict]]] = []
+    i = 0
+    while i < len(frames):
+        end = min(i + size, len(frames))
+        if end < len(frames):
+            for j in range(end, i + max(1, int(size * 0.7)) - 1, -1):
+                if frames[j].get("cut"):
+                    end = j
+                    break
+        out.append((i + 1, frames[i:end]))
+        i = end
+    return out
+
+
 def _ai_moments(run: _Run, frames: list[dict]) -> list[dict]:
-    size = run.provider.batch_frames
-    batches = [frames[i:i + size] for i in range(0, len(frames), size)]
+    batches = _batches(frames, run.provider.batch_frames)
     moments: list[dict] = []
     described = failed_in_a_row = 0
-    for b, batch in enumerate(batches):
+    for b, (first, batch) in enumerate(batches):
         run.job.check_cancel()
-        end = batches[b + 1][0]["t"] if b + 1 < len(batches) else max(run.duration or 0, batch[-1]["t"])
+        end = batches[b + 1][1][0]["t"] if b + 1 < len(batches) else max(run.duration or 0, batch[-1]["t"])
         span = (batch[0]["t"], end)
         if failed_in_a_row >= 2:  # the AI keeps failing: keep what was paid for instead of failing the whole job
-            moments.append(_placeholder(b * size + 1, "stopped after the AI failed twice in a row."))
+            moments.append(_placeholder(first, "stopped after the AI failed twice in a row."))
             continue
         run.job.update(0.5 + 0.42 * b / len(batches),
                        f"Describing the video with {run.provider.label}… part {b + 1} of {len(batches)}")
         try:
-            moments.extend(_describe_batch(run, batch, b * size + 1, b + 1, span))
+            for m in _describe_batch(run, batch, first, b + 1, span):
+                if m.pop("_continues", False) and moments and not moments[-1].get("_missing"):
+                    _merge(moments[-1], m)  # the same shot went on across the edge between two parts
+                else:
+                    moments.append(m)
         except JobCancelled:
             raise
         except ToolkitError as exc:
             if not described:
                 raise  # nothing done yet (wrong key, no credit…): just show the error
             failed_in_a_row += 1
+            run.ctx.last = None
             run.notes.append(f"{clock(span[0])}–{clock(span[1])} wasn't described: {exc}")
-            moments.append(_placeholder(b * size + 1, "the AI service failed for this part."))
+            moments.append(_placeholder(first, "the AI service failed for this part."))
             if failed_in_a_row == 2:
                 run.notes.append("The AI failed twice in a row, so the rest of the video wasn't sent. "
                                  "What was described is saved; try again later for the full description.")
@@ -525,7 +766,8 @@ def _summary(run: _Run, moments: list[dict], language: str) -> dict | None:
     provider, meta, ctx = run.provider, run.meta, run.ctx
     run.job.update(0.93, f"Writing the overall summary with {provider.label}…")
     lines = [f"Video: {meta.get('title') or 'Untitled'}" + (f" by {meta['author']}" if meta.get("author") else ""),
-             f"Length: {clock(run.duration)}", "", "People seen:", ctx.people_text() or "- nobody", ""]
+             f"Length: {clock(run.duration)}", "", "People seen:",
+             ctx.people_text(None, 1500 if len(ctx.people) <= ctx.MAX_PEOPLE else 300) or "- nobody", ""]
     if provider.name == "ollama":  # small local models have a small memory: send the part summaries instead
         lines.append("What happens, part by part:")
         lines += [f"[{clock(t)}] {s}" for t, s in ctx.summaries]
@@ -535,12 +777,18 @@ def _summary(run: _Run, moments: list[dict], language: str) -> dict | None:
             if m.get("_missing"):
                 continue
             bits = [m.get("shot"), m.get("action")]
-            for key, label in (("people", "People"), ("on_screen_text", "Text"), ("editing", "Editing")):
+            for key, label in (("people", "People"), ("objects", "Items"), ("on_screen_text", "Text"),
+                               ("editing", "Editing"), ("sound", "Sound")):
                 if m.get(key):
                     bits.append(f"{label}: {m[key]}")
-            lines.append(f"[{clock(m['start'])}–{clock(m['end'])}] " + " / ".join(b for b in bits if b))
+            lines.append(f"[{clock(m['start'], tenths=True)}–{clock(m['end'], tenths=True)}] "
+                         + " / ".join(b for b in bits if b))
+    if run.sounds:
+        lines += ["", "Sounds measured in the audio:"]
+        lines += [f"[{clock(x['start'], tenths=True)}–{clock(x['end'], tenths=True)}] {x['label']}"
+                  for x in run.sounds]
     lines += ["", "Transcript:"]
-    lines += [f"[{clock(s['start'])}] {s['text']}" for s in run.segments] or ["(no speech)"]
+    lines += [f"[{clock(s['start'], tenths=True)}] {s['text']}" for s in run.segments] or ["(no speech)"]
     try:
         return _ask(provider, SUMMARY_PROMPT.format(language=language), [("text", "\n".join(lines))],
                     SUMMARY_SCHEMA, run.job, run.usage)
@@ -568,6 +816,23 @@ def _clean_summary(raw: dict | None) -> dict | None:
             continue
         key.append({"time": max(0.0, t), "what": _text(k.get("what"))})
     key.sort(key=lambda k: k["time"])
+    b_roll = []
+    for b in raw.get("b_roll") or []:
+        if not isinstance(b, dict) or not _text(b.get("shows")):
+            continue
+        t = _seconds(b.get("time"))
+        b_roll.append({"time": max(0.0, t) if t is not None else None, "shows": _text(b.get("shows")),
+                       "search_terms": _text(b.get("search_terms"))})
+    b_roll.sort(key=lambda b: b["time"] if b["time"] is not None else float("inf"))
+    items = []
+    for it in raw.get("items") or []:
+        if isinstance(it, str):
+            it = {"item": it}
+        if not isinstance(it, dict) or not _text(it.get("item")):
+            continue
+        t = _seconds(it.get("time"))
+        items.append({"time": max(0.0, t) if t is not None else None, "item": _text(it.get("item"))})
+    items.sort(key=lambda i: i["time"] if i["time"] is not None else float("inf"))
     return {
         "overview": _text(raw.get("overview")),
         "hook": _text(raw.get("hook")),
@@ -575,6 +840,9 @@ def _clean_summary(raw: dict | None) -> dict | None:
         "settings": _text(raw.get("settings")),
         "visual_style": _text(raw.get("visual_style")),
         "key_moments": key,
+        "b_roll": b_roll,
+        "items": items,
+        "sound": _text(raw.get("sound")),
     }
 
 
@@ -597,51 +865,177 @@ def _output_dir(title: str, ident: str | None) -> Path:
     return folder
 
 
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]<>|])")
+
+
+def _md(text) -> str:
+    """AI-written text, safe to put in Markdown: its * _ < [ and so on show as themselves."""
+    text = _MD_SPECIAL.sub(r"\\\1", str(text or ""))
+    # A line that starts like a heading, a list item or a numbered list ("1. ") stays a plain line.
+    text = re.sub(r"^(\s*)([#+\-])(?=\s|$)", r"\1\\\2", text, flags=re.M)
+    return re.sub(r"^(\s*\d+)([.)])(?=\s|$)", r"\1\\\2", text, flags=re.M)
+
+
 def to_text(r: dict, markdown: bool = False) -> str:
     h1 = "# " if markdown else ""
     h2 = "## " if markdown else ""
     bullet = "- "
-    out = [f"{h1}{r['title']}", ""]
+    t = (lambda v: _md(v)) if markdown else (lambda v: "" if v is None else str(v))
+    tc = lambda sec: clock(sec, tenths=True)  # noqa: E731
+    out = [f"{h1}{t(r['title'])}", ""]
     facts = []
     if r.get("url"):
         facts.append(f"Link: {r['url']}")
     if r.get("author"):
-        facts.append(f"By: {r['author']}")
+        facts.append(f"By: {t(r['author'])}")
     facts.append(f"Length: {clock(r.get('duration'))}")
-    facts.append(f"Described by: {r['described_by']}")
-    facts.append(f"Transcript: {r['transcript']['source'] if r.get('transcript') else 'none'}")
+    facts.append(f"Described by: {t(r['described_by'])}")
+    facts.append(f"Transcript: {t(r['transcript']['source']) if r.get('transcript') else 'none'}")
     out += [(bullet if markdown else "") + f for f in facts] + [""]
+
+    def heading(title: str) -> str:
+        return f"{h2}{title}" if markdown else title.upper()
+
     s = r.get("summary")
     if s:
         for key, title in (("overview", "Summary"), ("hook", "Hook (first seconds)"), ("settings", "Settings"),
-                           ("visual_style", "Visual style")):
+                           ("visual_style", "Visual style"), ("sound", "Sound")):
             if s.get(key):
-                out += [f"{h2}{title.upper() if not markdown else title}", s[key], ""]
-        if s.get("people"):
-            out.append(f"{h2}{'PEOPLE' if not markdown else 'People'}")
-            out += [f"{bullet}{p['label']}: {p['description']}" for p in s["people"]] + [""]
-        if s.get("key_moments"):
-            out.append(f"{h2}{'KEY MOMENTS' if not markdown else 'Key moments'}")
-            out += [f"{bullet}{clock(k['time'])} {k['what']}" for k in s["key_moments"]] + [""]
-    out.append(f"{h2}{'TIMELINE' if not markdown else 'Timeline'}")
+                out += [heading(title), t(s[key]), ""]
+    people = (s or {}).get("people") or r.get("people")
+    if people:
+        out.append(heading("People"))
+        out += [f"{bullet}{t(p['label'])}: {t(p['description'])}" for p in people] + [""]
+    if s and s.get("key_moments"):
+        out.append(heading("Key moments"))
+        out += [f"{bullet}{tc(k['time'])} {t(k['what'])}" for k in s["key_moments"]] + [""]
+    if s and s.get("items"):
+        out.append(heading("Items and products"))
+        out += [f"{bullet}{(tc(i['time']) + ' ') if i['time'] is not None else ''}{t(i['item'])}"
+                for i in s["items"]] + [""]
+    pace = r.get("pacing")
+    if pace:
+        out.append(heading("Pacing"))
+        out += [f"{bullet}{line}" for line in pacing_lines(pace)] + [""]
+    if s and s.get("b_roll"):
+        out.append(heading("B-roll and stock footage search words"))
+        out += [f"{bullet}{(tc(b['time']) + ' ') if b['time'] is not None else ''}{t(b['shows'])}"
+                + (f" (search: {t(b['search_terms'])})" if b["search_terms"] else "") for b in s["b_roll"]] + [""]
+    if r.get("sounds"):
+        out.append(heading("Sounds measured in the audio"))
+        out += [f"{bullet}{tc(x['start'])}–{tc(x['end'])} {t(x['label'])}" for x in r["sounds"]] + [""]
+    out.append(heading("Timeline"))
     out.append("")
     for m in r["moments"]:
-        out.append(("### " if markdown else "") + f"[{clock(m['start'])} – {clock(m['end'])}]")
+        out.append(("### " if markdown else "") + f"[{tc(m['start'])} – {tc(m['end'])}]")
+        # In Markdown each field is a list item: plain lines would run together into one paragraph.
+        lead = bullet if markdown else ""
         for key, label in FIELDS:
             if m.get(key):
-                out.append(f"{'**' + label + ':**' if markdown else label + ':'} {m[key]}")
+                out.append(f"{lead}{'**' + label + ':**' if markdown else label + ':'} {t(m[key])}")
         if m.get("speech"):
-            out.append(f"{'**Said:**' if markdown else 'Said:'} \"{m['speech']}\"")
+            out.append(f"{lead}{'**Said:**' if markdown else 'Said:'} \"{t(m['speech'])}\"")
         out.append("")
     if r.get("transcript") and r["transcript"].get("segments"):
-        out.append(f"{h2}{'FULL TRANSCRIPT' if not markdown else 'Full transcript'}")
+        out.append(heading("Full transcript"))
         out.append("")
-        out += [f"[{clock(s['start'])}] {s['text']}" + ("  " if markdown else "") for s in r["transcript"]["segments"]]
+        out += [f"[{tc(x['start'])}] {t(x['text'])}" + ("  " if markdown else "") for x in r["transcript"]["segments"]]
         out.append("")
     if r.get("notes"):
-        out.append(f"{h2}{'NOTES' if not markdown else 'Notes'}")
-        out += [f"{bullet}{n}" for n in r["notes"]]
+        out.append(heading("Notes"))
+        out += [f"{bullet}{t(n)}" for n in r["notes"]]
     return "\n".join(out).rstrip() + "\n"
+
+
+def pacing(cuts: list[float] | None, moments: list[dict], duration: float | None) -> dict | None:
+    """How fast the video is edited: cuts a minute, shot lengths, the longest shots and how fast the hook cuts.
+
+    From the cuts measured in the video, or (without them) from where the described moments start.
+    """
+    if not duration or duration <= 0:
+        return None
+    measured = cuts is not None
+    times = cuts if measured else [m["start"] for m in moments[1:]]
+    starts = sorted({round(t, 3) for t in times if 0 < t < duration})
+    bounds = [0.0, *starts, float(duration)]
+    shots = [(a, b) for a, b in zip(bounds, bounds[1:]) if b > a]
+    lengths = [b - a for a, b in shots]
+    return {
+        "measured": measured,
+        "cuts": len(starts),
+        "cuts_per_minute": round(len(starts) / (duration / 60), 1),
+        "average_shot": round(sum(lengths) / len(lengths), 1),
+        "median_shot": round(statistics.median(lengths), 1),
+        "longest": [{"start": round(a, 2), "end": round(b, 2), "seconds": round(b - a, 1)}
+                    for a, b in sorted(shots, key=lambda x: x[0] - x[1])[:3]],
+        "first_5s": sum(1 for t in starts if t < 5),
+        "first_10s": sum(1 for t in starts if t < 10),
+        "first_30s": sum(1 for t in starts if t < 30),
+    }
+
+
+def pacing_lines(p: dict) -> list[str]:
+    how = "cuts measured in the video" if p["measured"] else "approximate: counted from where the moments start"
+    return [f"{p['cuts']} cuts ({how}): {p['cuts_per_minute']} a minute. A shot lasts {p['average_shot']} s on "
+            f"average (median {p['median_shot']} s).",
+            f"Cuts in the first 5, 10 and 30 seconds: {p['first_5s']}, {p['first_10s']} and {p['first_30s']}.",
+            "Longest shots: " + ", ".join(f"{clock(x['start'], tenths=True)}–{clock(x['end'], tenths=True)} "
+                                          f"({x['seconds']} s)"
+                                          for x in p["longest"]) + "."]
+
+
+def _hms(seconds: float) -> str:
+    """0:01:05, or 0:01:05.5 between whole seconds (spreadsheets read 01:05 as five past one)."""
+    whole, tenth = divmod(int(round(max(0.0, seconds or 0) * 10)), 10)
+    return f"{whole // 3600}:{whole // 60 % 60:02d}:{whole % 60:02d}" + (f".{tenth}" if tenth else "")
+
+
+def _cell(value) -> str:
+    text = str(value or "")
+    return "'" + text if text[:1] in ("=", "+", "-", "@") else text  # not run as a spreadsheet formula
+
+
+def to_csv(r: dict) -> str:
+    """The shot list: one row per moment, for Excel or Google Sheets."""
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow(["#", "Start", "End", "Seconds", *[label for _, label in FIELDS], "Said"])
+    for i, m in enumerate(r["moments"], 1):
+        w.writerow([i, _hms(m["start"]), _hms(m["end"]), round(m["end"] - m["start"], 1),
+                    *[_cell(m.get(k)) for k, _ in FIELDS], _cell(m.get("speech"))])
+    return "\ufeff" + buf.getvalue()  # the mark tells Excel it's UTF-8
+
+
+def to_av_script(r: dict) -> str:
+    """A two-column A/V script (what's seen beside what's heard), as a web page to open, print or paste."""
+    esc = html.escape
+    rows = []
+    for m in r["moments"]:
+        seen = [esc(m.get("shot") or "")]
+        if m.get("action"):
+            seen.append(esc(m["action"]))
+        for key, label in FIELDS:
+            if key not in ("shot", "action", "sound") and m.get(key):
+                seen.append(f"<b>{esc(label)}:</b> {esc(m[key])}")
+        heard = [f"“{esc(m['speech'])}”" if m.get("speech") else "<i>(no speech)</i>"]
+        if m.get("sound"):
+            heard.append(f"<b>Sound:</b> {esc(m['sound'])}")
+        rows.append(f"<tr><td class=t>{clock(m['start'], tenths=True)}<br>–{clock(m['end'], tenths=True)}</td>"
+                    f"<td>{'<br>'.join(x for x in seen if x)}</td><td>{'<br>'.join(heard)}</td></tr>")
+    source = (f'<p><a href="{esc(r["url"])}">{esc(r["url"])}</a></p>' if r.get("url") else "")
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>A/V script: {esc(r['title'])}</title>
+<style>body{{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#111}}h1{{font-size:20px}}
+table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #bbb;padding:6px 8px;vertical-align:top;text-align:left}}
+th{{background:#eee}}td.t{{white-space:nowrap;width:5em}}</style></head><body>
+<h1>A/V script: {esc(r['title'])}</h1>{source}
+<p>Length {clock(r.get('duration'))}. Described by {esc(r.get('described_by') or '')}. Select the table to copy it into
+Google Docs or Word.</p>
+<table><thead><tr><th>Time</th><th>Visual (what's seen)</th><th>Audio (what's heard)</th></tr></thead>
+<tbody>
+{chr(10).join(rows)}
+</tbody></table></body></html>
+"""
 
 
 def to_srt(moments: list[dict]) -> str:
@@ -696,27 +1090,47 @@ def run(job) -> dict:
                                "Use the Transcripts tab to get what's said.")
         duration = info["duration"] or meta.get("duration") or None
 
+        speech_status = "captions" if transcript is not None else None
         if transcript is None:
             if info["has_audio"]:
                 job.update(0.26, "Transcribing what's said…")
                 transcript = _transcribe(job, video_path, notes)
+                speech_status = "transcribed" if transcript is not None else "failed"
             else:
                 notes.append("The video has no sound.")
+                speech_status = "no_audio"
         segments = (transcript or {}).get("segments") or []
+        if speech_status in ("captions", "transcribed") and not segments:
+            speech_status = "none_found"
 
         frame_dir = os.path.join(workdir, "frames")
         if not duration:  # browser and screen recordings often don't say how long they are
             job.update(0.42, "Measuring the video…")
             duration = framelib.measure_duration(video_path)
-        job.update(0.42, "Taking frames from the video…")
-        frame_list, plan = framelib.extract(video_path, frame_dir, duration, detail, job, (0.42, 0.5),
-                                            hdr=bool(info.get("hdr")))
+        sound_cues, tagged = ([], False)
+        if info["has_audio"]:
+            sound_cues, tagged = _measure_sounds(job, video_path, duration, notes)
+        sound_cues = sounds.name_hits(sound_cues, [seg["start"] for seg in segments])
+        sound_cues = sorted(sound_cues + sounds.from_captions((transcript or {}).get("sound_tags")),
+                            key=lambda c: (c["start"], c["end"]))
+        job.update(0.46, "Taking frames from the video…")
+        frame_list, plan = framelib.extract(video_path, frame_dir, duration, detail, job, (0.46, 0.5),
+                                            hdr=bool(info.get("hdr")), skip_same=True)
         if not duration:
             duration = frame_list[-1]["t"] + plan["interval"]
-        if plan["found"] > len(frame_list):
+        if plan.get("same_skipped"):
+            notes.append(f"{plan['same_skipped']} frames looked just like the one before them (a still picture, "
+                         "slide or paused screen) and were left out.")
+        level = framelib.DETAIL_LEVELS[detail]
+        level_name = DETAIL_NAMES.get(detail, detail)
+        more = " Choose a higher detail level for more." if detail != "max" else ""
+        if plan["interval"] > level["interval"] * 1.01:
+            notes.append(f"To stay within the {level_name} limit of {level['max_frames']} frames, this "
+                         f"{clock(duration)} video got a frame about every {plan['interval']:.1f} s (instead of "
+                         f"every {level['interval']:g} s), plus one at each cut.{more}")
+        elif plan["found"] > len(frame_list):
             notes.append(f"{plan['found']} frames were found; {len(frame_list)} spread over the whole video were "
-                         f"used to stay within the '{detail}' detail limit."
-                         + (" Choose a higher detail level for more." if detail != "max" else ""))
+                         f"used to stay within the {level_name} limit.{more}")
 
         summary = None
         run_info = None
@@ -724,8 +1138,12 @@ def run(job) -> dict:
             moments = [{"first_frame": i + 1, **{k: "" for k, _ in FIELDS}} for i in range(len(frame_list))]
             described_by = "No AI (frames and transcript only)"
         else:
-            run_info = _Run(provider, len(frame_list), -(-len(frame_list) // provider.batch_frames), duration, meta,
-                            segments, language, job)
+            run_info = _Run(provider, len(frame_list), len(_batches(frame_list, provider.batch_frames)), duration,
+                            meta, segments, language, job)
+            run_info.interval, run_info.sounds = plan["interval"], sound_cues
+            if provider.hears_audio and info["has_audio"] and s.get("gemini_listen", True):
+                job.update(0.5, "Getting the sound ready for the AI…")
+                run_info.audio_path = _soundtrack(video_path, workdir)
             moments = _ai_moments(run_info, frame_list)
             described_by = provider.label
         for m in moments:
@@ -733,6 +1151,8 @@ def run(job) -> dict:
         for i, m in enumerate(moments):
             m["end"] = moments[i + 1]["start"] if i + 1 < len(moments) else max(duration, m["start"])
         _attach_speech(moments, segments)
+        if provider is None:
+            _attach_sounds(moments, sound_cues)
         if run_info is not None:
             summary = _clean_summary(_summary(run_info, moments, language))
             notes += run_info.notes
@@ -756,9 +1176,16 @@ def run(job) -> dict:
             m["missing"] = bool(m.pop("_missing", False))
 
         cost = provider.cost(usage) if provider is not None and usage else None
-        if provider is not None:
-            notes.append("Sounds and music aren't described: the AI sees still frames and reads the transcript, "
-                         "it doesn't listen to the audio.")
+        if run_info is not None and run_info.audio_path:
+            if run_info.audio_refused:
+                notes.append(f"{provider.label} wouldn't take the sound of {run_info.audio_refused} part(s) (this "
+                             "happens with some songs), so those parts were described without hearing it.")
+        elif provider is not None and info["has_audio"]:
+            notes.append("The AI didn't hear the sound itself: " + (
+                "music and sound effects were named by a sound recognizer on this computer (its names are best "
+                "guesses), and silences and sudden loud sounds were measured." if tagged else
+                "it got the silences and sudden loud sounds measured on this computer, and the transcript."
+                if sound_cues else "it read the transcript."))
         result = {
             "kind": "describe",
             "url": url,
@@ -778,18 +1205,28 @@ def run(job) -> dict:
             "language": language,
             "frames_used": len(frame_list),
             "summary": summary,
+            "people": ([{"label": k, "description": v} for k, v in run_info.ctx.people.items()]
+                       if run_info is not None else []),
+            "pacing": pacing(plan.get("cuts"), moments, duration),
+            "cuts": plan.get("cuts"),
+            "frame_interval": plan["interval"],
+            "sounds": sound_cues,
             "moments": moments,
             "transcript": ({"source": transcript["source"], "language": transcript.get("language"),
                             "segments": segments} if transcript else None),
+            "speech_status": speech_status,  # captions | transcribed | none_found | no_audio | failed
             "usage": ({**usage, "cost_usd": round(cost, 4) if cost is not None else None} if usage else None),
             "notes": notes,
             "seconds": round(time.time() - started, 1),
         }
         files = {}
-        for name, text in (("description.txt", to_text(result)), ("description.md", to_text(result, True)),
-                           ("description.srt", to_srt(moments))):
-            (folder / name).write_text(text, encoding="utf-8")
-            files[name.split(".")[-1]] = file_entry(str(folder / name), base)
+        for key, name, text in (("txt", "description.txt", to_text(result)),
+                                ("md", "description.md", to_text(result, True)),
+                                ("srt", "description.srt", to_srt(moments)),
+                                ("csv", "shot list.csv", to_csv(result)),
+                                ("av", "A-V script.html", to_av_script(result))):
+            (folder / name).write_text(text, encoding="utf-8", newline="")
+            files[key] = file_entry(str(folder / name), base)
         files["json"] = file_entry(str(folder / "description.json"), base)
         result["files"] = files
         result["folder"] = folder.resolve().relative_to(base.resolve()).as_posix()

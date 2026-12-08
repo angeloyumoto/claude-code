@@ -57,6 +57,19 @@ def file_entry(path: str, base: Path) -> dict:
     }
 
 
+def stream_share(info: dict, audio_only: bool) -> tuple[str, float, float]:
+    """What the file being downloaded is ("video" or "audio") and its stretch of the bar (start, span).
+
+    Separate video and audio streams download one after the other. The progress hook gets the stream being
+    downloaded (yt-dlp leaves out requested_formats), so its codecs tell which part it is. An audio-only
+    download (MP3) is a single stream.
+    """
+    split = not audio_only and "none" in (info.get("vcodec"), info.get("acodec"))
+    if info.get("vcodec") == "none":
+        return "audio", *((0.87, 0.08) if split else (0.02, 0.93))
+    return "video", *((0.02, 0.85) if split else (0.02, 0.93))
+
+
 def run(job) -> dict:
     opts = job.options or {}
     quality = opts.get("quality") or "best"
@@ -89,13 +102,7 @@ def run(job) -> dict:
         if d.get("status") == "downloading":
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
             done = d.get("downloaded_bytes") or 0
-            split = len(info.get("requested_formats") or []) > 1  # separate video + audio streams
-            if info.get("vcodec") == "none":
-                part = "audio"
-                start, span = (0.87, 0.08) if split else (0.02, 0.93)
-            else:
-                part = "video"
-                start, span = (0.02, 0.85) if split else (0.02, 0.93)
+            part, start, span = stream_share(info, bool(audio_codec))
             bits = [f"{prefix}Downloading {part}"]
             if total:
                 frac = min(done / total, 1.0)

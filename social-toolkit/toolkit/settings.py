@@ -44,6 +44,7 @@ DEFAULTS: dict = {
     "ollama_url": "http://127.0.0.1:11434",
     "ollama_model": "qwen3-vl",
     "describe_language": "English",
+    "gemini_listen": True,  # Gemini also gets each part's sound
     # Folders used for downloads before the current one, so files saved there can still be opened.
     # Kept by the app itself; never taken from the browser.
     "past_download_dirs": [],
@@ -51,6 +52,7 @@ DEFAULTS: dict = {
 INTERNAL_KEYS = ("past_download_dirs",)
 MAX_PAST_DIRS = 10
 
+BOOL_KEYS = ("gemini_listen",)
 SECRET_KEYS = ("groq_api_key", "openai_api_key", "youtube_api_key", "anthropic_api_key", "gemini_api_key")
 DESCRIBE_PROVIDERS = ("claude", "gemini", "openai", "ollama", "none")
 CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
@@ -91,13 +93,27 @@ def load() -> dict:
                 stored = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
                 if isinstance(stored, dict):
                     data.update({k: v for k, v in stored.items() if k in DEFAULTS})
+                    for k in BOOL_KEYS:  # a hand-edited file may hold "yes" or 0
+                        if not isinstance(data[k], bool):
+                            try:
+                                data[k] = _clean(k, data[k])
+                            except ValueError:
+                                data[k] = DEFAULTS[k]
             except (OSError, ValueError):
                 pass
         _cache, _cache_mtime = data, mtime
         return dict(data)
 
 
-def _clean(key: str, value) -> str:
+def _clean(key: str, value) -> str | bool:
+    if key in BOOL_KEYS:
+        if isinstance(value, bool):
+            return value
+        if str(value).strip().lower() in ("true", "1", "yes", "on"):
+            return True
+        if str(value).strip().lower() in ("false", "0", "no", "off", ""):
+            return False
+        raise ValueError(f"{key} must be on or off")
     if value is None:
         value = ""
     if not isinstance(value, str):

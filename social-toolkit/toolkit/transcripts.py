@@ -150,8 +150,8 @@ def youtube_captions(job, url: str, video_id: str, lang: str, translate: bool) -
 
     job.update(0.5, "Downloading captions…")
     fetched = pick.fetch()
-    segments = captions.clean_segments(
-        [{"start": s.start, "end": s.start + s.duration, "text": s.text} for s in fetched.snippets])
+    raw = [{"start": s.start, "end": s.start + s.duration, "text": s.text} for s in fetched.snippets]
+    segments = captions.clean_segments(raw)
     if not segments:
         raise NoCaptions()
     job.update(0.85, "Getting video details…")
@@ -162,7 +162,9 @@ def youtube_captions(job, url: str, video_id: str, lang: str, translate: bool) -
     notes = []
     if not translated and not captions.lang_matches(fetched.language_code, lang):
         notes.append(f"No captions in your language; showing the original ({fetched.language}).")
-    return build_result(url, "youtube", meta, segments, source, fetched.language_code, notes)
+    result = build_result(url, "youtube", meta, segments, source, fetched.language_code, notes)
+    result["sound_tags"] = captions.sound_tags(raw)  # [Music] and the like, for describing the video
+    return result
 
 
 # --------------------------------------------------------------------------- captions from yt-dlp

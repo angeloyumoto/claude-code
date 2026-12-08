@@ -135,6 +135,31 @@ def parse_any(text: str, ext: str | None = None) -> list[Segment]:
     return parse_srt(text)
 
 
+_NOT_SOUNDS = ("inaudible", "foreign", "__")  # "[Foreign]" is speech in another language
+
+
+def sound_tags(segments: list[Segment]) -> list[dict]:
+    """The sound notes in captions ([Music], [Applause], ♪…) with their times: {start, end, label}.
+
+    Run it on the parsed captions, before clean_segments() takes the notes out of the text.
+    """
+    tags: list[dict] = []
+    for seg in segments:
+        text = _clean_line(str(seg.get("text") or ""))
+        start = float(seg.get("start") or 0)
+        end = max(float(seg.get("end") or start), start)
+        for m in _SOUND_RE.finditer(text):
+            inner = m.group(0).strip("[]() ").strip()
+            if not inner or inner.lower() in _NOT_SOUNDS:
+                continue
+            label = "Music" if set(inner) <= {"♪"} else inner[:1].upper() + inner[1:].lower()
+            if tags and tags[-1]["label"] == label and start - tags[-1]["end"] < 1.0:
+                tags[-1]["end"] = max(tags[-1]["end"], end)
+            elif not (tags and tags[-1]["label"] == label and tags[-1]["start"] == start):
+                tags.append({"start": round(start, 3), "end": round(end, 3), "label": label})
+    return tags
+
+
 def clean_segments(segments: list[Segment], remove_sound_tags: bool = True) -> list[Segment]:
     """Tidy text, drop empty pieces and sound tags like [Music], and fix overlapping times."""
     cleaned: list[Segment] = []

@@ -338,7 +338,8 @@ def youtube_profile(job, link, opts, limit) -> dict:
         notes.append("Likes and comments need a Deep scan (tick the box) or a free YouTube API key in Settings.")
     if any(it.get("approx_date") for it in items):
         notes.append("Upload dates marked ≈ are approximate (YouTube only shows \"3 weeks ago\" in lists). "
-                     "Deep scan or a YouTube API key gives exact dates.")
+                     + ("Deep-scan more videos, or add a YouTube API key, for exact dates on all of them."
+                        if opts.get("deep") else "Deep scan or a YouTube API key gives exact dates."))
     source = "Quick scan" + (" + deep scan" if opts.get("deep") else "")
     return profile_result("youtube", profile, items, "views", notes, source, YT_KEYS)
 

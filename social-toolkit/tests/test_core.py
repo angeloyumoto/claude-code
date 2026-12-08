@@ -41,8 +41,8 @@ def test_settings_public_view_hides_secrets():
     assert "AIzaSyTESTKEY9876" not in json.dumps(view)
 
 
-def test_empty_download_dir_resets_to_default(isolated_data):
-    settings.save({"download_dir": "/tmp/somewhere-else"})
+def test_empty_download_dir_resets_to_default(isolated_data, tmp_path):
+    settings.save({"download_dir": str(tmp_path / "somewhere-else")})
     assert settings.save({"download_dir": ""})["download_dir"] == str(isolated_data["downloads"])
     assert settings.download_dir().is_dir()
 

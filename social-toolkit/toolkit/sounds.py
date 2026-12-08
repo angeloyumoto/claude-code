@@ -1,0 +1,413 @@
+"""What can be heard in a video besides the words: music, sound effects, silences and sudden loud sounds.
+
+Everything is measured on this computer, in one pass over the soundtrack:
+- levels (numpy only): silences, and sudden loud sounds (a hit, a boom, a scream) from how loud the audio is.
+- tags: what kind of sound it is (music and its genre or mood, applause, laughter, a whoosh, a doorbell…) from a
+  small sound classifier, CED-mini (10 MB, downloaded once from the sherpa-onnx releases on GitHub), run with
+  onnxruntime, which comes with the local speech-to-text install. Without it only the levels are measured.
+
+The result is a list of cues: {"start", "end", "kind": music | sound | silence | loud, "label"}.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import importlib.util
+import os
+import subprocess
+import tarfile
+import threading
+from pathlib import Path
+
+from . import settings
+from .errors import ToolkitError
+from .ytdlp_utils import ffmpeg_path
+
+try:
+    import numpy as np
+except ImportError:  # the app still runs; there's just no sound timeline
+    np = None
+
+SR = 16000
+BLOCK = 0.1  # seconds per loudness block
+SILENCE_DB, SILENCE_MIN = -45.0, 0.7  # quieter than this (dB below full scale) for this long is a silence
+# A sudden loud sound: the loudness over 0.4 s jumps this much above the usual level of the 2 s before it, to
+# at least HIT_MIN_DB, after sound (not after a silence: that's just the sound starting again).
+HIT_RISE_DB, HIT_MIN_DB, HIT_LOOKBACK, HIT_GAP = 10.0, -30.0, 2.0, 1.0
+TAG_WINDOW, TAG_HOP, TAG_BATCH = 2.0, 1.0, 32  # the classifier hears 2 s at a time, every second, 32 at once
+# Music counts from this likelihood (lower under speech, where the classifier hears it less), genre and mood from
+# MUSIC_DETAIL_P, other sounds from EVENT_P. Cues of the same kind less than MERGE_GAP apart are joined.
+MUSIC_P, MUSIC_UNDER_SPEECH_P, MUSIC_DETAIL_P, EVENT_P, SPEECH_P = 0.2, 0.15, 0.2, 0.3, 0.5
+MERGE_GAP = 2.0
+
+MODEL_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/audio-tagging-models/"
+             "sherpa-onnx-ced-mini-audio-tagging-2024-04-19.tar.bz2")
+MODEL_SHA256 = "ff29f39f9fbe637f72535160e9d006d61d872fdab0fce838672265b9b38cf946"
+MODEL_NAME, LABELS_NAME = "model.int8.onnx", "class_labels_indices.csv"
+MODEL_MB = 48  # the download; 10 MB is kept
+
+# AudioSet classes (the classifier's 527 labels) by number.
+# Speech, Male/Female/Child speech, Conversation, Narration, Babbling, Speech synthesizer (it fires on human
+# readers too), Whispering and Hubbub: the transcript covers the words.
+SPEECH = {*range(0, 8), 15, 70}
+MUSIC_ALL = set(range(137, 283))  # Music, instruments, genres and moods
+MUSIC_GENERIC = {137, 138}  # "Music", "Musical instrument": said already
+# Not worth telling: measured better from the levels (Silence), test tones, and the sound of the room or the
+# recording itself (reverb, hum, static, noise, "Television", "Field recording"…).
+# Group names that come with the specific sound and say less ("Animal" and "Domestic animals" next to "Cat"):
+# Hands, Animal, Domestic animals, Livestock, Fowl, Wild animals, Vehicle, Motor vehicle, Mechanisms, Tools.
+IGNORE = {500, 501, 502, 503, 496, *range(505, 527), 61, 72, 73, 86, 98, 108, 300, 306, 404, 418}
+
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def model_dir() -> Path:
+    return settings.MODELS_DIR / "sound-tagger-ced-mini"
+
+
+def tagger_installed() -> bool:
+    """onnxruntime is there (it comes with faster-whisper, the local speech-to-text)."""
+    return np is not None and importlib.util.find_spec("onnxruntime") is not None
+
+
+def model_ready() -> bool:
+    d = model_dir()
+    return (d / MODEL_NAME).is_file() and (d / LABELS_NAME).is_file()
+
+
+def ensure_model(job=None, progress=(0.0, 1.0)) -> Path:
+    """Download the sound classifier once (48 MB) and keep only the two files it needs (10 MB)."""
+    import requests
+
+    d = model_dir()
+    if model_ready():
+        return d
+    settings.ensure_dirs()
+    d.mkdir(parents=True, exist_ok=True)
+    lo, hi = progress
+    proxy = settings.load().get("proxy") or None
+    tmp = settings.TEMP_DIR / "sound-tagger.tar.bz2.part"
+    try:
+        with requests.get(MODEL_URL, stream=True, timeout=30,
+                          proxies={"http": proxy, "https": proxy} if proxy else None) as r:
+            r.raise_for_status()
+            total = int(r.headers.get("content-length") or 0) or MODEL_MB * 1_000_000
+            got = 0
+            with open(tmp, "wb") as fh:
+                for chunk in r.iter_content(1 << 20):
+                    if job is not None:
+                        job.check_cancel()
+                    fh.write(chunk)
+                    got += len(chunk)
+                    if job is not None:
+                        job.update(lo + (hi - lo) * min(got / total, 1.0),
+                                   f"Getting the sound recognizer ({MODEL_MB} MB, only once)… "
+                                   f"{int(min(got / total, 1.0) * 100)}%")
+        wanted = {MODEL_NAME, LABELS_NAME}
+        with tarfile.open(tmp, "r:bz2") as tar:
+            for member in tar:
+                name = member.name.rsplit("/", 1)[-1]
+                if name not in wanted or not member.isfile():
+                    continue
+                src = tar.extractfile(member)
+                if src is None:
+                    continue
+                part = d / (name + ".part")  # written under our own name: nothing in the archive picks the path
+                with open(part, "wb") as out:
+                    out.write(src.read())
+                if name == MODEL_NAME and hashlib.sha256(part.read_bytes()).hexdigest() != MODEL_SHA256:
+                    part.unlink()
+                    raise ToolkitError("The sound recognizer that was downloaded isn't the expected file.",
+                                       "Try again later.")
+                os.replace(part, d / name)
+                wanted.discard(name)
+        if wanted:
+            raise ToolkitError("The sound recognizer download was incomplete.", "Try again later.")
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    return d
+
+
+# --------------------------------------------------------------------------- the classifier
+
+def _mel_banks(n_fft: int = 512, bins: int = 64, low: float = 0.0, high: float = 8000.0):
+    mel = lambda f: 1127.0 * np.log(1.0 + f / 700.0)  # noqa: E731
+    fft_mel = mel(np.arange(n_fft // 2) * SR / n_fft)
+    lo_m, hi_m = mel(low), mel(high)
+    step = (hi_m - lo_m) / (bins + 1)
+    banks = np.zeros((bins, n_fft // 2))
+    for b in range(bins):
+        left, centre, right = lo_m + b * step, lo_m + (b + 1) * step, lo_m + (b + 2) * step
+        up = (fft_mel - left) / (centre - left)
+        down = (right - fft_mel) / (right - centre)
+        banks[b] = np.maximum(0.0, np.minimum(up, down)) * ((fft_mel > left) & (fft_mel < right))
+    return banks
+
+
+_BANKS = None
+
+
+def features(x):
+    """The classifier's input for 16 kHz mono samples: 64 mel bands every 10 ms, in dB, shape (1, 64, frames).
+
+    The same recipe as kaldi-native-fbank with CED's settings (32 ms Hann window, no dither, no pre-emphasis,
+    frames centred on every 10 ms with the edges mirrored, power spectrum, 64 bands from 0 to 8000 Hz).
+    """
+    global _BANKS
+    if _BANKS is None:
+        _BANKS = _mel_banks()
+    flen, shift = 512, 160
+    x = np.asarray(x, dtype=np.float64)
+    n = len(x)
+    frames = (n + shift // 2) // shift
+    if frames < 1:
+        return np.zeros((1, 64, 0), dtype=np.float32)
+    idx = (np.arange(frames) * shift + shift // 2 - flen // 2)[:, None] + np.arange(flen)[None, :]
+    idx = np.where(idx < 0, -idx - 1, idx)
+    idx = np.where(idx >= n, 2 * n - 1 - idx, idx)
+    idx = np.clip(idx, 0, n - 1)
+    window = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(flen) / (flen - 1))
+    power = np.abs(np.fft.rfft(x[idx] * window, n=flen)) ** 2
+    fb = power[:, : flen // 2] @ _BANKS.T
+    return (10.0 * np.log10(np.clip(fb, 1e-10, None))).T[None].astype(np.float32)
+
+
+class Tagger:
+    def __init__(self, folder: Path):
+        import onnxruntime as ort
+
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 2
+        opts.log_severity_level = 3
+        self.session = ort.InferenceSession(str(folder / MODEL_NAME), opts, providers=["CPUExecutionProvider"])
+        self.input = self.session.get_inputs()[0].name
+        with open(folder / LABELS_NAME, encoding="utf-8", newline="") as fh:
+            rows = list(csv.reader(fh))[1:]
+        self.labels = [r[2] for r in rows]
+
+    def __call__(self, x):
+        return self.batch(features(x))[0]
+
+    def batch(self, feats):
+        """Likelihoods of the 527 sounds for each window: feats (windows, 64, frames) -> (windows, 527)."""
+        return self.session.run(None, {self.input: feats})[0]
+
+
+# --------------------------------------------------------------------------- one pass over the soundtrack
+
+def _block_db(x):
+    blocks = len(x) // int(SR * BLOCK)
+    if blocks < 1:
+        return []
+    b = x[: blocks * int(SR * BLOCK)].astype(np.float64).reshape(blocks, -1)
+    return list(10 * np.log10(np.mean(b * b, axis=1) + 1e-12))
+
+
+def analyse(path: str, duration: float | None = None, job=None, progress=(0.0, 1.0), tag: bool = True) -> dict:
+    """{"sounds": cues sorted by time, "tagged": whether the classifier ran}. Empty without numpy."""
+    if np is None:
+        return {"sounds": [], "tagged": False}
+    tagger = None
+    if tag and tagger_installed() and model_ready():
+        tagger = Tagger(model_dir())
+    ffmpeg = ffmpeg_path()
+    if not ffmpeg:
+        raise ToolkitError("ffmpeg is missing, so the sound can't be measured.")
+    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-i", path, "-map", "0:a:0", "-vn", "-ac", "1",
+           "-ar", str(SR), "-f", "f32le", "pipe:1"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                            creationflags=_NO_WINDOW)
+    stop = threading.Event()
+
+    def watch_cancel():
+        while not stop.wait(0.5):
+            if job is not None and job.cancelled:
+                proc.kill()
+                return
+
+    def drain():  # an unread error pipe that fills up would stall ffmpeg
+        err.extend(proc.stderr.read().splitlines()[-5:])
+
+    err: list[bytes] = []
+    threading.Thread(target=watch_cancel, daemon=True).start()
+    drainer = threading.Thread(target=drain, daemon=True)
+    drainer.start()
+    levels: list[float] = []
+    windows: list[tuple[float, float, object]] = []
+    lo, hi = progress
+    second = SR * 4  # bytes in a second of 32-bit samples
+    window, hop = int(TAG_WINDOW * SR), int(TAG_HOP * SR)
+    span = (TAG_BATCH - 1) * hop + window  # the samples a batch of windows covers
+    win_frames, hop_frames = window // 160, hop // 160
+    buf = np.zeros(0, dtype=np.float32)
+    buf_start, carry, read_s, ran_to = 0.0, np.zeros(0, dtype=np.float32), 0.0, 0.0
+
+    def tag_windows(samples, count):
+        """Run `count` full windows from the start of `samples`: the features are worked out once for all."""
+        feats = features(samples[: (count - 1) * hop + window])[0]
+        batch = np.stack([feats[:, k * hop_frames: k * hop_frames + win_frames] for k in range(count)])
+        for k, p in enumerate(tagger.batch(batch)):
+            windows.append((buf_start + k * TAG_HOP, buf_start + k * TAG_HOP + TAG_WINDOW, p))
+
+    try:
+        assert proc.stdout is not None
+        while True:
+            data = proc.stdout.read(second)
+            if not data:
+                break
+            x = np.frombuffer(data[: len(data) // 4 * 4], dtype="<f4")
+            joined = np.concatenate([carry, x])
+            usable = len(joined) // int(SR * BLOCK) * int(SR * BLOCK)
+            levels += _block_db(joined[:usable])
+            carry = joined[usable:]
+            read_s += len(x) / SR
+            if tagger is not None:
+                buf = np.concatenate([buf, x])
+                if len(buf) >= span:
+                    tag_windows(buf, TAG_BATCH)
+                    ran_to = buf_start + (TAG_BATCH - 1) * TAG_HOP + TAG_WINDOW
+                    buf = buf[TAG_BATCH * hop:]
+                    buf_start += TAG_BATCH * TAG_HOP
+            if job is not None:
+                job.check_cancel()
+                if duration:
+                    frac = min(read_s / duration, 1.0)
+                    job.update(lo + (hi - lo) * frac, f"Listening to the sound… {int(frac * 100)}%")
+        if tagger is not None:
+            full = (len(buf) - window) // hop + 1 if len(buf) >= window else 0
+            if full:
+                tag_windows(buf, full)
+                ran_to = buf_start + (full - 1) * TAG_HOP + TAG_WINDOW
+            tail = buf[full * hop:] if full else buf
+            tail_start = buf_start + full * TAG_HOP
+            if len(tail) >= SR // 2 and tail_start + len(tail) / SR > ran_to + 0.3:
+                try:  # the last stretch, shorter than a full window
+                    windows.append((tail_start, tail_start + len(tail) / SR, tagger(tail)))
+                except Exception:  # noqa: BLE001 - a very short tail may be too short for the classifier
+                    pass
+    finally:
+        stop.set()
+        code = proc.wait()
+        drainer.join(timeout=5)
+    if job is not None:
+        job.check_cancel()
+    if code != 0 and not levels:
+        raise ToolkitError("The sound couldn't be read: " + b" ".join(err).decode("utf-8", "replace")[-300:])
+    total = read_s or duration or 0.0
+    cues = level_cues(levels) + (tag_cues(windows, tagger.labels, total) if tagger is not None else [])
+    cues.sort(key=lambda c: (c["start"], c["end"]))
+    return {"sounds": cues, "tagged": tagger is not None}
+
+
+def level_cues(levels: list[float]) -> list[dict]:
+    """Silences and sudden loud sounds from the loudness of every 0.1 s."""
+    cues: list[dict] = []
+    run_start = None
+    for i, db in enumerate([*levels, 0.0]):  # the extra loud block closes a silence at the very end
+        if db < SILENCE_DB and i < len(levels):
+            run_start = i if run_start is None else run_start
+            continue
+        if run_start is not None and (i - run_start) * BLOCK >= SILENCE_MIN:
+            cues.append({"start": round(run_start * BLOCK, 1), "end": round(i * BLOCK, 1), "kind": "silence",
+                         "label": "Silence"})
+        run_start = None
+    # Loudness over 0.4 s (four blocks), as a sound meter's "momentary" reading.
+    power = [10 ** (db / 10) for db in levels]
+    momentary = [10 * np.log10(sum(power[max(0, i - 3): i + 1]) / len(power[max(0, i - 3): i + 1]) + 1e-12)
+                 for i in range(len(power))]
+    back = int(HIT_LOOKBACK / BLOCK)
+    last_hit = -1e9
+    for i in range(back, len(momentary)):
+        usual = float(np.median(momentary[i - back: i]))
+        if usual <= SILENCE_DB or momentary[i] < HIT_MIN_DB or momentary[i] - usual < HIT_RISE_DB:
+            continue
+        t = max(0.0, (i - 3) * BLOCK)
+        if t - last_hit >= HIT_GAP:
+            cues.append({"start": round(t, 1), "end": round(t + 0.5, 1), "kind": "loud",
+                         "label": "Sudden loud sound"})
+        last_hit = t
+    return cues
+
+
+def _short(label: str) -> str:
+    return label.split(", ")[0]
+
+
+def tag_cues(windows: list, labels: list[str], total: float) -> list[dict]:
+    """Merge the classifier's guesses for each window into music and sound cues."""
+    cues: list[dict] = []
+    if not windows:
+        return cues
+    probs = np.stack([p for _, _, p in windows])
+    # Music under a voice comes and goes in the classifier's eyes: decide on the best of each window and its
+    # neighbours, and accept it a little less sure when someone is speaking.
+    padded = np.pad(probs, ((1, 1), (0, 0)))
+    smooth = np.maximum(np.maximum(padded[:-2], padded[1:-1]), padded[2:])
+    speech = [bool(smooth[k, sorted(SPEECH)].max() >= SPEECH_P) for k in range(len(windows))]
+    music = [bool(smooth[k, 137] >= (MUSIC_UNDER_SPEECH_P if speech[k] else MUSIC_P)
+                  or smooth[k, sorted(MUSIC_ALL)].max() >= 0.5) for k in range(len(windows))]
+
+    def runs(flags):
+        """(first, last) window of each stretch where the flag is on; stretches a short gap apart are one."""
+        found = []
+        start = None
+        for i, on in enumerate([*flags, False]):
+            if on and start is None:
+                start = i
+            elif not on and start is not None:
+                if found and windows[start][0] - windows[found[-1][1]][1] <= MERGE_GAP:
+                    found[-1] = (found[-1][0], i - 1)
+                else:
+                    found.append((start, i - 1))
+                start = None
+        return found
+
+    def span(a, b):
+        return round(windows[a][0], 1), round(min(windows[b][1], total or windows[b][1]), 1)
+
+    for a, b in runs(music):
+        counts: dict[int, int] = {}
+        for _, _, p in windows[a: b + 1]:
+            for i in MUSIC_ALL - MUSIC_GENERIC:
+                if p[i] >= MUSIC_DETAIL_P:
+                    counts[i] = counts.get(i, 0) + 1
+        need = max(1, int(0.3 * (b - a + 1)))
+        detail = [_short(labels[i]) for i, c in sorted(counts.items(), key=lambda kv: -kv[1]) if c >= need][:2]
+        label = "Music" + (": " + ", ".join(detail) if detail else "")
+        if sum(speech[a: b + 1]) * 2 >= b - a + 1:
+            label += " (under the speech)"
+        start, end = span(a, b)
+        cues.append({"start": start, "end": end, "kind": "music", "label": label})
+    others = sorted({i for _, _, p in windows for i in range(len(labels))
+                     if p[i] >= EVENT_P and i not in SPEECH and i not in MUSIC_ALL and i not in IGNORE})
+    for i in others:
+        for a, b in runs([p[i] >= EVENT_P for _, _, p in windows]):
+            start, end = span(a, b)
+            cues.append({"start": start, "end": end, "kind": "sound", "label": _short(labels[i])})
+    return cues
+
+
+def name_hits(cues: list[dict], speech_starts: list[float]) -> list[dict]:
+    """Sudden loud sounds get the name of a sound heard at the same time ("Sudden loud sound: Boom"). One that
+    is only someone starting to speak (within 0.3 s of a transcript line's start, with no other sound) goes."""
+    sounds_heard = [c for c in cues if c["kind"] == "sound"]
+    out = []
+    for c in cues:
+        if c["kind"] == "loud":
+            names = [s["label"] for s in sounds_heard if s["start"] <= c["start"] + 0.5 and s["end"] >= c["start"]]
+            if names:
+                c = {**c, "label": "Sudden loud sound: " + ", ".join(dict.fromkeys(names))}
+            elif any(abs(c["start"] - t) <= 0.3 for t in speech_starts):
+                continue
+        out.append(c)
+    return out
+
+
+def from_captions(tags: list[dict]) -> list[dict]:
+    """Sound notes the site's captions had ([Music], [Applause], ♪…) as cues."""
+    return [{"start": round(t["start"], 1), "end": round(max(t["end"], t["start"]), 1), "kind": "captions",
+             "label": f"{t['label']} (in the captions)"} for t in tags or []]

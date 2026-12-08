@@ -36,6 +36,12 @@ Captions from the page.
 """
 
 
+@pytest.fixture(autouse=True)
+def keep_look_alike_frames(monkeypatch):
+    """The test clips are mostly still pictures: keep every frame here (tests of skipping turn it back on)."""
+    monkeypatch.setattr(frames, "SAME_LEVELS", 0)
+
+
 # --------------------------------------------------------------------------- generated media
 
 def _ffmpeg(*args: str) -> None:
@@ -133,23 +139,27 @@ def test_plan_short_video_uses_the_level_as_is(detail):
 
 @pytest.mark.parametrize("detail", ["standard", "high", "max"])
 @pytest.mark.parametrize("duration", [600.0, 3600.0, 4 * 3600.0])
-def test_plan_long_video_spreads_regular_frames(detail, duration):
+@pytest.mark.parametrize("cuts", [None, 0, 12, 10_000])
+def test_plan_long_video_uses_the_whole_frame_budget(detail, duration, cuts):
     level = frames.DETAIL_LEVELS[detail]
-    p = frames.plan(duration, detail)
+    p = frames.plan(duration, detail, cuts)
     assert p["interval"] >= level["interval"]
     regular = duration / p["interval"]
-    if p["interval"] > level["interval"]:  # stretched: regular frames use ~60% of the budget
-        assert regular == pytest.approx(level["max_frames"] * 0.6, rel=0.01)
+    # The cut frames come off the budget first (at most half of it); the regular frames get all the rest.
+    budget = level["max_frames"] - min(cuts or 0, level["max_frames"] // 2)
+    if p["interval"] > level["interval"]:
+        assert regular == pytest.approx(budget, rel=0.01)
     else:
-        assert regular <= level["max_frames"] * 0.6
+        assert regular <= budget
     assert p["min_gap"] == pytest.approx(max(level["min_gap"], p["interval"] / 4), abs=0.001)
     assert p["max_frames"] == level["max_frames"] and p["edge"] == level["edge"]
 
 
 def test_plan_examples_and_unknown_level():
-    assert frames.plan(3600, "standard")["interval"] == pytest.approx(40.0)
-    assert frames.plan(3600, "standard")["min_gap"] == pytest.approx(10.0)
-    assert frames.plan(3600, "max")["interval"] == pytest.approx(10.0)
+    assert frames.plan(3600, "standard")["interval"] == pytest.approx(24.0)
+    assert frames.plan(3600, "standard")["min_gap"] == pytest.approx(6.0)
+    assert frames.plan(600, "standard", cuts=30)["interval"] == pytest.approx(5.0)
+    assert frames.plan(3600, "max")["interval"] == pytest.approx(6.0)
     assert frames.plan(120, "high")["interval"] == 1.0
     assert frames.plan(60, "ultra") == frames.plan(60, "standard")
     longer = [frames.plan(d, "high")["interval"] for d in (60, 600, 6000)]
@@ -360,22 +370,26 @@ def test_describe_an_uploaded_video(media, fake_job, monkeypatch, speech):
     assert s["key_moments"] == [{"time": 0.0, "what": "Start"}, {"time": 3.5, "what": "Bars"},
                                 {"time": 7.0, "what": "Red screen"}]
     assert "[00:00–00:02] shot of frame 1 / action of frame 1" in provider.summary_text
-    assert "[00:00] Hello there." in provider.summary_text
+    assert "[00:00.5] Hello there." in provider.summary_text
 
     assert r["usage"] == {"input_tokens": 350, "output_tokens": 35, "cache_write_tokens": 0, "cache_read_tokens": 3,
                           "models": ["fake-model-1"], "cost_usd": 0.35}
     assert r["transcript"]["source"] == "AI transcription (stand-in)" and r["transcript"]["language"] == "en"
     assert [t["text"] for t in r["transcript"]["segments"]] == [s["text"].strip() for s in SPEECH]
     assert len(speech) == 1 and speech[0]["path"].endswith("My test clip.mp4")
-    assert any("Sounds and music aren't described" in n for n in r["notes"])
+    assert any("The AI didn't hear the sound itself" in n for n in r["notes"])
+    assert all("aren't described" not in n for n in r["notes"])
+    assert isinstance(r["sounds"], list) and r["frame_interval"] == 2.0 and r["speech_status"] == "transcribed"
 
     # files on disk
     base = settings.download_dir()
     folder = base / r["folder"]
     assert r["folder"] == "Video descriptions/My test clip" and folder.is_dir()
-    assert sorted(r["files"]) == ["json", "md", "srt", "txt"]
+    names = {"txt": "description.txt", "md": "description.md", "srt": "description.srt", "json": "description.json",
+             "csv": "shot list.csv", "av": "A-V script.html"}
+    assert sorted(r["files"]) == sorted(names)
     for kind, entry in r["files"].items():
-        assert entry["url"].startswith("/api/files/") and entry["name"] == f"description.{kind}"
+        assert entry["url"].startswith("/api/files/") and entry["name"] == names[kind]
         assert (base / unquote(entry["url"][len("/api/files/"):])).is_file()
         assert entry["size"] == (folder / entry["name"]).stat().st_size
     jpgs = sorted((folder / "frames").glob("*.jpg"))
@@ -394,6 +408,16 @@ def test_describe_an_uploaded_video(media, fake_job, monkeypatch, speech):
     srt = (folder / "description.srt").read_text(encoding="utf-8")
     assert srt.startswith("1\n00:00:00,000 --> 00:00:02,000\naction of frame 1\n[Text: on_screen_text of frame 1]")
     assert srt.count(" --> ") == 6
+    sheet = (folder / "shot list.csv").read_bytes().decode("utf-8")
+    assert sheet.startswith("\ufeff#,Start,End,Seconds,Shot,What happens,People,Items,On-screen text,Editing,Sound,Said\r\n")
+    assert "1,0:00:00,0:00:02,2.0,shot of frame 1,action of frame 1," in sheet and sheet.count("\r\n") == 7
+    av = (folder / "A-V script.html").read_text(encoding="utf-8")
+    assert "<title>A/V script: My test clip</title>" in av and av.count("<tr><td class=t>") == 6
+    assert "“Hello there.”" in av and "<b>On-screen text:</b> on_screen_text of frame 1" in av
+    # pacing from the cuts measured in the clip (3.5 s and 7 s; the frame after each is a tenth of a second on)
+    assert r["cuts"] == pytest.approx([3.6, 7.1], abs=0.11)
+    assert r["pacing"]["measured"] is True and r["pacing"]["cuts"] == 2 and r["pacing"]["first_5s"] == 1
+    assert "PACING" in txt and "2 cuts (cuts measured in the video): 12.0 a minute" in txt
 
     # clean-up: the upload and the work folder are gone
     assert uploads.path_for(up["id"]) is None and not (uploads.upload_root() / up["id"]).exists()
@@ -487,7 +511,7 @@ def test_clean_moments_unit():
     cleaned = describe._clean_moments(raw, 3, 3)
     assert [m["first_frame"] for m in cleaned] == [3, 5]
     assert cleaned[0] == {"first_frame": 3, "shot": "B", "action": "", "people": "", "objects": "",
-                          "on_screen_text": "SALE", "editing": ""}
+                          "on_screen_text": "SALE", "editing": "", "sound": ""}
     assert cleaned[1]["shot"] == "C" and cleaned[1]["action"] == ""
     empty = describe._clean_moments(None, 7, 2)
     assert empty == [describe._placeholder(7, "the AI returned nothing for this part.")]
@@ -643,11 +667,28 @@ def test_clock_rounds_up_into_the_next_second():
 
 
 def test_attach_speech_unit():
-    moments = [{"start": 0.0}, {"start": 5.0}, {"start": 10.0}]
+    moments = [{"start": 0.0, "end": 5.0}, {"start": 5.0, "end": 10.0}, {"start": 10.0, "end": 15.0}]
     describe._attach_speech(moments, [{"start": 9.0, "end": 12.0, "text": "c"}, {"start": 0.0, "end": 1.0, "text": "a"},
-                                      {"start": 4.0, "end": 4.9, "text": "a2"}, {"start": 4.5, "end": 6.0, "text": "b"}, {"start": 20, "end": 21, "text": "d"}])
-    assert [m["speech"] for m in moments] == ["a a2", "b", "c d"]  # by the middle of each line
+                                      {"start": 4.0, "end": 4.9, "text": "a2"}, {"start": 20, "end": 21, "text": "d"}])
+    assert [m["speech"] for m in moments] == ["a a2", "c", "d"]  # a one-word line stays whole, where it starts
     describe._attach_speech([], [{"start": 0, "end": 1, "text": "x"}])  # nothing to attach to: no error
+
+
+def test_attach_speech_splits_a_long_line_by_time():
+    moments = [{"start": 0.0, "end": 2.0}, {"start": 2.0, "end": 4.0}, {"start": 4.0, "end": 6.0},
+               {"start": 6.0, "end": 12.0}, {"start": 12.0, "end": 14.0}]
+    words = "today I am going to show you the three mistakes that cost me my first channel".split()
+    describe._attach_speech(moments, [{"start": 0.5, "end": 11.5, "text": " ".join(words)}])
+    said = [m["speech"] for m in moments]
+    # 1.5 s, 2 s, 2 s and 5.5 s of the 11 s line: the words are shared out the same way, in order.
+    assert said[0].startswith("today") and said[0].endswith("…") and said[4] == ""
+    assert all(s.startswith("…") for s in said[1:4]) and not said[3].endswith("…")
+    assert " ".join(s.strip("…") for s in said if s).split() == words
+    counts = [len(s.strip("…").split()) for s in said[:4]]
+    assert counts == [2, 3, 3, 8]
+    lone = [{"start": 0.0, "end": 5.0}, {"start": 5.0, "end": 9.0}]
+    describe._attach_speech(lone, [{"start": 4.0, "end": 4.0, "text": "zero length line"}, {"start": 9.5, "end": 10, "text": "after"}])
+    assert [m["speech"] for m in lone] == ["zero length line", "after"]  # no time span: where it starts
 
 
 def test_output_folder_names(isolated_data):

@@ -1,0 +1,463 @@
+"""The sound timeline (silences, sudden loud sounds, the sound recognizer, caption sound notes, Gemini listening)
+and the second review's fixes: download progress, speech status, the frame budget, people, tenths of a second,
+speech split across moments, Markdown and items in the summary."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import subprocess
+import tarfile
+
+import pytest
+from test_describe import SPEECH, FakeProvider, describe_upload, moment, use_provider  # noqa: F401
+
+from toolkit import captions, describe, downloader, frames, settings, sounds, vision, whisper_engine
+from toolkit.errors import ToolkitError
+from toolkit.ytdlp_utils import ffmpeg_path
+
+H264 = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
+needs_numpy = pytest.mark.skipif(sounds.np is None, reason="numpy is not installed")
+
+
+@pytest.fixture(autouse=True)
+def keep_look_alike_frames(monkeypatch):
+    monkeypatch.setattr(frames, "SAME_LEVELS", 0)
+
+
+@pytest.fixture
+def speech(monkeypatch):
+    def fake_transcribe(path, job=None, translate=False, progress_range=(0.3, 0.98), target_lang=None):
+        return {"segments": [dict(s) for s in SPEECH], "language": "en", "duration": 10.0, "engine": "Stand-in"}
+
+    monkeypatch.setattr(whisper_engine, "transcribe", fake_transcribe)
+
+
+def _ffmpeg(*args: str) -> None:
+    subprocess.run([ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y", *args], check=True)
+
+
+@pytest.fixture(scope="module")
+def sound_media(tmp_path_factory):
+    if not ffmpeg_path():
+        pytest.skip("ffmpeg is not available")
+    d = tmp_path_factory.mktemp("sound")
+    # A quiet tone (about -33 dB), silent from 3 s to 5 s, then the tone again with a very loud burst at 6.5 s.
+    expr = "if(between(t,3,5),0,if(between(t,6.5,6.8),0.9,0.03))*sin(2*PI*440*t)"
+    _ffmpeg("-f", "lavfi", "-i", f"aevalsrc='{expr}':s=16000:d=8", "-c:a", "pcm_s16le", str(d / "levels.wav"))
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=d=8:s=160x120:r=10", "-i", str(d / "levels.wav"), *H264, "-c:a", "aac",
+            "-shortest", str(d / "levels.mp4"))
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=d=4:s=160x120:r=10", *H264, str(d / "silent_film.mp4"))
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=d=30:s=160x120:r=10", "-f", "lavfi", "-i", "sine=frequency=300:duration=30",
+            *H264, "-c:a", "aac", "-shortest", str(d / "long.mp4"))
+    return {p.stem: p for p in d.iterdir()}
+
+
+# --------------------------------------------------------------------------- download progress (#0)
+
+def test_download_bar_has_a_stretch_for_video_and_for_audio():
+    # What yt-dlp hands the progress hook for each file: the format being downloaded, without requested_formats.
+    video_part = {"vcodec": "avc1.4d401f", "acodec": "none", "format_id": "136"}
+    audio_part = {"vcodec": "none", "acodec": "mp4a.40.2", "format_id": "140"}
+    single = {"vcodec": "avc1", "acodec": "mp4a.40.2", "format_id": "18"}
+    assert describe._stream_share(video_part) == (0.1, 0.85, "the video")
+    assert describe._stream_share(audio_part) == (0.85, 1.0, "the audio")
+    assert describe._stream_share(single) == (0.1, 1.0, "the video")
+    assert describe._stream_share({}) == (0.1, 1.0, "the video")  # codecs unknown: one file
+    assert downloader.stream_share(video_part, False) == ("video", 0.02, 0.85)
+    assert downloader.stream_share(audio_part, False) == ("audio", 0.87, 0.08)
+    assert downloader.stream_share(single, False) == ("video", 0.02, 0.93)
+    assert downloader.stream_share(audio_part, True) == ("audio", 0.02, 0.93)  # an MP3 download is one stream
+
+
+# --------------------------------------------------------------------------- speech status (#12)
+
+def test_speech_status_says_why_there_are_no_words(sound_media, fake_job, monkeypatch):
+    use_provider(monkeypatch, FakeProvider(batch_frames=4))
+
+    def broken(*args, **kwargs):
+        raise ToolkitError("Groq needs an API key.", "Add one in Settings.")
+
+    monkeypatch.setattr(whisper_engine, "transcribe", broken)
+    r, _, _ = describe_upload(fake_job, sound_media["levels"], provider="claude")
+    assert r["speech_status"] == "failed" and r["transcript"] is None
+    assert any("couldn't be transcribed: Groq needs an API key." in n for n in r["notes"])
+
+    monkeypatch.setattr(whisper_engine, "transcribe",
+                        lambda *a, **k: {"segments": [], "language": "en", "engine": "Stand-in"})
+    r, _, _ = describe_upload(fake_job, sound_media["levels"], provider="claude")
+    assert r["speech_status"] == "none_found" and r["transcript"]["segments"] == []
+
+    r, _, _ = describe_upload(fake_job, sound_media["silent_film"], provider="claude")
+    assert r["speech_status"] == "no_audio" and r["sounds"] == []
+    assert not any("hear the sound" in n for n in r["notes"])  # nothing to hear
+
+
+# --------------------------------------------------------------------------- the frame budget (#15)
+
+def test_long_video_uses_the_whole_budget_and_says_so(sound_media, fake_job, monkeypatch, speech):
+    monkeypatch.setitem(frames.DETAIL_LEVELS, "standard", {**frames.DETAIL_LEVELS["standard"], "max_frames": 6})
+    provider = use_provider(monkeypatch, FakeProvider(batch_frames=6))
+    r, _, _ = describe_upload(fake_job, sound_media["long"], provider="claude")
+    assert r["frame_interval"] == pytest.approx(5.0)  # 30 s over 6 frames (no cuts in this clip)
+    assert r["frames_used"] == 6
+    assert any("got a frame about every 5.0 s (instead of every 2 s)" in n and "Standard limit of 6" in n
+               for n in r["notes"])
+    assert "Frames: one every 5 s, plus one right after each cut." in provider.contexts[0]
+
+
+def test_plan_leaves_room_for_the_cuts_found():
+    assert frames.plan(600, "standard", 50)["interval"] == pytest.approx(6.0)  # 150 - 50 frames left for 600 s
+    assert frames.plan(600, "standard", 500)["interval"] == pytest.approx(8.0)  # at most half goes to cuts
+
+
+# --------------------------------------------------------------------------- people (#16)
+
+def test_people_most_recently_seen_are_sent_first():
+    ctx = describe._Context()
+    for part in range(4):
+        ctx.add_people([{"label": f"Person {part}-{i}", "description": f"looks {part}-{i}"} for i in range(12)])
+    text = ctx.people_text()
+    lines = text.splitlines()
+    assert len(lines) == 41 and lines[-1] == "- (and 8 more people seen earlier in the video)"
+    assert "Person 3-11" in text and "Person 3-0" in text  # the part just before: all there
+    assert "Person 0-4" not in text and "Person 0-11" not in text  # the oldest make room
+    ctx.add_people([])
+    ctx.mark_seen("Person 0-5 (in a red coat) walks past; Person 0-50 doesn't exist")
+    assert ctx.people_text().splitlines()[0] == "- Person 0-5: looks 0-5"  # named in this part's moments
+    full = ctx.people_text(None, 5)
+    assert len(full.splitlines()) == 48 and "(and" not in full  # the summary gets everyone, shortened
+    assert "- Person 1-1: looks" in full
+
+
+def test_mark_seen_matches_whole_labels_only():
+    ctx = describe._Context()
+    ctx.add_people([{"label": "Person A (man with a beard)", "description": "x"},
+                    {"label": "Person AB", "description": "y"}])
+    ctx.add_people([])
+    ctx.mark_seen("Person AB waves")
+    assert ctx.seen == {"Person A (man with a beard)": 1, "Person AB": 2}
+
+
+# --------------------------------------------------------------------------- tenths and Markdown (#17, #19)
+
+def _result(**more):
+    moments = [
+        {"start": 10.0, "end": 10.5, "shot": "Close-up", "action": "*new* drop_2024", "people": "", "objects": "",
+         "on_screen_text": "# 1. SALE <b>", "editing": "", "sound": "Whoosh", "speech": "hi"},
+        {"start": 10.5, "end": 11.75, "shot": "Wide", "action": "", "people": "", "objects": "",
+         "on_screen_text": "", "editing": "", "sound": "", "speech": ""},
+    ]
+    base = {"title": "T", "url": None, "author": None, "duration": 12.0, "described_by": "X", "transcript": None,
+            "summary": None, "people": [], "pacing": None, "moments": moments, "notes": [], "sounds": []}
+    base.update(more)
+    return base
+
+
+def test_text_files_keep_tenths_of_a_second():
+    text = describe.to_text(_result())
+    assert "[00:10 – 00:10.5]" in text and "[00:10.5 – 00:11.8]" in text
+    assert describe.clock(12.96, tenths=True) == "00:13" and describe.clock(3725.25, tenths=True) == "1:02:05.2"
+    assert describe._hms(65.5) == "0:01:05.5" and describe._hms(65) == "0:01:05"
+    av = describe.to_av_script(_result())
+    assert "10:00" not in av and "00:10.5" in av
+    lines = describe.pacing_lines({"measured": True, "cuts": 1, "cuts_per_minute": 5.0, "average_shot": 6.0,
+                                   "median_shot": 6.0, "longest": [{"start": 0, "end": 10.5, "seconds": 10.5}],
+                                   "first_5s": 0, "first_10s": 0, "first_30s": 1})
+    assert "00:00–00:10.5 (10.5 s)" in lines[2]
+
+
+def test_markdown_fields_are_list_items_and_ai_text_is_escaped():
+    md = describe.to_text(_result(), markdown=True)
+    assert "- **Shot:** Close-up\n- **What happens:** \\*new\\* drop\\_2024\n" in md
+    assert "- **On-screen text:** \\# 1. SALE \\<b\\>" in md
+    assert "- **Sound:** Whoosh\n- **Said:** \"hi\"" in md
+    plain = describe.to_text(_result())
+    assert "What happens: *new* drop_2024" in plain  # the .txt keeps the text as it is
+    assert describe._md("1. first\n2) second\n- dash\n#tag") == "1\\. first\n2\\) second\n\\- dash\n#tag"
+
+
+# --------------------------------------------------------------------------- summary: items and sound (#20)
+
+def test_summary_gets_items_and_sound_and_returns_them(fake_job, monkeypatch):
+    run = describe._Run(FakeProvider(), 2, 1, 20.0, {"title": "V"}, [], "English", fake_job())
+    run.sounds = [{"start": 0.0, "end": 4.0, "kind": "music", "label": "Music: Hip hop"}]
+    captured = {}
+
+    def ask(provider, system, parts, schema, job, usage):
+        captured["text"] = parts[0][1]
+        return {}
+
+    monkeypatch.setattr(describe, "_ask", ask)
+    describe._summary(run, [{"start": 0.0, "end": 5.5, "shot": "Desk", "action": "", "objects": "A red mug",
+                             "sound": "Lo-fi music"}], "English")
+    assert "[00:00–00:05.5] Desk / Items: A red mug / Sound: Lo-fi music" in captured["text"]
+    assert "Sounds measured in the audio:\n[00:00–00:04] Music: Hip hop" in captured["text"]
+    assert "items" in describe.SUMMARY_SCHEMA["required"] and "sound" in describe.SUMMARY_SCHEMA["required"]
+    s = describe._clean_summary({"overview": "o", "items": [{"time": "1:15", "item": "Nike shoes"}, "a mug",
+                                                            {"time": 3, "item": ""}], "sound": "Upbeat music"})
+    assert s["items"] == [{"time": 75.0, "item": "Nike shoes"}, {"time": None, "item": "a mug"}]
+    assert s["sound"] == "Upbeat music"
+    text = describe.to_text(_result(summary=s))
+    assert "ITEMS AND PRODUCTS\n- 01:15 Nike shoes\n- a mug" in text and "SOUND\nUpbeat music" in text
+
+
+# --------------------------------------------------------------------------- sounds.py
+
+@needs_numpy
+def test_features_have_the_classifier_shape_and_find_the_pitch():
+    np = sounds.np
+    t = np.arange(32000) / sounds.SR
+    f = sounds.features(np.sin(2 * np.pi * 1000 * t).astype(np.float32))
+    assert f.shape == (1, 64, 200) and f.dtype == np.float32
+    band = int(np.argmax(f[0, :, 100]))
+    mel = lambda hz: 1127 * np.log(1 + hz / 700)  # noqa: E731
+    centre = (mel(1000) - mel(0)) / (mel(8000) - mel(0)) * 65 - 1
+    assert abs(band - centre) <= 1  # the loudest band is the one around 1 kHz
+    assert sounds.features(np.zeros(10, dtype=np.float32)).shape == (1, 64, 0)
+
+
+@needs_numpy
+def test_level_cues_find_silences_and_sudden_loud_sounds():
+    quiet, silent, loud = -33.0, -90.0, -5.0
+    levels = [quiet] * 30 + [silent] * 20 + [quiet] * 15 + [loud] * 3 + [quiet] * 12 + [silent] * 5
+    cues = sounds.level_cues(levels)
+    assert {"start": 3.0, "end": 5.0, "kind": "silence", "label": "Silence"} in cues
+    hits = [c for c in cues if c["kind"] == "loud"]
+    assert len(hits) == 1 and hits[0]["start"] == pytest.approx(6.2, abs=0.11)  # not when the tone comes back at 5 s
+    assert not any(c["kind"] == "silence" and c["start"] == 8.0 for c in cues)  # 0.5 s is too short for a silence
+    assert sounds.level_cues([silent] * 10) == [{"start": 0.0, "end": 1.0, "kind": "silence", "label": "Silence"}]
+
+
+@needs_numpy
+def test_tag_cues_merge_music_and_sounds():
+    np = sounds.np
+    labels = [f"label {i}" for i in range(527)]
+    labels[137], labels[141], labels[280], labels[459], labels[0] = (
+        "Music", "Electric guitar", "Exciting music", "Whoosh, swoosh, swish", "Speech")
+    labels[72], labels[506] = "Animal", "Inside, small room"
+
+    def window(**p):
+        v = np.zeros(527)
+        for k, x in p.items():
+            v[int(k[1:])] = x
+        return v
+
+    music = dict(i137=0.9, i141=0.4, i280=0.3, i0=0.8, i72=0.9, i506=0.9)
+    windows = [(0.0, 2.0, window(**music)), (1.0, 3.0, window(**music)), (2.0, 4.0, window(i459=0.6)),
+               (3.0, 5.0, window()), (4.0, 6.0, window(i459=0.5)), (5.0, 7.0, window())]
+    cues = sounds.tag_cues(windows, labels, 6.5)
+    # (the music decision looks at each window's neighbours too, so it ends a window later)
+    assert {"start": 0.0, "end": 4.0, "kind": "music",
+            "label": "Music: Electric guitar, Exciting music (under the speech)"} in cues
+    whoosh = [c for c in cues if c["label"] == "Whoosh"]
+    assert whoosh == [{"start": 2.0, "end": 6.0, "kind": "sound", "label": "Whoosh"}]  # one missed window: joined
+    assert not any(c["label"] in ("Animal", "Inside", "Speech") for c in cues)  # group names and the room left out
+
+
+@needs_numpy
+def test_analyse_measures_a_real_soundtrack(sound_media, fake_job):
+    job = fake_job()
+    r = sounds.analyse(str(sound_media["levels"]), 8.0, job, (0.0, 1.0), tag=False)
+    assert r["tagged"] is False
+    silence = [c for c in r["sounds"] if c["kind"] == "silence"]
+    hits = [c for c in r["sounds"] if c["kind"] == "loud"]
+    assert len(silence) == 1 and silence[0]["start"] == pytest.approx(3.0, abs=0.15)
+    assert silence[0]["end"] == pytest.approx(5.0, abs=0.15)
+    assert len(hits) == 1 and hits[0]["start"] == pytest.approx(6.4, abs=0.25)
+    assert job.progress == pytest.approx(1.0, abs=0.15) and "Listening to the sound" in job.stage
+
+
+class FakeTagger:
+    heard: list = []
+
+    def __init__(self, folder):
+        self.labels = [f"Sound {i}" for i in range(527)]
+
+    def batch(self, feats):
+        FakeTagger.heard.append(feats.shape)
+        p = sounds.np.zeros((len(feats), 527), dtype=sounds.np.float32)
+        p[:, 400] = 0.9
+        return p
+
+    def __call__(self, x):
+        return self.batch(sounds.features(x))[0]
+
+
+@pytest.fixture
+def fake_tagger(monkeypatch):
+    FakeTagger.heard = []
+    monkeypatch.setattr(sounds, "Tagger", FakeTagger)
+    monkeypatch.setattr(sounds, "model_ready", lambda: True)
+    monkeypatch.setattr(sounds, "tagger_installed", lambda: True)
+    return FakeTagger
+
+
+@needs_numpy
+def test_analyse_runs_the_recognizer_every_second(sound_media, fake_job, fake_tagger):
+    r = sounds.analyse(str(sound_media["levels"]), 8.0, fake_job())
+    assert r["tagged"] is True
+    assert fake_tagger.heard == [(7, 64, 200)]  # 2 s windows starting every second, the last at 6 s, in one go
+    assert {"start": 0.0, "end": 8.0, "kind": "sound", "label": "Sound 400"} in r["sounds"]
+
+
+@needs_numpy
+def test_analyse_long_audio_in_batches(tmp_path, fake_job, fake_tagger):
+    wav = tmp_path / "long.wav"
+    _ffmpeg("-f", "lavfi", "-i", "sine=frequency=500:duration=70.5", "-ar", "16000", "-ac", "1", str(wav))
+    r = sounds.analyse(str(wav), 70.5, fake_job())
+    # 32 windows (33 s of sound) at a time; then the 5 that fit in the last 6.5 s, then the last 1.5 s.
+    assert fake_tagger.heard == [(32, 64, 200), (32, 64, 200), (5, 64, 200), (1, 64, 150)]
+    assert {"start": 0.0, "end": 70.5, "kind": "sound", "label": "Sound 400"} in r["sounds"]
+
+
+def test_analyse_without_sound_is_an_error_not_a_hang(sound_media):
+    if sounds.np is None:
+        pytest.skip("numpy is not installed")
+    with pytest.raises(ToolkitError, match="couldn't be read"):
+        sounds.analyse(str(sound_media["silent_film"]), 4.0, None, tag=False)
+
+
+def _tarball(files: dict) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:bz2") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+class _FakeResponse:
+    def __init__(self, body: bytes):
+        self.body, self.headers = body, {"content-length": str(len(body))}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def raise_for_status(self):
+        pass
+
+    def iter_content(self, size):
+        for i in range(0, len(self.body), size):
+            yield self.body[i: i + size]
+
+
+def test_model_download_keeps_only_the_two_files(monkeypatch, fake_job):
+    import requests
+
+    model = b"fake onnx model"
+    body = _tarball({"pkg/model.int8.onnx": model, "pkg/class_labels_indices.csv": b"index,mid,display_name\n",
+                     "pkg/model.onnx": b"big float model", "../../escape.txt": b"nope", "pkg/test_wavs/1.wav": b"x"})
+    asked = []
+    monkeypatch.setattr(requests, "get", lambda url, **kw: asked.append((url, kw)) or _FakeResponse(body))
+    monkeypatch.setattr(sounds, "MODEL_SHA256", hashlib.sha256(model).hexdigest())
+    settings.save({"proxy": "http://127.0.0.1:3128"})
+    ensure = sounds.ensure_model.real
+    job = fake_job()
+    folder = ensure(job, (0.4, 0.5))
+    assert sorted(p.name for p in folder.iterdir()) == ["class_labels_indices.csv", "model.int8.onnx"]
+    assert (folder / "model.int8.onnx").read_bytes() == model and sounds.model_ready()
+    assert not list(settings.DATA_DIR.rglob("escape.txt")) and not list(settings.TEMP_DIR.iterdir())
+    assert asked[0][0] == sounds.MODEL_URL and asked[0][1]["proxies"]["https"] == "http://127.0.0.1:3128"
+    assert "Getting the sound recognizer (48 MB, only once)… 100%" in job.stages
+    asked.clear()
+    assert ensure(job) == folder and asked == []  # once only
+
+
+def test_model_download_refuses_a_different_file(monkeypatch):
+    import requests
+
+    body = _tarball({"pkg/model.int8.onnx": b"tampered", "pkg/class_labels_indices.csv": b"x"})
+    monkeypatch.setattr(requests, "get", lambda url, **kw: _FakeResponse(body))
+    with pytest.raises(ToolkitError, match="isn't the expected file"):
+        sounds.ensure_model.real()
+    assert not sounds.model_ready() and not (sounds.model_dir() / "model.int8.onnx").exists()
+
+
+def test_caption_sound_notes_keep_their_times():
+    raw = [{"start": 0.5, "end": 2.6, "text": "[Music]"}, {"start": 2.6, "end": 4.0, "text": "[Music] so today"},
+           {"start": 5.0, "end": 6.0, "text": "♪ ♪"}, {"start": 7.0, "end": 8.0, "text": "(applause) thanks [Foreign]"},
+           {"start": 9.0, "end": 9.5, "text": "[__] no"}]
+    assert captions.sound_tags(raw) == [{"start": 0.5, "end": 4.0, "label": "Music"},
+                                        {"start": 5.0, "end": 6.0, "label": "Music"},
+                                        {"start": 7.0, "end": 8.0, "label": "Applause"}]
+    assert sounds.from_captions([{"start": 0.5, "end": 4.0, "label": "Music"}]) == [
+        {"start": 0.5, "end": 4.0, "kind": "captions", "label": "Music (in the captions)"}]
+
+
+# --------------------------------------------------------------------------- the whole run with sound
+
+def test_no_ai_moments_list_the_measured_sounds(sound_media, fake_job, monkeypatch, speech):
+    use_provider(monkeypatch, None)
+    r, _, _ = describe_upload(fake_job, sound_media["levels"], provider="none")
+    assert any(c["label"] == "Silence" for c in r["sounds"])
+    quiet = [m for m in r["moments"] if m["start"] < 5.0 and m["end"] > 3.0]  # frames every 2 s: 2-4 s and 4-6 s
+    assert len(quiet) == 2 and all("Silence" in m["sound"] for m in quiet)
+    assert "Silence" not in r["moments"][0]["sound"]
+    assert any("couldn't be downloaded (no downloads in tests)" in n for n in r["notes"])
+    assert "SOUNDS MEASURED IN THE AUDIO" in (settings.download_dir() / r["files"]["txt"]["path"]).read_text(
+        encoding="utf-8")
+
+
+class ListeningProvider(FakeProvider):
+    hears_audio = True
+
+    def __init__(self, decline_with_audio=False):
+        super().__init__(batch_frames=4, name="gemini")
+        self.decline_with_audio = decline_with_audio
+        self.clips: list[bytes] = []
+        self.texts: list[str] = []
+
+    def generate(self, system, parts, schema, max_tokens, job=None):
+        audio = [v for k, v in parts if k == "audio"]
+        if "moments" in schema["properties"]:
+            self.clips += audio
+            self.texts += [v for k, v in parts if k == "text"]
+            if audio and self.decline_with_audio:
+                raise vision.Declined("RECITATION")
+        return super().generate(system, [p for p in parts if p[0] != "audio"], schema, max_tokens, job)
+
+
+def test_gemini_hears_each_part(sound_media, fake_job, monkeypatch, speech):
+    provider = use_provider(monkeypatch, ListeningProvider())
+    r, _, _ = describe_upload(fake_job, sound_media["levels"], provider="gemini")
+    assert len(provider.clips) == len([c for c in provider.calls if c != "summary"]) >= 1
+    assert all(len(c) > 500 for c in provider.clips)
+    assert any(t.startswith("The sound of this part: 0:00 in this clip is 00:00 in the video.") for t in provider.texts)
+    assert not any("didn't hear the sound" in n for n in r["notes"])
+    assert any(c["kind"] == "silence" for c in r["sounds"])
+
+    settings.save({"gemini_listen": False})
+    provider = use_provider(monkeypatch, ListeningProvider())
+    r, _, _ = describe_upload(fake_job, sound_media["levels"], provider="gemini")
+    assert provider.clips == [] and any("didn't hear the sound itself" in n for n in r["notes"])
+
+
+def test_a_part_refused_with_its_sound_is_described_without_it(sound_media, fake_job, monkeypatch, speech):
+    provider = use_provider(monkeypatch, ListeningProvider(decline_with_audio=True))
+    r, _, _ = describe_upload(fake_job, sound_media["levels"], provider="gemini")
+    parts = len([c for c in provider.calls if c != "summary"])
+    assert parts >= 1 and len(provider.clips) == parts  # each part was tried once with its sound
+    assert all(not m["missing"] for m in r["moments"])
+    assert any(f"wouldn't take the sound of {parts} part(s)" in n for n in r["notes"])
+
+
+# --------------------------------------------------------------------------- settings
+
+def test_gemini_listen_setting():
+    assert settings.load()["gemini_listen"] is True
+    assert settings.save({"gemini_listen": False})["gemini_listen"] is False
+    assert settings.save({"gemini_listen": "true"})["gemini_listen"] is True
+    with pytest.raises(ValueError, match="on or off"):
+        settings.save({"gemini_listen": "maybe"})
+    settings.SETTINGS_FILE.write_text('{"gemini_listen": "no"}', encoding="utf-8")
+    settings._cache = None
+    assert settings.load()["gemini_listen"] is False
+    settings.SETTINGS_FILE.write_text('{"gemini_listen": [1]}', encoding="utf-8")
+    settings._cache = None
+    assert settings.load()["gemini_listen"] is True
+    assert settings.public_view()["gemini_listen"] is True

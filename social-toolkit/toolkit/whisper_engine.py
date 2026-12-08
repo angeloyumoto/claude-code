@@ -95,8 +95,8 @@ def _transcribe(path: str, job, translate: bool, progress_range) -> dict:
     if not local_available():
         raise ToolkitError(
             "The free on-computer AI transcriber isn't installed.",
-            "Close the app and run the Start file again so it can finish installing, or add a free Groq "
-            "API key in Settings > AI transcription.")
+            "Close the app and run the Start file again so it can finish installing (if it can't, the Start "
+            "window says why). Meanwhile you can add a free Groq API key in Settings > AI transcription.")
     return _transcribe_local(path, s["whisper_model"], job, translate, progress_range)
 
 

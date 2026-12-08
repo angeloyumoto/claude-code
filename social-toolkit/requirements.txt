@@ -7,3 +7,4 @@ python-multipart>=0.0.9
 requests>=2.32
 anthropic>=2.18
 imageio-ffmpeg>=0.5.1
+numpy>=1.26  # finding the cuts when describing a video

@@ -58,6 +58,19 @@ def isolated_data(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "_cache_mtime", None)
     yield {"data": data, "downloads": downloads}
     settings._cache = None
+
+
+@pytest.fixture(autouse=True)
+def no_sound_recognizer_download(monkeypatch):
+    """Tests never fetch the 48 MB sound recognizer: Describe goes on with the levels only, as when offline."""
+    from toolkit import sounds
+    from toolkit.errors import ToolkitError
+
+    def refuse(*args, **kwargs):
+        raise ToolkitError("no downloads in tests")
+
+    refuse.real = sounds.ensure_model  # for the tests of the download itself (with a stand-in server)
+    monkeypatch.setattr(sounds, "ensure_model", refuse)
     settings._cache_mtime = None
 
 
