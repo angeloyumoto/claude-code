@@ -56,7 +56,7 @@ def test_playlist_says_which_videos_were_skipped_besides_the_login_ones(monkeypa
     assert notes == [
         "Skipped 1 video that YouTube wanted a login for. To get it, set your browser login in Settings and try "
         "again.",
-        "Skipped 3 videos that couldn't be downloaded (deleted, private or not available in your country): "
+        "Skipped 3 videos that couldn't be downloaded (deleted, private, not out yet or not available in your country): "
         f"youtu.be/{GONE}, youtu.be/{BLOCKED}, youtu.be/{PREMIERE}."]
 
 
@@ -66,9 +66,12 @@ def test_playlist_with_nothing_skipped_has_no_note(monkeypatch, fake_job, media_
 
 def test_many_skipped_videos_name_only_three():
     ids = [f"gone{i}" for i in range(5)]
-    assert downloader.skipped_note(ids, youtube=False) == (
-        "Skipped 5 videos that couldn't be downloaded (deleted, private or not available in your country): "
-        "gone0, gone1, gone2 and 2 more.")
+    assert downloader.skipped_note(ids, youtube=True) == (
+        "Skipped 5 videos that couldn't be downloaded (deleted, private, not out yet or not available in your country): "
+        "youtu.be/gone0, youtu.be/gone1, youtu.be/gone2 and 2 more.")
+    # Other sites' bare ids wouldn't help, so they aren't listed.
+    assert downloader.skipped_note(ids[:1], youtube=False) == (
+        "Skipped 1 video that couldn't be downloaded (deleted, private, not out yet or not available in your country).")
 
 
 def test_skipped_videos_are_counted_once_and_page_errors_are_left_out():
@@ -83,3 +86,17 @@ def test_skipped_videos_are_counted_once_and_page_errors_are_left_out():
     ydl = types.SimpleNamespace(params={"logger": logger})
     assert downloader.skipped_other(ydl, {"id": "PLx"}, ["aaaaaaaaaaa"]) == ["bbbbbbbbbbb", "7300000000000000000"]
     assert downloader.skipped_other(types.SimpleNamespace(params={}), None, []) == []
+
+
+def test_login_skips_on_other_sites_and_page_errors_are_told_apart():
+    logger = types.SimpleNamespace(errors=[
+        "ERROR: [Instagram] C1aBcDeFgHi: Requested content is not available, rate-limit reached or login required. "
+        "Use --cookies ...",
+        "ERROR: [TikTok] 7301234567890123456: This post may not be comfortable for some audiences. Log in for access.",
+        "ERROR: [TikTok] 7300000000000000001: Video not available",
+        "ERROR: [youtube:tab] UUabcdefghijklmnopqrstuv: The playlist does not exist.",
+        "ERROR: [tiktok:user] someone: Unable to extract secondary user ID"])
+    ydl = types.SimpleNamespace(params={"logger": logger})
+    assert downloader.skipped_needing_login(ydl, {"id": "UCx"}, []) == ["C1aBcDeFgHi", "7301234567890123456"]
+    assert downloader.skipped_other(ydl, {"id": "UCx"}, []) == ["7300000000000000001"]
+

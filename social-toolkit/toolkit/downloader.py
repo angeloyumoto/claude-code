@@ -87,27 +87,47 @@ def _videos(count: int) -> str:
 
 
 # One video of a whole playlist or profile that yt-dlp skipped (and logged): "ERROR: [site] <id>: <reason>".
-_SKIPPED_ENTRY = re.compile(r"(?:ERROR:\s*)?\[[\w:]+\]\s+([\w-]+):", re.I)
+_SKIPPED_ENTRY = re.compile(r"(?:ERROR:\s*)?\[([\w:]+)\]\s+([\w-]+):\s*(.*)", re.I | re.S)
+# Errors about a playlist, channel or profile page itself (youtube:tab, tiktok:user…) are never a skipped video.
+_PAGE_EXTRACTOR = re.compile(r":tab$|playlist|user|channel", re.I)
+# A skip a login could fix, on any site ("login required", "Log in for access", "rate-limit reached or login…").
+_LOGIN_REASON = re.compile(r"--cookies|sign in|members.only|join this channel|login required|log ?in (?:to|for)|"
+                           r"private video|rate.?limit|captcha", re.I)
+
+
+def _skipped(ydl, info, login_ids: list[str]) -> list[tuple[str, bool]]:
+    """(id, a login could help) for each video a whole-playlist download skipped and logged, each id once."""
+    seen, out = set(login_ids), []
+    own_id = (info or {}).get("id")  # an error about the playlist page itself isn't a skipped video
+    for error in getattr(ydl.params.get("logger"), "errors", None) or []:
+        found = _SKIPPED_ENTRY.match(error.strip())
+        if not found or _PAGE_EXTRACTOR.search(found.group(1)) or found.group(2) in seen or found.group(2) == own_id:
+            continue
+        seen.add(found.group(2))
+        out.append((found.group(2), bool(_LOGIN_REASON.search(found.group(3)))))
+    return out
 
 
 def skipped_other(ydl, info, login_ids: list[str]) -> list[str]:
     """The videos a whole-playlist download skipped for other reasons than a login (deleted, private, blocked
-    in the user's country, not out yet). The login ones are counted by skipped_for_login."""
-    ids: list[str] = []
-    own_id = (info or {}).get("id")  # an error about the playlist page itself isn't a skipped video
-    for error in getattr(ydl.params.get("logger"), "errors", None) or []:
-        found = _SKIPPED_ENTRY.match(error.strip())
-        if found and found.group(1) not in login_ids and found.group(1) != own_id and found.group(1) not in ids:
-            ids.append(found.group(1))
-    return ids
+    in the user's country, not out yet). The YouTube login ones are counted by skipped_for_login."""
+    return [vid for vid, login in _skipped(ydl, info, login_ids) if not login]
+
+
+def skipped_needing_login(ydl, info, login_ids: list[str]) -> list[str]:
+    """The videos a whole-playlist download skipped because the site wanted a login (any site)."""
+    return [vid for vid, login in _skipped(ydl, info, login_ids) if login]
 
 
 def skipped_note(ids: list[str], youtube: bool) -> str:
-    """A plain note on the videos skipped_other found, naming up to 3 of them."""
-    names = [f"youtu.be/{i}" if youtube else i for i in ids[:3]]
-    more = f" and {len(ids) - 3} more" if len(ids) > 3 else ""
-    return (f"Skipped {_videos(len(ids))} that couldn't be downloaded (deleted, private or not available in "
-            f"your country): {', '.join(names)}{more}.")
+    """A plain note on the videos skipped_other found. YouTube ones are named (up to 3) as links the user can
+    open; other sites' bare ids wouldn't help."""
+    names = ""
+    if youtube:
+        more = f" and {len(ids) - 3} more" if len(ids) > 3 else ""
+        names = ": " + ", ".join(f"youtu.be/{i}" for i in ids[:3]) + more
+    return (f"Skipped {_videos(len(ids))} that couldn't be downloaded (deleted, private, not out yet or not "
+            f"available in your country){names}.")
 
 
 def _download_with_login(job, ids: list[str], extra: dict, notes: list[str]) -> None:
@@ -277,12 +297,14 @@ def run(job) -> dict:
         with open_link(url, extra, download=True, notes=notes, done=got_something) as (ydl, info):
             skipped = skipped_for_login(ydl) if allow_playlist and link.platform == "youtube" else []
             others = skipped_other(ydl, info, skipped) if allow_playlist else []
+            need_login = (skipped_needing_login(ydl, info, skipped)
+                          if allow_playlist and link.platform != "youtube" else [])
     except ToolkitError as exc:
         target = classify(url)
         if not (target.platform == "reddit" and target.kind == "post"):
             raise
         ydl, info = _reddit_playlist_download(job, url, extra, notes, got_something, exc)
-        skipped, others = [], []
+        skipped, others, need_login = [], [], []
     if skipped:
         if sent_login(ydl):
             notes.append(f"Skipped {_videos(len(skipped))} that YouTube wouldn't give even with your login.")
@@ -291,6 +313,12 @@ def run(job) -> dict:
         else:
             notes.append(f"Skipped {_videos(len(skipped))} that YouTube wanted a login for. To get "
                          f"{'it' if len(skipped) == 1 else 'them'}, set your browser login in Settings and try again.")
+    if need_login:
+        them = "it" if len(need_login) == 1 else "them"
+        notes.append(f"Skipped {_videos(len(need_login))} that wouldn't download even with your login. Press "
+                     "Check login in Settings to see if it still works." if login_configured() else
+                     f"Skipped {_videos(len(need_login))} that the site wanted a login for. To get {them}, set "
+                     "your browser login in Settings and try again.")
     if others:
         notes.append(skipped_note(others, link.platform == "youtube"))
 
