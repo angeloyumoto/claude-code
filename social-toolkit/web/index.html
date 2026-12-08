@@ -268,6 +268,10 @@
           <button type="button" class="btn ghost small" data-clear="gemini_api_key">Remove</button>
           <label class="field" for="s-gemini-model">Model</label>
           <input type="text" id="s-gemini-model" class="short" spellcheck="false">
+          <div class="sub-option">
+            <label class="check"><input type="checkbox" id="s-gemini-listen" aria-describedby="s-gemini-listen-hint" checked> Let Gemini listen to the sound too</label>
+            <span class="muted small" id="s-gemini-listen-hint">Gemini also gets the video's audio, so it can describe music, sound effects and tone of voice. Uses more of your free allowance.</span>
+          </div>
         </div>
         <div class="row" id="s-openai-v-row">
           <input type="password" id="s-openai-key-v" autocomplete="off" placeholder="OpenAI API key (sk-…)">

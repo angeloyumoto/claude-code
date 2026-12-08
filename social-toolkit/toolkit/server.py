@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import mimetypes
 import os
 import shutil
@@ -114,6 +115,12 @@ def create_jobs(req: JobRequest):
     return {"jobs": [j.to_dict() for j in created]}
 
 
+def _save_failed(exc: OSError) -> HTTPException:
+    if exc.errno == errno.ENOSPC:  # Windows' "disk full" errors arrive as this too
+        return HTTPException(507, "Your disk is full, so the file couldn't be saved. Free some space and try again.")
+    return HTTPException(500, f"Couldn't save the file: {exc}")
+
+
 @app.post("/api/upload")
 async def upload_file(request: Request):
     """Save a video or audio file. The app sends the file itself as the body, with its name in X-File-Name,
@@ -130,7 +137,7 @@ async def upload_file(request: Request):
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         except OSError as exc:
-            raise HTTPException(500, f"Couldn't save the file: {exc}") from exc
+            raise _save_failed(exc) from exc
         finally:
             await form.close()
 
@@ -141,7 +148,7 @@ async def upload_file(request: Request):
     try:
         writer = await run_in_threadpool(uploads.Writer, name)
     except OSError as exc:
-        raise HTTPException(500, f"Couldn't save the file: {exc}") from exc
+        raise _save_failed(exc) from exc
     buffer = bytearray()
     try:
         async for chunk in request.stream():
@@ -159,7 +166,7 @@ async def upload_file(request: Request):
         raise HTTPException(400, str(exc)) from exc
     except OSError as exc:
         writer.abort()
-        raise HTTPException(500, f"Couldn't save the file: {exc}") from exc
+        raise _save_failed(exc) from exc
     except BaseException:  # the browser went away mid-upload, or the app is stopping
         writer.abort()
         raise
@@ -246,11 +253,25 @@ def status():
         "model_cached": whisper_engine.model_cached(s["whisper_model"]),
         "engine": s["transcribe_engine"],
         "claude_connector": _has_module("anthropic"),
+        "claude_ready": _claude_ready(s),
         "describe_provider": s.get("describe_provider"),
         "download_dir": folder,
         "folder_ok": folder_ok,
         "python": sys.version.split()[0],
     }
+
+
+def _claude_ready(s: dict) -> bool:
+    """True when Claude would accept its credentials: a saved key, ANTHROPIC_API_KEY or an `ant auth login`
+    sign-in. It only builds the client (nothing is sent), and never fails: the status must always answer."""
+    if not _has_module("anthropic"):
+        return False
+    try:
+        model, key = s.get("claude_model") or "claude-opus-5-5", s.get("anthropic_api_key") or ""
+        vision.ClaudeProvider(model, key).check_ready()
+        return True
+    except Exception:  # noqa: BLE001 - no key, a proxy Claude can't use, a broken sign-in file…
+        return False
 
 
 def _has_module(name: str) -> bool:

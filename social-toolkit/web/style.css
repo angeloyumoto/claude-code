@@ -19,7 +19,8 @@
   --good: #0aac23;
   --good-text: #006c10;
   --warning: #fbb315;
-  --critical: #dc3c3d;
+  --critical: #dc3c3d; /* borders and icons */
+  --critical-text: #b42324; /* red text: 5.9:1 on --surface-2 */
   --critical-wash: rgba(220, 60, 61, 0.08);
   --yt: #ff0033; --tt: #111111; --ig: #e1306c; --rd: #ff4500; --fb: #1877f2; --x: #111111; --web: #8a8a8a;
   --radius: 12px;
@@ -45,6 +46,7 @@
     --accent-wash: rgba(51, 140, 237, 0.15);
     --bar-muted: #5e5e5e;
     --good-text: #53c556;
+    --critical-text: #ff7b7b; /* 6.3:1 on --surface-2 */
     --critical-wash: rgba(220, 60, 61, 0.14);
     --tt: #25f4ee; --x: #e7e7e7;
     --shadow: none;
@@ -53,6 +55,8 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
+/* Anything scrolled to or focused stops below the sticky top bar (62 px tall; 137 px on a phone, see below). */
+html { scroll-padding-top: 76px; }
 body {
   background: var(--page);
   color: var(--text);
@@ -210,7 +214,11 @@ button.btn:disabled { opacity: 0.5; cursor: default; }
 }
 .drop.over { border-color: var(--accent); background: var(--accent-wash); }
 .files:not(:empty) { margin-top: 8px; }
-.upload-row .bad { color: var(--critical); max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Wraps in a narrow window so the name stays readable; an error gets its own line under the name. */
+.upload-row { flex-wrap: wrap; row-gap: 4px; }
+.upload-row .name { flex: 1 1 120px; }
+.upload-row > button { margin-left: auto; }
+.upload-row .bad { color: var(--critical-text); order: 1; flex: 1 1 100%; padding-left: 28px; overflow-wrap: anywhere; }
 .upload-row .muted.small svg { width: 14px; height: 14px; color: var(--good); vertical-align: -2px; margin-right: 4px; }
 .upload-progress { display: inline-flex; align-items: center; gap: 8px; }
 .mini-bar { width: 90px; height: 4px; background: var(--surface-3); border-radius: 999px; overflow: hidden; display: inline-block; }
@@ -263,6 +271,11 @@ dl.fields { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px
 dl.fields dt { color: var(--text-2); font-size: 13px; padding-top: 1px; }
 dl.fields dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
 dl.fields dd.onscreen { font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; font-size: 13px; background: var(--surface-2); border-radius: 6px; padding: 2px 8px; justify-self: start; }
+ul.facts { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 14px; line-height: 1.6; }
+dl.time-rows { gap: 6px 14px; }
+dl.time-rows dt { white-space: nowrap; }
+.search-words { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 2px; font-size: 13px; }
+.search-words .terms { background: var(--surface-2); border-radius: 6px; padding: 1px 8px; overflow-wrap: anywhere; }
 blockquote.speech { margin: 0; padding: 6px 12px; border-left: 3px solid var(--border-strong); color: var(--text-2); font-size: 14px; font-style: italic; }
 blockquote.speech .said { font-style: normal; font-weight: 600; }
 
@@ -341,6 +354,8 @@ details.desc p { white-space: pre-wrap; font-size: 14px; color: var(--text-2); m
 .setting p { margin: 0; color: var(--text-2); font-size: 14px; }
 .setting .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .setting .row > input { flex: 1; min-width: 220px; }
+.setting .row > .sub-option { flex: 1 1 100%; display: grid; gap: 2px; }
+.sub-option .muted { padding-left: 23px; } /* lines up with the checkbox's label */
 .radio-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
 .radio-cards label { border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; cursor: pointer; }
 .radio-cards label:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; background: var(--accent-wash); }
@@ -366,6 +381,7 @@ details.desc p { white-space: pre-wrap; font-size: 14px; color: var(--text-2); m
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 @media (max-width: 760px) {
+  html { scroll-padding-top: 152px; }
   .topbar { flex-wrap: wrap; gap: 10px; padding: 10px 14px; }
   .tabs { order: 3; width: 100%; flex-wrap: wrap; }
   .tabs button { flex: 1 1 auto; padding: 6px 8px; }

@@ -330,12 +330,27 @@
       next();
     }
 
+    /* The row is built once; only its status part is swapped when the state changes, and progress just moves the
+       bar. Rebuilding it on every progress event would replace the Remove button under the mouse and drop focus. */
     function draw(item) {
       const pct = item.file.size ? Math.min(100, Math.round((item.loaded / item.file.size) * 100)) : 0;
-      const status = item.state === 'ready' ? h('span', { class: 'muted small num' }, icon('check'), 'Ready')
-        : item.state === 'error' ? h('span', { class: 'small bad', text: item.error })
-          : item.state === 'waiting' ? h('span', { class: 'muted small', text: 'Waiting…' })
-            : h('span', { class: 'upload-progress' }, h('span', { class: 'mini-bar' }, h('i', { style: `width:${pct}%` })), h('span', { class: 'muted small num', text: pct + '%' }));
+      if (item.drawn === item.state) {
+        if (item.bar) { item.bar.style.width = pct + '%'; item.pct.textContent = pct + '%'; }
+        return;
+      }
+      item.drawn = item.state;
+      item.bar = item.pct = null;
+      let status;
+      if (item.state === 'ready') status = h('span', { class: 'muted small num' }, icon('check'), 'Ready');
+      else if (item.state === 'error') status = h('span', { class: 'small bad', title: item.error, text: item.error });
+      else if (item.state === 'waiting') status = h('span', { class: 'muted small', text: 'Waiting…' });
+      else {
+        item.bar = h('i', { style: `width:${pct}%` });
+        item.pct = h('span', { class: 'muted small num', text: pct + '%' });
+        status = h('span', { class: 'upload-progress' }, h('span', { class: 'mini-bar' }, item.bar), item.pct);
+      }
+      if (item.status) { item.status.replaceWith(status); item.status = status; return; }
+      item.status = status;
       item.row.replaceChildren(
         icon(AUDIO_EXT.test(item.file.name) || (item.file.type || '').startsWith('audio/') ? 'audio' : 'video'),
         h('span', { class: 'name', title: item.file.name, text: item.file.name }),
@@ -410,12 +425,13 @@
   const dropUpload = job => { if (job.upload_id && job.status !== 'done') api.del('/api/upload/' + job.upload_id).catch(() => {}); };
 
   // ------------------------------------------------------------------ tabs & status
-  function showTab(name) {
+  // keyFor: the AI whose key row Settings should show (from the Describe tab's note).
+  function showTab(name, keyFor = null) {
     for (const b of $$('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
     for (const p of $$('main > .panel')) p.hidden = p.id !== 'tab-' + name;
     localStorage.setItem('social-toolkit-tab', name);
-    if (name === 'settings') loadSettings();
     if (name === 'analytics' && lastAnalytics) requestAnimationFrame(() => redrawChart());
+    return name === 'settings' ? loadSettings(keyFor) : Promise.resolve();
   }
   $$('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
   $('.tabs').addEventListener('keydown', e => {
@@ -708,7 +724,7 @@
   const vCards = new Map();
   const vUploader = makeUploader('v', { videoOnly: true, max: 10 });
   const V_FIELDS = [['shot', 'Shot'], ['action', 'What happens'], ['people', 'People'], ['objects', 'Items'],
-    ['on_screen_text', 'On-screen text'], ['editing', 'Editing']];
+    ['on_screen_text', 'On-screen text'], ['editing', 'Editing'], ['sound', 'Sound']];
   const CLAUDE_NAMES = { 'claude-opus-5-5': 'Claude Opus 5.5', 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-haiku-5-5': 'Claude Haiku 5.5' };
   // Rough cost at Standard detail with Opus, from frames × image tokens plus the written output.
   const CLAUDE_PRICE_SHARE = { 'claude-opus-5-5': 1, 'claude-sonnet-5-5': 0.5, 'claude-haiku-5-5': 0.025 };
@@ -720,17 +736,30 @@
     return fmt.dur(whole) + (tenth > 0 ? '.' + tenth : '');
   }
   const money = usd => (usd < 0.01 ? '< $0.01' : '$' + (usd < 10 ? usd.toFixed(2) : usd.toFixed(0)));
+  const oneDecimal = x => nf.format(Math.round(x * 10) / 10); // 4, or 6.7 when not whole
+
+  function speechLabel(r, segs) {
+    switch (r.speech_status) {
+      case 'captions': return 'Speech: captions';
+      case 'transcribed': return 'Speech: ' + ((r.transcript && r.transcript.source) || 'transcribed');
+      case 'none_found': return 'No speech found';
+      case 'no_audio': return 'No sound';
+      case 'failed': return 'Speech not transcribed (see notes)';
+      default: return segs.length ? 'Speech: ' + r.transcript.source : 'No speech found'; // saved before speech_status
+    }
+  }
 
   function aiNote() {
     const note = $('#v-ai-note');
     const p = $('#v-provider').value;
     const s = SETTINGS || {};
-    const goSettings = h('a', { href: '#', onclick: e => { e.preventDefault(); showTab('settings'); $('#s-describe').scrollIntoView({ block: 'start' }); } }, 'Open Settings');
+    const goSettings = h('a', { href: '#', onclick: e => { e.preventDefault(); openKeySettings(p); } }, 'Open Settings');
     note.classList.remove('warn');
     let parts;
     if (p === 'claude') {
       const model = s.claude_model || 'claude-opus-5-5';
-      if (!s.anthropic_api_key_set) { note.classList.add('warn'); parts = ['Add a Claude API key first (or sign in with Anthropic\'s ant auth login tool). ', goSettings]; }
+      // A sign-in with ant auth login, or ANTHROPIC_API_KEY, works without a saved key.
+      if (!s.anthropic_api_key_set && !(STATUS && STATUS.claude_ready)) { note.classList.add('warn'); parts = ['Add a Claude API key first (or sign in with Anthropic\'s ant auth login tool). ', goSettings]; }
       else {
         const share = CLAUDE_PRICE_SHARE[model] ?? 1;
         parts = [`${CLAUDE_NAMES[model] || model}. Rough cost at Standard detail: about ${money(0.3 * share)} for a 1-minute Short and ${money(1 * share)} for a 10-minute video. `
@@ -854,8 +883,10 @@
     const chips = h('div', { class: 'chips' },
       h('span', { class: 'chip' }, h('b', { text: fmt.int(moments.length) }), moments.length === 1 ? ' moment' : ' moments'),
       h('span', { class: 'chip', title: 'Still frames the AI looked at' }, h('b', { text: fmt.int(r.frames_used) }), ' frames'),
-      h('span', { class: 'chip', text: r.described_by ? 'By ' + r.described_by : 'No AI' }),
-      h('span', { class: 'chip', text: r.transcript ? 'Speech: ' + r.transcript.source : 'No speech found' }),
+      isNum(r.frame_interval) && r.frame_interval > 0 && h('span', { class: 'chip', title: 'Time between the regular frames. More are taken right after each cut.' },
+        'A frame every ', h('b', { text: oneDecimal(r.frame_interval) }), ' s'),
+      h('span', { class: 'chip', text: r.provider === 'none' || !r.described_by ? 'No AI' : 'By ' + r.described_by }),
+      h('span', { class: 'chip', title: (r.transcript && r.transcript.source) || null, text: speechLabel(r, segs) }),
       cost != null && h('span', { class: 'chip', title: tokens }, '≈ ', h('b', { text: money(cost) })),
       cost == null && r.usage && h('span', { class: 'chip', text: tokens }),
       isNum(r.seconds) && h('span', { class: 'chip', text: 'took ' + fmt.dur(r.seconds) }));
@@ -871,10 +902,12 @@
         h('h3', null, r.url ? h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', text: r.title }) : r.title),
         chips));
     const notes = (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(n => h('li', { text: n }))) : null;
-    const dl = (f, label) => f && h('a', { class: 'btn small ghost', href: f.url + '?download=1', download: f.name }, icon('download'), label);
+    const dl = (f, label, title) => f && f.url && h('a', { class: 'btn small ghost', href: f.url + '?download=1', download: f.name, title }, icon('download'), label);
     const toolbar = h('div', { class: 'toolbar' },
       files.txt && btn('Copy all', () => copyFile(files.txt.url), 'btn small', 'copy'),
       h('span', { class: 'grow' }),
+      dl(files.csv, 'Shot list (spreadsheet)', 'One row per moment. Opens in Excel or Google Sheets.'),
+      dl(files.av, 'A/V script', "What's seen beside what's heard, as a page to open, print, or copy into Google Docs or Word."),
       dl(files.txt, '.txt'), dl(files.md, '.md'), dl(files.srt, '.srt'), dl(files.json, '.json'),
       files.txt && btn('Show in folder', () => openFolder(files.txt.path), 'btn small ghost', 'folder'),
       btn('Remove', () => removeDescribe(entry), 'btn small ghost danger'));
@@ -938,9 +971,18 @@
       target.classList.add('flash');
     }
 
+    const jumpBtn = (sec, label) => h('button', { type: 'button', class: 'linkish ts', title: 'Show in the timeline', onclick: () => jumpTo(sec), text: label || vClock(sec) });
+    const timedSection = (rows, title, open = true) => rows.length ? h('details', { class: 'section', open },
+      h('summary', null, h('span', { text: `${title} (${rows.length})` })),
+      // A time (when known) beside what happens then, like the fields of a moment.
+      h('dl', { class: 'fields time-rows' }, rows.map(([time, what]) => [h('dt', null, time), h('dd', null, what)]).flat())) : null;
+
     // ---- overall summary
     let summary = null;
     const s = r.summary;
+    // Everyone the AI kept track of stands in when the summary has no people (or there is no summary).
+    const people = (s && s.people && s.people.length ? s.people : r.people || []).filter(p => p && p.label);
+    const peopleList = people.length ? h('ul', null, people.map(p => h('li', null, h('b', { text: p.label }), p.description ? ' – ' + p.description : ''))) : null;
     if (s) {
       const block = (title, text) => text && h('div', { class: 'sum-block' }, h('h4', { text: title }), h('p', { text }));
       summary = h('details', { class: 'section summary-box', open: true },
@@ -950,20 +992,58 @@
           block('Hook (first seconds)', s.hook),
           block('Settings', s.settings),
           block('Visual style', s.visual_style),
-          s.people?.length ? h('div', { class: 'sum-block' }, h('h4', { text: 'People' }),
-            h('ul', null, s.people.map(p => h('li', null, h('b', { text: p.label }), p.description ? ' – ' + p.description : '')))) : null),
+          block('Sound', s.sound),
+          peopleList && h('div', { class: 'sum-block' }, h('h4', { text: 'People' }), peopleList)),
         s.key_moments?.length ? h('div', { class: 'sum-block' }, h('h4', { text: 'Key moments' }),
-          h('ul', { class: 'key-moments' }, s.key_moments.map(k => h('li', null,
-            h('button', { type: 'button', class: 'linkish ts', title: 'Show in the timeline', onclick: () => jumpTo(k.time), text: vClock(k.time) }),
-            ' ', k.what)))) : null);
+          h('ul', { class: 'key-moments' }, s.key_moments.map(k => h('li', null, jumpBtn(k.time), ' ', k.what)))) : null);
+    } else if (peopleList) {
+      summary = h('details', { class: 'section summary-box', open: true },
+        h('summary', null, h('span', { text: 'People' })), h('div', { class: 'sum-block' }, peopleList));
     }
+
+    // ---- pacing: how fast it is edited
+    let pacing = null;
+    const pc = r.pacing;
+    if (pc && isNum(pc.cuts)) {
+      const approx = pc.measured === false && h('span', { class: 'muted', title: "Counted from where the moments start, because the cuts couldn't be measured in the video.", text: ' (approximate)' });
+      const lines = [];
+      if (pc.cuts > 0) {
+        const bits = [`${fmt.int(pc.cuts)} ${pc.cuts === 1 ? 'cut' : 'cuts'}`];
+        if (isNum(pc.cuts_per_minute)) bits.push(`${oneDecimal(pc.cuts_per_minute)} a minute`);
+        if (isNum(pc.average_shot)) bits.push(`a shot lasts ${oneDecimal(pc.average_shot)} s on average` + (isNum(pc.median_shot) ? ` (median ${oneDecimal(pc.median_shot)} s)` : ''));
+        lines.push(h('li', null, bits.join(' · '), approx));
+        // Only the windows that fit inside the video (in a 20 s video, "the first 30 seconds" is all of it).
+        const early = [[5, pc.first_5s], [10, pc.first_10s], [30, pc.first_30s]].filter(([w, n]) => isNum(n) && !(isNum(r.duration) && r.duration <= w));
+        if (early.length) lines.push(h('li', { text: `Cuts in the first ${early.map(e => e[0]).join(' / ')} seconds: ${early.map(e => e[1]).join(' / ')}` }));
+        const longest = (pc.longest || []).filter(x => x && isNum(x.start) && isNum(x.end));
+        if (longest.length) {
+          lines.push(h('li', null, longest.length === 1 ? 'Longest shot: ' : 'Longest shots: ', longest.map((x, i) => [i ? ', ' : '',
+            jumpBtn(x.start, `${vClock(x.start)}–${vClock(x.end)}`), ` (${oneDecimal(isNum(x.seconds) ? x.seconds : x.end - x.start)} s)`]).flat()));
+        }
+      } else lines.push(h('li', null, 'No cuts: the video is one continuous shot', approx));
+      pacing = h('details', { class: 'section', open: true }, h('summary', null, h('span', { text: 'Pacing' })), h('ul', { class: 'facts' }, lines));
+    }
+
+    // ---- b-roll ideas, items and the sound timeline
+    const bRoll = timedSection((s && Array.isArray(s.b_roll) ? s.b_roll : []).filter(b => b && (b.shows || b.search_terms)).map(b => [
+      isNum(b.time) ? jumpBtn(b.time) : null,
+      [b.shows && h('div', { text: b.shows }),
+        b.search_terms && h('div', { class: 'search-words' },
+          h('span', { class: 'muted', text: 'Search words:' }), h('span', { class: 'terms', text: b.search_terms }),
+          btn('Copy', () => copyText(b.search_terms), 'btn small ghost', 'copy', { 'aria-label': 'Copy the search words: ' + b.search_terms }))],
+    ]), 'B-roll and stock footage ideas');
+    const items = timedSection((s && Array.isArray(s.items) ? s.items : []).filter(it => it && it.item)
+      .map(it => [isNum(it.time) ? jumpBtn(it.time) : null, it.item]), 'Items and products');
+    const soundRows = (Array.isArray(r.sounds) ? r.sounds : []).filter(x => x && isNum(x.start) && x.label);
+    const sounds = timedSection(soundRows.map(x => [jumpBtn(x.start, isNum(x.end) ? `${vClock(x.start)}–${vClock(x.end)}` : vClock(x.start)), x.label]),
+      'Sounds', soundRows.length <= 12);
 
     // ---- full transcript
     const transcript = segs.length ? h('details', { class: 'section' },
       h('summary', null, h('span', { text: `Transcript: ${segs.length} lines` })),
       h('div', { class: 'transcript', tabindex: '0' }, segs.map(sg => [timeLink(sg.start, `[${vClock(sg.start)}]`), sg.text + '\n']).flat())) : null;
 
-    entry.card.replaceChildren(...[top, notes, toolbar, summary, timeline, transcript].filter(Boolean));
+    entry.card.replaceChildren(...[top, notes, toolbar, summary, pacing, bRoll, items, sounds, timeline, transcript].filter(Boolean));
   }
 
   $('#v-clear').addEventListener('click', () => { for (const e of [...vCards.values()]) if (isFinal(e.job)) removeDescribe(e); });
@@ -1383,6 +1463,7 @@
     for (const r of $$('input[name="vprovider"]')) r.checked = r.value === s.describe_provider;
     $('#s-claude-model').value = s.claude_model || 'claude-opus-5-5';
     $('#s-gemini-model').value = s.gemini_model || '';
+    $('#s-gemini-listen').checked = s.gemini_listen !== false; // on unless turned off (older versions don't send it)
     $('#s-openai-model').value = s.openai_vision_model || '';
     $('#s-ollama-url').value = s.ollama_url || '';
     $('#s-ollama-model').value = s.ollama_model || '';
@@ -1401,15 +1482,29 @@
     $('#tab-settings').addEventListener(type, e => { if (e.target.id !== 's-cookie-file') settingsDirty = true; });
   }
 
+  // The AI picked in the Describe tab when its note sent the user here: its key row shows too, without changing
+  // the saved default AI. Cleared when the user picks an AI here, or comes back to Settings with nothing unsaved.
+  let keyRowFor = null;
+  const KEY_INPUT = { claude: '#s-anthropic-key', gemini: '#s-gemini-key', openai: '#s-openai-key-v' };
+
   function describeRows() {
     const p = ($('input[name="vprovider"]:checked') || {}).value || 'claude';
-    $('#s-claude-row').hidden = p !== 'claude';
-    $('#s-gemini-row').hidden = p !== 'gemini';
-    $('#s-openai-v-row').hidden = p !== 'openai';
+    const shown = name => p === name || keyRowFor === name;
+    $('#s-claude-row').hidden = !shown('claude');
+    $('#s-gemini-row').hidden = !shown('gemini');
+    $('#s-openai-v-row').hidden = !shown('openai');
     $('#s-ollama-row').hidden = p !== 'ollama';
     if (p === 'ollama') loadOllamaModels();
   }
-  $$('input[name="vprovider"]').forEach(r => r.addEventListener('change', describeRows));
+  $$('input[name="vprovider"]').forEach(r => r.addEventListener('change', () => { keyRowFor = null; describeRows(); }));
+
+  async function openKeySettings(provider) {
+    await showTab('settings', provider); // the form is filled first, so nothing moves after the scroll
+    const input = $(KEY_INPUT[provider] || '#s-describe');
+    $('#s-describe').scrollIntoView({ block: 'start' }); // html's scroll-padding-top keeps it below the top bar
+    if (input.getBoundingClientRect().bottom > window.innerHeight) input.scrollIntoView({ block: 'center' }); // phones
+    input.focus({ preventScroll: true });
+  }
 
   async function loadOllamaModels() {
     const state = $('#s-ollama-state');
@@ -1431,11 +1526,12 @@
   }
   $$('input[name="engine"]').forEach(r => r.addEventListener('change', engineRows));
 
-  async function loadSettings() {
+  async function loadSettings(keyFor = null) {
+    if (keyFor || !settingsDirty) keyRowFor = keyFor;
     // Coming back to the tab must not wipe edits that haven't been saved yet.
     if (!settingsDirty) {
       try { fillSettings(await api.get('/api/settings')); } catch (err) { toast(err.message); }
-    }
+    } else describeRows();
     loadStatusList();
   }
 
@@ -1467,6 +1563,7 @@
       describe_provider: ($('input[name="vprovider"]:checked') || {}).value || 'claude',
       claude_model: $('#s-claude-model').value,
       gemini_model: $('#s-gemini-model').value.trim(),
+      gemini_listen: $('#s-gemini-listen').checked,
       openai_vision_model: $('#s-openai-model').value.trim(),
       ollama_url: $('#s-ollama-url').value.trim(),
       ollama_model: $('#s-ollama-model').value.trim(),
@@ -1485,12 +1582,18 @@
       $('#s-saved').textContent = 'Saved.';
       setTimeout(() => { $('#s-saved').textContent = ''; }, 2500);
       toast('Settings saved');
-      loadStatusList();
+      loadStatusList().then(aiNote); // a saved or removed key can change whether Claude is ready
     } catch (err) { toast(err.message); }
   });
   // Key and cookie buttons update only what they change, so other edits not saved yet stay on the page.
   $$('[data-clear]').forEach(b => b.addEventListener('click', async () => {
-    try { SETTINGS = await api.post('/api/settings', { [b.dataset.clear]: '' }); fillKey(SETTINGS, b.dataset.clear); aiNote(); toast('Key removed'); }
+    try {
+      SETTINGS = await api.post('/api/settings', { [b.dataset.clear]: '' });
+      fillKey(SETTINGS, b.dataset.clear);
+      aiNote();
+      toast('Key removed');
+      loadStatusList().then(aiNote);
+    }
     catch (err) { toast(err.message); }
   }));
   $('#s-open-folder').addEventListener('click', () => openFolder());
