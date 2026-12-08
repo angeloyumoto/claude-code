@@ -516,12 +516,36 @@ def test_leaving_the_sound_pass_early_stops_ffmpeg(sound_media, fake_job, ffmpeg
     assert ffmpeg_runs and all(p.poll() is not None for p in ffmpeg_runs)  # not left stuck on a full pipe
 
 
-def _install_model(model: bytes, labels: int | None = None) -> None:
+def _install_model(model: bytes, labels: int = 527) -> None:
     d = sounds.model_dir()
     d.mkdir(parents=True, exist_ok=True)
     (d / sounds.MODEL_NAME).write_bytes(model)
-    rows = ["index,mid,display_name", *(f'{i},/m/{i},"Sound {i}"' for i in range(labels or sounds.CLASSES))]
+    rows = ["index,mid,display_name", *(f'{i},/m/{i},"Sound {i}"' for i in range(labels))]
     (d / sounds.LABELS_NAME).write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+class _FakeOnnx:
+    """Stands in for onnxruntime: it loads only the model b"the model", and hears "Sound 400" all the time."""
+
+    class SessionOptions:
+        pass
+
+    class Input:
+        name = "x"
+
+    class InferenceSession:
+        def __init__(self, path, opts=None, providers=None):
+            with open(path, "rb") as fh:
+                if fh.read() != b"the model":
+                    raise RuntimeError("[ONNXRuntimeError] : 7 : INVALID_PROTOBUF : Load model failed")
+
+        def get_inputs(self):
+            return [_FakeOnnx.Input()]
+
+        def run(self, outputs, feeds):
+            p = sounds.np.zeros((len(feeds["x"]), 527), dtype=sounds.np.float32)
+            p[:, 400] = 0.9
+            return [p]
 
 
 @needs_numpy
@@ -551,24 +575,22 @@ def test_a_recognizer_that_cannot_start_keeps_the_silences_and_loud_sounds(sound
 
 
 @needs_numpy
-@pytest.mark.parametrize("damaged", ["model", "labels"])
+@pytest.mark.parametrize("damaged", [None, "model", "labels"])
 def test_damaged_recognizer_files_are_removed_to_download_again(sound_media, fake_job, monkeypatch, damaged):
-    good = b"the model"
+    import sys
 
-    class Loads:  # as the real one: the model first, then the sound names
-        def __init__(self, folder):
-            if (folder / sounds.MODEL_NAME).read_bytes() != good:
-                raise RuntimeError("[ONNXRuntimeError] : 7 : INVALID_PROTOBUF : Load model failed")
-            self.labels = sounds._labels(folder)
-
-    _install_model(good[:4] if damaged == "model" else good, labels=200 if damaged == "labels" else None)
-    monkeypatch.setattr(sounds, "MODEL_SHA256", hashlib.sha256(good).hexdigest())
+    monkeypatch.setitem(sys.modules, "onnxruntime", _FakeOnnx)
     monkeypatch.setattr(sounds, "tagger_installed", lambda: True)
-    monkeypatch.setattr(sounds, "Tagger", Loads)
+    monkeypatch.setattr(sounds, "MODEL_SHA256", hashlib.sha256(b"the model").hexdigest())
+    _install_model(b"the" if damaged == "model" else b"the model", labels=200 if damaged == "labels" else 527)
     r = sounds.analyse(str(sound_media["long"].parent / "levels.mp4"), 8.0, fake_job())
+    kinds = [c["kind"] for c in r["sounds"]]
+    if damaged is None:  # the stand-in works like the real thing
+        assert r["tagged"] is True and r["tag_problem"] is None and "sound" in kinds and sounds.model_ready()
+        return
     assert r["tagged"] is False
     assert r["tag_problem"] == "the sound recognizer's files were damaged (they'll be downloaded again next time)"
-    assert [c["kind"] for c in r["sounds"]] == ["silence", "loud"]
+    assert kinds == ["silence", "loud"]
     assert not sounds.model_ready()  # so the next Describe downloads it again
 
 
@@ -689,3 +711,83 @@ def test_sound_that_starts_after_the_picture_keeps_the_videos_times(shifted_medi
     # A .ts file's 1.4 s start is already 0:00 for the frames: no silence is added in front.
     r = sounds.analyse(str(shifted_media["ts"]), 8.0, tag=False)
     assert [(c["kind"], c["start"]) for c in r["sounds"]][:1] == [("silence", pytest.approx(3.0, abs=0.15))]
+
+
+# --------------------------------------------------------------------------- frames: a fast montage, then one long shot
+
+def _montage_then_one_shot(cuts: int, every: float, interval: float, duration: float) -> list[dict]:
+    """The frames extract() finds: the first, one after each cut, then one every `interval` s in the long shot."""
+    found = [{"t": 0.0}] + [{"t": k * every + 0.08, "cut": True} for k in range(1, cuts + 1)]
+    t = found[-1]["t"] + interval
+    while t < duration:
+        found.append({"t": round(t, 2)})
+        t += interval
+    return found
+
+
+@pytest.mark.parametrize("cuts, every", [(300, 2.0), (147, 1.8)])
+def test_a_fast_montage_leaves_the_long_shot_its_frames(cuts, every):
+    # 20 minutes at Standard (150 frames): a fast montage, then one long shot (a talking head) to the end.
+    p = frames.plan(1200, "standard", cuts)
+    found = _montage_then_one_shot(cuts, every, p["interval"], 1200)
+    kept = frames.thin(found, p["max_frames"])
+    assert len(kept) == p["max_frames"] and kept[0] is found[0] and kept[-1] is found[-1]
+    shot = [f for f in found if not f.get("cut") and f["t"] > cuts * every]
+    assert len(shot) > 30 and all(any(k is f for k in kept) for f in shot)  # the long shot keeps every frame
+    times = [f["t"] for f in kept]
+    assert max(b - a for a, b in zip(times, times[1:])) <= p["interval"] + 0.01
+    assert sum(1 for f in kept if f.get("cut")) >= p["max_frames"] // 2  # the cuts still get their half
+
+
+def test_thin_with_odd_frame_lists():
+    assert frames.thin([], 5) == []
+    one = [{"t": 0.0, "cut": True}]
+    assert frames.thin(one, 5) == one
+    # a start before 0 (an edit list) puts several frames at 0.0
+    clamped = [{"t": 0.0}, {"t": 0.0, "cut": True}, {"t": 0.0}]
+    clamped += [{"t": float(t), "cut": t % 2 == 0} for t in range(1, 30)]
+    kept = frames.thin(clamped, 6)
+    assert len(kept) == 6 and kept[0] is clamped[0] and kept[-1] is clamped[-1]
+    assert [f["t"] for f in kept] == sorted(f["t"] for f in kept)
+
+
+def test_the_notes_say_how_many_cuts_got_a_frame():
+    kept = [{"t": 0.0}, {"t": 1.0, "cut": True}, {"t": 2.0, "cut": True}, {"t": 9.0}]
+    assert describe._cuts_covered({"cuts": [1.0, 2.0], "found": 9}, kept) == "each cut"
+    assert describe._cuts_covered({"cuts": [], "found": 4}, kept) == "each cut"
+    assert describe._cuts_covered({"cuts": [1.0, 1.5, 2.0, 3.0], "found": 9}, kept) == "2 of the 4 cuts"
+    # without numpy ffmpeg finds the scene changes but doesn't mark them: only "each" when nothing was left out
+    assert describe._cuts_covered({"cuts": None, "found": 4}, kept) == "each cut"
+    assert describe._cuts_covered({"cuts": None, "found": 9}, kept) == "some of the cuts"
+
+
+@pytest.fixture(scope="module")
+def montage(tmp_path_factory):
+    """12 cuts in under 10 s (a new colour every 0.8 s), then one 20-second shot."""
+    if not ffmpeg_path():
+        pytest.skip("ffmpeg is not available")
+    out = tmp_path_factory.mktemp("montage") / "montage.mp4"
+    colours = ("geq=r='mod(floor(T/0.8)*97,256)':g='mod(floor(T/0.8)*53+40,256)':"
+               "b='mod(floor(T/0.8)*151+80,256)'")
+    _ffmpeg("-f", "lavfi", "-i", f"color=c=black:s=160x120:r=10:d=9.6,format=rgb24,{colours}",
+            "-f", "lavfi", "-i", "testsrc=d=20:s=160x120:r=10",
+            "-filter_complex", "[0:v]format=yuv420p[a];[1:v]format=yuv420p[b];[a][b]concat=n=2:v=1[v]",
+            "-map", "[v]", *H264, str(out))
+    return out
+
+
+@needs_numpy
+def test_more_cuts_than_room_keeps_the_long_shot_and_says_which_cuts_got_a_frame(montage, fake_job, monkeypatch):
+    import re
+
+    monkeypatch.setitem(frames.DETAIL_LEVELS, "standard", {**frames.DETAIL_LEVELS["standard"], "max_frames": 10})
+    provider = use_provider(monkeypatch, FakeProvider(batch_frames=10))
+    r, _, _ = describe_upload(fake_job, montage, provider="claude")
+    assert r["frames_used"] == 10 and len(r["cuts"]) >= 10
+    shot = [fr["t"] for m in r["moments"] for fr in m["frames"] if fr["t"] > 9.6]
+    assert len(shot) >= 4 and max(b - a for a, b in zip([9.6, *shot, 29.6], shot + [29.6])) <= r["frame_interval"] + 0.2
+    note = next(n for n in r["notes"] if "got a frame about every" in n)
+    m = re.search(r"plus one at (\d+) of the (\d+) cuts\.", note)
+    assert m and 0 < int(m.group(1)) < int(m.group(2)) == len(r["cuts"])
+    told = f"plus one right after {m.group(1)} of the {m.group(2)} cuts. The other cuts have no frame of their own"
+    assert told in provider.contexts[0] and "right after each cut" not in provider.contexts[0]

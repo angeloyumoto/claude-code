@@ -19,10 +19,11 @@ from yt_dlp.networking import Request
 from . import captions, reddit, settings, uploads, whisper_engine
 from .errors import ToolkitError, friendly
 from .jobs import JobCancelled
-from .platforms import BROWSER_UA, PLATFORM_NAMES, classify
-from .ytdlp_utils import first_media_entry, meta_from_info, open_link, platform_from_info
+from .platforms import BROWSER_UA, PLATFORM_NAMES, classify, ytdlp_url
+from .ytdlp_utils import first_media_entry, meta_from_info, open_link, platform_from_info, site_options
 
 PROFILE_KINDS = ("channel", "playlist", "subreddit", "reddit_user")
+NO_AUDIO_MESSAGE = "The audio couldn't be downloaded from this link."
 
 
 class NoCaptions(Exception):
@@ -376,10 +377,12 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
         "paths": {"home": workdir, "temp": workdir},
         "progress_hooks": [hook],
         "overwrites": True,
+        **site_options(url),
     }
     notes: list[str] = []
     try:
-        with open_link(url, extra, notes=notes) as (ydl, info):
+        # The link the user gave stays the result's link; yt-dlp may need another form of it.
+        with open_link(ytdlp_url(url, settings.load().get("proxy") or ""), extra, notes=notes) as (ydl, info):
             job.check_cancel()
             entry = first_media_entry(info)
             meta = meta_from_info(entry)
@@ -427,7 +430,7 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
 
         audio = _downloaded_file(workdir)
         if not audio:
-            raise ToolkitError("The audio couldn't be downloaded from this link.")
+            raise ToolkitError(NO_AUDIO_MESSAGE)
         result = whisper_engine.transcribe(audio, job=job, translate=translate, progress_range=(at(0.32), at(0.98)),
                                            target_lang=lang)
         notes += result.get("notes") or []
@@ -466,6 +469,31 @@ def file_transcript(job, upload_id: str, translate: bool, lang: str = "en") -> d
 
 # --------------------------------------------------------------------------- Reddit
 
+def _media_unreachable(exc: BaseException) -> bool:
+    """yt-dlp couldn't open or download the link, so another link to the same video may work."""
+    cause = exc.__cause__
+    return (isinstance(exc, yt_dlp.utils.YoutubeDLError) or isinstance(cause, yt_dlp.utils.YoutubeDLError)
+            or str(exc) == NO_AUDIO_MESSAGE)
+
+
+def _reddit_video_transcript(job, post: dict, lang: str, translate: bool, force_ai: bool, notes: list) -> dict | None:
+    """The video's transcript: from its own playlists first (no second ask to Reddit), then from the post link,
+    which also covers videos from other sites. None (with a note) when nothing worked."""
+    error = None
+    for link in [*reddit.video_playlists(post), post["permalink"]]:
+        try:
+            return media_transcript(job, link, lang, translate, force_ai, "reddit", progress=(0.15, 1.0))
+        except JobCancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the post text is still useful
+            error = exc
+            if not _media_unreachable(exc):
+                break  # the video was there but transcribing it failed: another link to it would fail too
+    message, _ = friendly(error)
+    notes.append(f"The video in this post couldn't be transcribed: {message}")
+    return None
+
+
 def reddit_transcript(job, url: str, opts: dict, lang: str, translate: bool, force_ai: bool) -> dict:
     job.update(0.05, "Fetching the Reddit post…")
     try:
@@ -476,19 +504,20 @@ def reddit_transcript(job, url: str, opts: dict, lang: str, translate: bool, for
     post = thread["post"]
     text = reddit.thread_to_text(thread)
     segments, notes, duration, video_text = [], [], None, ""
+    if reddit.login_note():
+        notes.append(reddit.login_note())
+    if post.get("crosspost_from") and thread["comments"]:
+        notes.append("This is a crosspost: the comments are from this copy of the post, not the original.")
     source = "Reddit post" + (" + top comments" if thread["comments"] else "")
-    if post["is_video"]:
-        try:
-            video = media_transcript(job, post["permalink"], lang, translate, force_ai, "reddit", progress=(0.15, 1.0))
+    if post["is_video"] and post.get("has_audio") is False:
+        notes.append("This Reddit video has no sound, so there was nothing to transcribe.")
+    elif post["is_video"]:
+        video = _reddit_video_transcript(job, post, lang, translate, force_ai, notes)
+        if video:
             video_text = video["text"]
             text += "\n\n──────── Video transcript ────────\n\n" + video_text
             segments, duration = video["segments"], video["duration"]
             source += " + video (" + video["source"] + ")"
-        except JobCancelled:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the post text is still useful
-            message, _ = friendly(exc)
-            notes.append(f"The video in this post couldn't be transcribed: {message}")
     meta = {
         "title": post["title"],
         "author": f"u/{post['author']}" if post.get("author") else None,

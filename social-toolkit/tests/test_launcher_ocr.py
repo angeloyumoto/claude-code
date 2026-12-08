@@ -138,19 +138,31 @@ def test_small_changes_add_up_against_the_frame_really_read(engine):
     assert engine.seen == ["a", "c"] and clip[2]["ocr"] == ["FADED IN"]
 
 
-def test_with_a_minimum_gap_frames_in_between_get_the_lines_around_them(engine):
+def test_every_second_frame_frames_in_between_get_the_lines_around_them(engine):
     engine.pages.update({"0": lines("TITLE", "Save"), "1": lines("TITLE", "on"), "1.5": lines("TITLE", "every"),
                          "2.5": lines("TITLE", "bye")})
     clip = [frame(0, "0"), frame(0.5, "0.5"), frame(1.0, "1"), frame(1.5, "1.5", cut=True), frame(2.0, "2"),
             frame(2.5, "2.5")]
-    assert ocr.read_frames(clip, min_gap=0.9) == 4
+    assert ocr.read_frames(clip, every=2) == 4
     assert engine.seen == ["0", "1", "1.5", "2.5"]  # 0.5 and 2.0 passed over; the cut and the last frame read
     assert clip[1]["ocr"] == ["TITLE"] and clip[4]["ocr"] == ["TITLE"]
 
 
-def test_frames_far_apart_are_all_read_even_with_a_minimum_gap(engine):
-    clip = [frame(t, str(t)) for t in (0, 2, 4, 6)]  # captions that change every 2 s: each frame may be new
-    assert ocr.read_frames(clip, min_gap=0.9) == 4
+@pytest.mark.parametrize("minutes", [2, 5, 10, 30])
+def test_maximum_detail_reads_at_most_about_300_frames_whatever_the_length(engine, minutes):
+    # Frames far apart (a long video at Maximum detail) are passed over too, or a 30-minute video reads all 600
+    plan = frames.plan(minutes * 60, "max")
+    count = min(plan["max_frames"], int(minutes * 60 / plan["interval"]))
+    clip = [frame(i * plan["interval"], str(i)) for i in range(count)]
+    read = ocr.read_frames(clip, every=2)
+    assert read == count // 2 + 1 and read <= 301  # every 2nd frame and the last
+
+
+def test_a_frame_after_a_damaged_one_is_read_even_when_it_would_be_passed_over(engine, monkeypatch):
+    monkeypatch.setattr(ocr, "_load", lambda path: (_ for _ in ()).throw(ValueError("bad")) if path == "b" else path)
+    clip = [frame(0, "a"), frame(1, "x"), frame(2, "b"), frame(3, "c"), frame(4, "d"), frame(5, "e")]
+    ocr.read_frames(clip, every=2)
+    assert engine.seen == ["a", "c", "e"]
 
 
 def test_a_damaged_frame_gets_the_lines_around_it(engine, monkeypatch):
@@ -335,7 +347,8 @@ def test_a_failing_text_reader_is_a_note_and_the_ai_reads_alone(clip, engine, fa
 def test_no_ai_mode_without_the_text_reader_says_how_to_get_it(clip, fake_job, monkeypatch):
     r = _describe(fake_job, monkeypatch, clip, None, provider="none")
     assert r["on_screen_text"] is None and all(m["on_screen_text"] == "" for m in r["moments"])
-    assert any("text reader isn't installed" in n and "Start file again" in n for n in r["notes"])
+    assert any("text reader isn't installed" in n and "Start file again" in n and "Start window says why" in n
+               for n in r["notes"])
     assert "ON-SCREEN TEXT" not in describe.to_text(r)
 
 
@@ -355,18 +368,18 @@ def test_cancel_while_reading_text_cancels_the_job(clip, engine, fake_job, monke
         describe.run(job)
 
 
-@pytest.mark.parametrize("detail, gap", [("standard", 0.0), ("high", 0.0), ("max", 0.9)])
-def test_maximum_detail_reads_about_one_frame_a_second(clip, fake_job, monkeypatch, detail, gap):
+@pytest.mark.parametrize("detail, every", [("standard", 1), ("high", 1), ("max", 2)])
+def test_maximum_detail_reads_every_second_frame(clip, fake_job, monkeypatch, detail, every):
     asked = {}
 
-    def read_frames(frame_list, job, progress, min_gap=0.0):
-        asked.update(progress=progress, min_gap=min_gap)
+    def read_frames(frame_list, job, progress, every=1):
+        asked.update(progress=progress, every=every)
         return 0
 
     monkeypatch.setattr(ocr, "available", lambda: True)
     monkeypatch.setattr(ocr, "read_frames", read_frames)
     _describe(fake_job, monkeypatch, clip, None, provider="none", detail=detail)
-    assert asked == {"progress": (0.48, 0.5), "min_gap": gap}
+    assert asked == {"progress": (0.48, 0.5), "every": every}
 
 
 def test_the_text_part_of_to_text_uses_tenths_and_escapes_markdown():
@@ -719,3 +732,188 @@ def test_support_details_have_the_versions_and_the_end_of_the_log():
     assert "On-screen text reader: not installed" in text and f"Python: {sys.version.split()[0]}" in text
     assert re.search(r"Last \d+ lines of the log:\n.*describe failed for my-video\.mp4", text)
     assert text.rstrip().endswith("ValueError: boom")
+
+
+# --------------------------------------------------------------------------- fixes from the review
+
+@pytest.mark.parametrize("version, nightly", [("2026.12.07.232651dev", True), ("2026.12.7.232651.dev0", True),
+                                              ("2026.1.2rc1", True), ("2026.12.06", False), ("2026.12.6", False),
+                                              ("2021.1.24.post1", False), (None, False)])
+def test_nightly_builds_are_told_from_stable_releases(version, nightly):
+    assert run.nightly_build(version) is nightly
+
+
+def test_choosing_stable_moves_off_a_nightly_at_once_and_then_daily(launcher, monkeypatch, capsys):
+    # pip keeps an installed nightly that is newer than the newest stable release, so the plain spec did nothing
+    run.save_state({"deno_ok": False, "last_update": time.time(), "engine_channel": "nightly"})  # updated today
+    launcher.data.mkdir(exist_ok=True)
+    run.STABLE_FILE.touch()
+    monkeypatch.setattr(run, "package_version", lambda name: "2026.12.07.232651dev")
+    assert run.update_engine() is True
+    assert launcher.calls[0][5] == "yt-dlp[default,curl-cffi]!=2026.12.07.232651dev"
+    assert "Switching the video engine to its stable version" in capsys.readouterr().out
+    assert run.load_state()["engine_channel"] == "stable"
+    launcher.calls.clear()
+    run.update_engine()  # still on that nightly (say the stable one didn't start and it was put back)
+    assert launcher.calls == []  # tried again tomorrow, not on every start
+
+
+def test_the_spec_rules_out_only_the_nightly_and_gets_the_newest_stable_release():
+    """What pip does with the spec, checked with the version rules pip itself uses."""
+    specifiers = pytest.importorskip("packaging.specifiers")
+    spec = specifiers.SpecifierSet(run.engine_spec(False, False, "2026.12.07.232651dev").split("]", 1)[1])
+    assert not spec.contains("2026.12.7.232651.dev0", prereleases=True)  # the installed one no longer satisfies it
+    assert list(spec.filter(["2026.12.6", "2026.12.6.3813.dev0", "2026.12.7.232651.dev0"])) == ["2026.12.6"]
+    assert list(spec.filter(["2026.12.6", "2026.12.20", "2026.12.21.1.dev0"])) == ["2026.12.6", "2026.12.20"]
+
+
+def test_stable_users_on_a_stable_release_and_nightly_users_are_not_switched(launcher, monkeypatch):
+    run.save_state({"deno_ok": False, "last_update": time.time()})
+    monkeypatch.setattr(run, "package_version", lambda name: "2026.12.07.232651dev")
+    run.update_engine()  # nightly wanted: nothing to switch, and it's not time yet
+    launcher.data.mkdir(exist_ok=True)
+    run.STABLE_FILE.touch()
+    monkeypatch.setattr(run, "package_version", lambda name: "2026.12.06")
+    run.update_engine()  # stable wanted and already there
+    assert launcher.calls == []
+
+
+def test_a_put_back_that_fails_is_not_reported_as_done_and_stops_the_start(launcher, monkeypatch, capsys):
+    run.save_state({"deno_ok": False, "last_update": 0})
+    monkeypatch.setattr(run, "engine_starts", lambda: False)
+    launcher.results.extend([True, False])  # the update installs, then the connection drops
+    assert run.update_engine() is False
+    out = capsys.readouterr().out
+    assert "couldn't be" in out and "Check the internet connection, then run the Start file again." in out
+    assert "was put back" not in out
+    assert run.load_state()["last_update"] == 0  # the next start tries again
+
+
+def test_a_put_back_that_fails_while_the_engine_still_starts_lets_the_app_run(launcher, monkeypatch, capsys):
+    run.save_state({"deno_ok": False, "last_update": 0})
+    starts = iter([False, True])
+    monkeypatch.setattr(run, "engine_starts", lambda: next(starts))
+    launcher.results.extend([True, False])
+    assert run.update_engine() is True
+    assert "put back" not in capsys.readouterr().out and run.load_state()["last_update"] == 0
+
+
+def test_main_stops_when_the_engine_was_left_unable_to_start(launcher, monkeypatch, unlock):
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setattr(run, "ensure_installed", lambda: True)
+    monkeypatch.setattr(run, "update_engine", lambda: False)
+    monkeypatch.setattr(run, "port_free", lambda port: pytest.fail("the app must not start"))
+    assert run.main() == 1
+
+
+def _installed_but(*missing):
+    return lambda module: module not in missing
+
+
+@pytest.mark.parametrize("missing, expect", [
+    (("rapidocr",), "(The on-screen text reader doesn't work with Python {v} yet. To get it, install Python 3.0 "),
+    (("rapidocr", "faster_whisper"), "(The free AI transcriber and the on-screen text reader don't work with "
+                                     "Python {v} yet. To get them, install Python 3.0 "),
+])
+def test_the_text_reader_on_too_new_python_says_which_python_to_install(launcher, monkeypatch, capsys, missing,
+                                                                        expect):
+    # onnxruntime, which both need, has no packages for the newest Python yet: retrying can't help
+    run.save_state({**run.this_python(), "core": run.file_hash(ROOT / "requirements.txt"), "deno_ok": True,
+                    "ai_ok": True, "ocr_ok": True, "last_update": time.time()})
+    monkeypatch.setattr(run, "installed", _installed_but(*missing))
+    monkeypatch.setattr(run, "ai_python", lambda: "3.0")
+    launcher.results.extend([False, False])
+    assert run.ensure_installed() is True
+    out = capsys.readouterr().out
+    assert expect.format(v=f"{sys.version_info[0]}.{sys.version_info[1]}") in out
+    assert out.count("work with Python") == 1
+
+
+def test_no_python_note_when_the_text_reader_fails_on_a_supported_python(launcher, monkeypatch, capsys):
+    run.save_state({**run.this_python(), "core": run.file_hash(ROOT / "requirements.txt"), "deno_ok": True,
+                    "ai_ok": True, "ocr_ok": True, "last_update": time.time()})
+    monkeypatch.setattr(run, "installed", _installed_but("rapidocr"))
+    monkeypatch.setattr(run, "ai_python", lambda: "99.0")
+    launcher.results.append(False)
+    run.ensure_installed()
+    assert "work with Python" not in capsys.readouterr().out
+
+
+def test_a_console_that_cannot_show_the_line_does_not_leave_the_job_running(monkeypatch):
+    # A cp1252 console (output redirected on Windows) can't show the emoji; a paused console blocks the write.
+    # Either way the page must already show the job as failed.
+    from toolkit import jobs
+
+    seen, box_ = [], {}
+
+    def bad_print(*args, **kwargs):
+        seen.append((box_["job"].status, box_["job"].stage))
+        raise UnicodeEncodeError("charmap", "🔥", 0, 1, "character maps to <undefined>")
+
+    def fails(job):
+        box_["job"] = job
+        raise RuntimeError("Couldn't save “Mi vídeo 🔥.mp4”")
+
+    monkeypatch.setattr(jobs, "print", bad_print, raising=False)
+    manager = JobManager(max_workers=1)
+    job = manager.submit("download", "https://example.com/v", {}, fails)
+    manager._executor.shutdown(wait=True)
+    assert seen == [("error", "Failed")]
+    assert job.status == "error" and job.stage == "Failed" and job.finished
+    assert "Mi vídeo 🔥.mp4" in applog.log_path().read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("home, text, expect", [
+    (r"C:\Users\Ana Pérez",
+     'File "C:\\Users\\Ana Pérez\\Desktop\\social-toolkit\\toolkit\\jobs.py", line 123, in _run',
+     'File "~\\Desktop\\social-toolkit\\toolkit\\jobs.py", line 123, in _run'),
+    (r"C:\Users\Ana Pérez",  # inside quotes in an error message the backslashes are doubled
+     "No such file or directory: 'C:\\\\Users\\\\Ana Pérez\\\\Videos\\\\a.mp4'",
+     "No such file or directory: '~\\\\Videos\\\\a.mp4'"),
+    (r"C:\Users\Ana Pérez", "ffmpeg: c:/users/ana pérez/Downloads/x.mp4", "ffmpeg: ~/Downloads/x.mp4"),
+    (r"C:\Users\Ana Pérez", r"C:\Users\Ana Pérez2\x.mp4", r"C:\Users\Ana Pérez2\x.mp4"),  # someone else's
+    ("/Users/ana", "/Users/ana/Desktop/x.mp4 and /Users/anabel/y", "~/Desktop/x.mp4 and /Users/anabel/y"),
+    ("~", "/Users/ana/x", "/Users/ana/x"),  # home folder unknown
+    ("/", "/Users/ana/x", "/Users/ana/x"),
+])
+def test_the_home_folder_is_hidden_from_the_log(monkeypatch, home, text, expect):
+    monkeypatch.setattr(applog, "_home_folder", lambda: home)
+    assert applog.redact(text) == expect
+
+
+def test_support_details_hide_the_home_folder_in_older_log_lines(monkeypatch):
+    applog.log_path().parent.mkdir(parents=True, exist_ok=True)
+    applog.log_path().write_text('  File "/Users/ana/social-toolkit/toolkit/jobs.py", line 1\n', encoding="utf-8")
+    monkeypatch.setattr(applog, "_home_folder", lambda: "/Users/ana")
+    text = applog.support_details({"version": "1"})
+    assert '  File "~/social-toolkit/toolkit/jobs.py", line 1' in text and "/Users/ana" not in text
+    assert "Last 1 lines of the log:" in text
+
+
+def test_a_frame_of_another_size_is_read_again(engine):
+    engine.looks.update({"a": np.zeros((4, 4), np.int16), "b": np.zeros((4, 6), np.int16)})
+    clip = [frame(0, "a"), frame(12, "b")]
+    assert ocr.read_frames(clip) == 2
+
+
+@pytest.mark.parametrize("size", [(1280, 720), (1024, 576), (720, 1280)])
+def test_a_one_digit_change_between_look_alike_digits_is_read_again(size):
+    """'$09' to '$89' in thin text changed a 96x96 copy by only 3 levels, so the old reading ($09) was copied."""
+    cv2 = pytest.importorskip("cv2")
+    w, h = size
+
+    def picture(text, px):
+        rng = np.random.default_rng(1)
+        img = cv2.GaussianBlur((rng.random((h, w, 3)) * 80 + 60).astype(np.uint8), (0, 0), 6)
+        scale = cv2.getFontScaleFromHeight(cv2.FONT_HERSHEY_SIMPLEX, px, 1)
+        cv2.putText(img, text, (40, int(h * 0.8)), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 1, cv2.LINE_AA)
+        return cv2.imdecode(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1], cv2.IMREAD_COLOR)
+
+    for px in (12, 14, 16, 20):
+        for a, b in (("$09", "$89"), ("5", "6"), ("3", "8"), ("0", "8"), ("1", "7")):
+            change = int(abs(ocr._thumb(picture(f"Only {a}9 today", px)) -
+                             ocr._thumb(picture(f"Only {b}9 today", px))).max())
+            assert change >= ocr.SAME_LEVELS, (px, a, b, change)
+    same = picture("Only $09 today", 16)
+    assert ocr._thumb(same).shape == (round(256 * h / max(w, h)), round(256 * w / max(w, h)))
+    assert int(abs(ocr._thumb(same) - ocr._thumb(same.copy())).max()) < ocr.SAME_LEVELS

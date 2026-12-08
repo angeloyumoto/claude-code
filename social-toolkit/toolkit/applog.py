@@ -53,9 +53,13 @@ _SECRET_IN_TEXT = [
 ]
 
 
+def _home_folder() -> str:
+    return os.path.expanduser("~")
+
+
 def redact(text: str) -> str:
     """The text without the keys and passwords saved in Settings, or ones in web addresses: the log may be sent
-    to someone for help."""
+    to someone for help. The home folder becomes "~": on Windows and Mac its name is often the person's name."""
     try:
         s = settings.load()
         saved = [str(s.get(k) or "") for k in (*settings.SECRET_KEYS, "proxy")]
@@ -66,6 +70,11 @@ def redact(text: str) -> str:
             text = text.replace(value, "[hidden]")
     for pattern, replacement in _SECRET_IN_TEXT:
         text = pattern.sub(replacement, text)
+    home = _home_folder().rstrip("\\/")
+    if len(home) > 3:  # not "~" (unknown), a drive or the root
+        # As written, inside quotes (C:\\Users\\Ana in an error message) and with forward slashes
+        for form in sorted({home, home.replace("\\", "\\\\"), home.replace("\\", "/")}, key=len, reverse=True):
+            text = re.sub(re.escape(form) + r"(?![\w.-])", "~", text, flags=re.I)
     return text
 
 
@@ -108,5 +117,7 @@ def support_details(status: dict) -> str:
     if "ocr" in status:
         lines.append(f"On-screen text reader: {'installed' if status['ocr'] else 'not installed'}")
     log = tail()
+    if log:  # again: lines written before a key was saved, say
+        log = redact("\n".join(log)).split("\n")
     lines += ["", f"Last {len(log)} lines of the log:" if log else "The log is empty.", *log]
     return "\n".join(lines) + "\n"

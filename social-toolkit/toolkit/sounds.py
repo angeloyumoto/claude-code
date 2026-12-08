@@ -223,6 +223,7 @@ class Tagger:
 
 
 def _labels(folder: Path) -> list[str]:
+    """The classifier's sound names, in the order of its answers; an error when the list isn't whole."""
     with open(folder / LABELS_NAME, encoding="utf-8", newline="") as fh:
         labels = [r[2] for r in list(csv.reader(fh))[1:]]
     if len(labels) != CLASSES:
@@ -246,7 +247,8 @@ def _model_intact() -> bool:
     """The model is the file that was downloaded and the list of sound names is whole."""
     d = model_dir()
     try:
-        return hashlib.sha256((d / MODEL_NAME).read_bytes()).hexdigest() == MODEL_SHA256 and bool(_labels(d))
+        _labels(d)
+        return hashlib.sha256((d / MODEL_NAME).read_bytes()).hexdigest() == MODEL_SHA256
     except (OSError, ValueError, IndexError, csv.Error):
         return False
 

@@ -201,8 +201,10 @@ def classify(url: str) -> LinkInfo:
                 info.kind, info.id = "post", parts[idx + 1]
                 if first == "r" and len(parts) > 1:
                     info.extra["subreddit"] = parts[1]
-        elif first == "r" and len(parts) >= 4 and parts[2].lower() == "s":
-            info.kind = "short"
+        elif first in ("r", "u", "user") and len(parts) >= 4 and parts[2].lower() == "s":
+            info.kind = "short"  # a share link from the Reddit app: /r/<sub>/s/<id> or /u/<name>/s/<id>
+        elif first == "gallery" and len(parts) >= 2:
+            info.kind, info.id = "post", parts[1]
         elif first == "r" and len(parts) >= 2:
             info.kind, info.handle = "subreddit", parts[1]
             if len(parts) >= 3 and parts[2].lower() in ("top", "new", "hot", "rising", "controversial"):
@@ -244,6 +246,35 @@ def resolve_redirects(url: str, proxy: str = "") -> str:
         return final or url
     except requests.RequestException:
         return url
+
+
+def _reddit_share_link(link: LinkInfo) -> bool:
+    """A Reddit link that only stands for a post: /s/ share links and v.redd.it/<id> (not its playlist files)."""
+    parts = [p for p in urlparse(link.url).path.split("/") if p]
+    return link.kind == "short" and (_host(link.url) != "v.redd.it" or len(parts) == 1)
+
+
+def ytdlp_url(url: str, proxy: str = "") -> str:
+    """The link to hand to yt-dlp, which doesn't know every form of link the sites use.
+
+    TikTok photo slideshows (/photo/<id>) are opened as /video/<id>, which gives their sound (yt-dlp issue
+    15764); a short TikTok link is followed first in case it leads to one. Reddit share links are followed to
+    the post they stand for, which yt-dlp would otherwise open as a plain web page and get "403: Blocked".
+    """
+    link = classify(url)
+    if link.platform == "tiktok":
+        if link.kind == "short":
+            final = resolve_redirects(link.url, proxy)
+            if "/photo/" not in urlparse(final).path:
+                return url  # yt-dlp follows short TikTok links itself
+            url = final
+        parsed = urlparse(normalize_url(url))
+        path = re.sub(r"/photo/(\d+)", r"/video/\1", parsed.path, count=1)
+        return parsed._replace(path=path).geturl() if path != parsed.path else url
+    if link.platform == "reddit" and _reddit_share_link(link):
+        final = resolve_redirects(link.url, proxy)
+        return final if classify(final).kind == "post" else url
+    return url
 
 
 def youtube_channel_tab_url(url: str, tab: str) -> str:

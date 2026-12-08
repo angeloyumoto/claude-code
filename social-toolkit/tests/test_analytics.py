@@ -194,6 +194,7 @@ def test_reddit_single_post(monkeypatch, fake_job):
 
 
 def test_single_post_via_ytdlp(monkeypatch, fake_job):
+    monkeypatch.setattr(tiktok, "user_stats", lambda handle: {})  # the follower lookup stays offline
     monkeypatch.setattr(analytics, "extract", lambda url, extra=None, download=False: {
         "extractor_key": "TikTok", "title": "ignored", "description": "Real caption\nline 2", "uploader": "creator",
         "view_count": 1000, "like_count": 100, "comment_count": 10, "repost_count": 5, "save_count": 7,

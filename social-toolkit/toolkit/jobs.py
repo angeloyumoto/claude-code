@@ -138,8 +138,12 @@ class JobManager:
                 # The details go to data/logs/app.log (a long traceback in the black window helps nobody there),
                 # before the job shows as failed, so whoever sees that finds the log written
                 applog.exception(f"[job {job.id}] {job.kind} failed for {job.url}")
-                print(f"[job {job.id}] {job.kind} failed: {job.error}", flush=True)
                 job.status = "error"
                 job.update(stage="Failed")
+                # Last: the black window can pause a write (a selection on Windows) or fail to show a character
+                try:
+                    print(f"[job {job.id}] {job.kind} failed: {job.error}", flush=True)
+                except Exception:  # noqa: BLE001
+                    pass
         finally:
             job.finished = time.time()

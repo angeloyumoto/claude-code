@@ -1115,7 +1115,7 @@ def test_youtube_playlist_gets_the_videos_that_need_a_login_with_it(monkeypatch,
 def test_youtube_playlist_without_a_login_says_what_was_skipped(monkeypatch, fake_job, media_server):
     seen, files, notes = download_playlist(monkeypatch, fake_job, media_server)
     assert len(seen) == 3 and len(files) == 2
-    assert notes == ["Skipped 1 video that YouTube wanted a login for. To get them, set your browser login in "
+    assert notes == ["Skipped 1 video that YouTube wanted a login for. To get it, set your browser login in "
                      "Settings and try again."]
 
 

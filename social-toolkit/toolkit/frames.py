@@ -142,34 +142,33 @@ def _even(items: list, n: int) -> list:
 
 
 def thin(frames: list[dict], limit: int) -> list[dict]:
-    """Keep `limit` frames: the first, the last and the cuts, then regular frames where the gaps are widest.
+    """Keep `limit` frames: the first, the last and the cuts, then more frames where the gaps are widest.
 
-    Regular frames sit in the long shots (a short shot is covered by its cut frame), so the long shots give up
-    frames first. Without cut marks this is an even spread over the whole video.
+    The cut frames get at most half of the limit, the share plan() set aside for them, so a fast montage can't
+    push the regular frames out of the long shots. The rest fill the widest gaps, with a cut frame when the gap
+    has one, so a montage gets more of its cuts once the long shots are covered. Without cut marks this is an
+    even spread over the whole video.
     """
     if len(frames) <= limit:
         return frames
     if limit < 2:
         return frames[:1]
-    fixed = sorted({0, len(frames) - 1, *(i for i, f in enumerate(frames) if f.get("cut"))})
-    if len(fixed) == 2:
+    last = len(frames) - 1
+    cuts = [i for i in range(1, last) if frames[i].get("cut")]
+    if not cuts:
         return [frames[i] for i in _even(list(range(len(frames))), limit)]
-    if len(fixed) >= limit:  # more cuts than room: spread over the cuts
-        return [frames[i] for i in _even(fixed, limit)]
-    keep = set(fixed)
-    regular = [i for i in range(len(frames)) if i not in keep]
-    times = [frames[i]["t"] for i in regular]
-    # Fill the widest gap first, with the regular frame nearest its middle; a gap with no frame inside is skipped.
-    heap = [(-(frames[b]["t"] - frames[a]["t"]), a, b) for a, b in zip(fixed, fixed[1:])]
+    keep = set(_even([0, *cuts, last], min(limit // 2 + 2, limit)))
+    # Fill the widest gap first, with the frame nearest its middle (a cut frame if there is one in the gap).
+    ordered = sorted(keep)
+    heap = [(-(frames[b]["t"] - frames[a]["t"]), a, b) for a, b in zip(ordered, ordered[1:])]
     heapq.heapify(heap)
     while len(keep) < limit and heap:
         _, a, b = heapq.heappop(heap)
-        lo, hi = bisect.bisect_right(regular, a), bisect.bisect_left(regular, b)
-        if lo >= hi:
+        inside = range(a + 1, b)  # neighbours in `keep`, so nothing between them is kept yet
+        if not inside:
             continue
         mid = (frames[a]["t"] + frames[b]["t"]) / 2
-        j = min(range(lo, hi), key=lambda k: abs(times[k] - mid))
-        i = regular[j]
+        i = min([k for k in inside if frames[k].get("cut")] or inside, key=lambda k: abs(frames[k]["t"] - mid))
         keep.add(i)
         heapq.heappush(heap, (-(frames[i]["t"] - frames[a]["t"]), a, i))
         heapq.heappush(heap, (-(frames[b]["t"] - frames[i]["t"]), i, b))

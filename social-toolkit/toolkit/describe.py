@@ -34,8 +34,9 @@ from . import frames as framelib
 from .downloader import file_entry
 from .errors import ToolkitError, friendly
 from .jobs import JobCancelled
-from .platforms import PLATFORM_NAMES, classify
-from .ytdlp_utils import ffmpeg_path, first_media_entry, meta_from_info, open_link, platform_from_info
+from .platforms import PLATFORM_NAMES, classify, ytdlp_url
+from .ytdlp_utils import (ffmpeg_path, first_media_entry, meta_from_info, open_link, platform_from_info,
+                          site_options)
 
 MAX_TOKENS = 32000
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0  # no console window pops up for ffmpeg on Windows
@@ -285,11 +286,12 @@ def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
         "paths": {"home": workdir, "temp": workdir},
         "progress_hooks": [hook],
         "overwrites": True,
+        **site_options(url),
     }
     notes: list[str] = []
     transcript = None
     part.update(0.0, "Reading the video page…")
-    with open_link(url, extra, notes=notes) as (ydl, info):
+    with open_link(ytdlp_url(url, settings.load().get("proxy") or ""), extra, notes=notes) as (ydl, info):
         job.check_cancel()
         entry = first_media_entry(info)
         transcripts.refuse_live(entry, "described")
@@ -417,11 +419,11 @@ def _read_on_screen_text(job, frames: list[dict], detail: str, duration: float |
     if not ocr.available():
         if no_ai:
             notes.append("On-screen text wasn't read: the text reader isn't installed on this computer. Running "
-                         "the Start file again tries to install it.")
+                         "the Start file again tries to install it (if it can't, the Start window says why).")
         return None
     try:
-        # At Maximum detail (a frame every half second) about one frame a second is read, plus every cut.
-        ocr.read_frames(frames, job, (0.48, 0.5), min_gap=0.9 if detail == "max" else 0.0)
+        # Maximum detail (up to 600 frames): every 2nd frame is read, plus every cut
+        ocr.read_frames(frames, job, (0.48, 0.5), every=2 if detail == "max" else 1)
     except JobCancelled:
         raise
     except Exception as exc:  # noqa: BLE001 - the pictures and words matter more
@@ -558,6 +560,7 @@ class _Run:
         self.usage: dict = {}
         self.notes: list[str] = []
         self.interval: float | None = None  # seconds between regular frames
+        self.cuts_covered = "each cut"  # the cuts with a frame of their own, from _cuts_covered()
         self.sounds: list[dict] = []  # measured in the audio: {start, end, label}
         self.audio_path: str | None = None  # the soundtrack, for an AI that can listen to it
         self.audio_refused = 0  # parts the AI wouldn't take with their sound
@@ -569,7 +572,9 @@ def _batch_parts(run: _Run, batch, first_index: int, part_no: int, span, audio: 
              f"Length: {clock(run.duration)}. This is part {part_no} of {run.parts_total}: {clock(span[0])} to "
              f"{clock(span[1])}, frames {first_index} to {first_index + len(batch) - 1} of {run.frames_total}."]
     if run.interval:
-        lines.append(f"Frames: one every {run.interval:g} s, plus one right after each cut.")
+        lines.append(f"Frames: one every {run.interval:g} s, plus one right after {run.cuts_covered}."
+                     + ("" if run.cuts_covered == "each cut" else
+                        " The other cuts have no frame of their own, so a new shot can also start between frames."))
     if ctx.summaries:
         lines.append("\nEarlier in the video:\n" + "\n".join(f"[{clock(t)}] {s}" for t, s in ctx.summaries[-4:]))
     lines.append("\nPeople seen so far:\n" + (ctx.people_text() or "- nobody yet"))
@@ -1100,6 +1105,15 @@ def to_srt(moments: list[dict]) -> str:
 
 # --------------------------------------------------------------------------- the job
 
+def _cuts_covered(plan: dict, frames: list[dict]) -> str:
+    """Which cuts have a frame of their own: "each cut", or "112 of the 300 cuts" when there wasn't room for all."""
+    cuts = plan.get("cuts")
+    if cuts is None:  # ffmpeg's scene changes aren't marked, but thinning may have left some out
+        return "each cut" if plan.get("found", 0) <= len(frames) else "some of the cuts"
+    marked = sum(1 for f in frames if f.get("cut"))
+    return "each cut" if marked >= len(cuts) else f"{marked} of the {len(cuts)} cuts"
+
+
 def run(job) -> dict:
     opts = job.options or {}
     s = settings.load()
@@ -1134,6 +1148,9 @@ def run(job) -> dict:
         job.update(0.25, "Checking the video…")
         info = framelib.probe(video_path)
         if not info["has_video"]:
+            if platform == "tiktok":  # opened as a video, a slideshow gives only its sound
+                raise ToolkitError("This TikTok is a photo slideshow (pictures with sound), so there's no video "
+                                   "to describe.", "Use the Transcripts tab to get what's said.")
             raise ToolkitError("This file has sound but no picture, so there's nothing to see.",
                                "Use the Transcripts tab to get what's said.")
         duration = info["duration"] or meta.get("duration") or None
@@ -1174,10 +1191,11 @@ def run(job) -> dict:
         level = framelib.DETAIL_LEVELS[detail]
         level_name = DETAIL_NAMES.get(detail, detail)
         more = " Choose a higher detail level for more." if detail != "max" else ""
+        cuts_covered = _cuts_covered(plan, frame_list)
         if plan["interval"] > level["interval"] * 1.01:
             notes.append(f"To stay within the {level_name} limit of {level['max_frames']} frames, this "
                          f"{clock(duration)} video got a frame about every {plan['interval']:.1f} s (instead of "
-                         f"every {level['interval']:g} s), plus one at each cut.{more}")
+                         f"every {level['interval']:g} s), plus one at {cuts_covered}.{more}")
         elif plan["found"] > len(frame_list):
             notes.append(f"{plan['found']} frames were found; {len(frame_list)} spread over the whole video were "
                          f"used to stay within the {level_name} limit.{more}")
@@ -1192,7 +1210,7 @@ def run(job) -> dict:
         else:
             run_info = _Run(provider, len(frame_list), len(_batches(frame_list, provider.batch_frames)), duration,
                             meta, segments, language, job)
-            run_info.interval, run_info.sounds = plan["interval"], sound_cues
+            run_info.interval, run_info.cuts_covered, run_info.sounds = plan["interval"], cuts_covered, sound_cues
             if provider.hears_audio and info["has_audio"] and s.get("gemini_listen", True):
                 job.update(0.5, "Getting the sound ready for the AI…")
                 run_info.audio_path = _soundtrack(video_path, workdir)

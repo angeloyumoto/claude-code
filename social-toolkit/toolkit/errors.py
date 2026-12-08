@@ -59,6 +59,10 @@ SITE_CHANGED_HINT = (
     "within a day or two: close the black window and start the app again to get the latest one. If it still "
     "fails, try again tomorrow."
 )
+TIKTOK_BLOCKED_HINT = (
+    "TikTok briefly blocked the page. Wait a minute and try again; the app updates its downloader daily, which "
+    "usually fixes this."
+)
 
 # Checked in order, so the specific ones come before the general login, 403 and "not found" ones
 # (a Facebook or Instagram text also says "logged-in"). A hint that names a site has a third part, the site's
@@ -86,6 +90,13 @@ _HINTS: list[tuple] = [
      "This video is blocked in your country. A VPN set to another country may work."),
     (r"your ip address is blocked",
      "TikTok is blocking your network for this post. Try again later or on another network.", "tiktok"),
+    # TikTok answered with its "Please wait…" robot puzzle, or a profile page without its data (yt-dlp issue
+    # 17500). "Unable to extract universal data" stays a "site changed" error (see _SITE_CHANGED).
+    (r"unable to extract secondary user id|unexpected response from webpage request|"
+     r"unable to (?:extract challenge data|solve js challenge)", TIKTOK_BLOCKED_HINT, "tiktok"),
+    (r"unable to access the reddit api",
+     "Reddit is refusing your connection even with your login. Turn off any VPN or work/school network, or log "
+     "in to Reddit in Firefox and choose Firefox in Settings, then try again."),
     (r"no video found|cannot parse data",
      "Facebook didn't hand over the video. Check it plays in a private browser window; private or "
      "friends-only posts can't be read.", "facebook"),

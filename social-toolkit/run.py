@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import socket
 import subprocess
 import sys
@@ -54,6 +55,8 @@ OPTIONAL_PARTS = (
     ("ocr", ["rapidocr>=3.10.1", "onnxruntime"], "rapidocr", "the on-screen text reader (about 190 MB)",
      "On-screen text will be read by the AI only."),
 )
+# Parts that need onnxruntime, which has ready-made packages only up to ai_python()
+NEEDS_ONNXRUNTIME = {"ai": "the free AI transcriber", "ocr": "the on-screen text reader"}
 
 
 def say(message: str = "") -> None:
@@ -139,6 +142,7 @@ def ensure_installed() -> bool:
         for name, *_ in OPTIONAL_PARTS:  # a new version gets a fresh chance at the optional parts
             state.pop(f"{name}_tries", None)
         save_state(state)
+    too_new: list[str] = []
     for name, args, module, label, fallback in OPTIONAL_PARTS:
         if state.get(f"{name}_ok") and installed(module):
             continue
@@ -158,23 +162,37 @@ def ensure_installed() -> bool:
                 continue
             say(f"(Skipped: {label} couldn't be installed. {fallback})")
         # Shown on waiting days too, or the way out is only shown once a day
-        if name == "ai" and local_ai_unsupported():
-            say(f"(The free AI transcriber doesn't work with Python {sys.version_info[0]}.{sys.version_info[1]} "
-                f"yet. To get it, install Python {ai_python()} from python.org,")
-            say(" delete the .venv folder next to the Start file, then run the Start file again.)")
+        if name in NEEDS_ONNXRUNTIME and local_ai_unsupported():
+            too_new.append(NEEDS_ONNXRUNTIME[name])
+    if too_new:
+        parts = " and ".join(too_new)
+        say(f"({parts[0].upper() + parts[1:]} {'don' if len(too_new) > 1 else 'doesn'}'t work with Python "
+            f"{sys.version_info[0]}.{sys.version_info[1]} yet. To get {'them' if len(too_new) > 1 else 'it'}, "
+            f"install Python {ai_python()} from python.org,")
+        say(" delete the .venv folder next to the Start file, then run the Start file again.)")
     importlib.invalidate_caches()  # so modules installed just now are found on import
     return True
 
 
-def engine_spec(deno: bool, nightly: bool) -> str:
+def engine_spec(deno: bool, nightly: bool, leave: str | None = None) -> str:
     """What pip is asked for. ">=0.0.dev0" allows pre-releases for yt-dlp alone (unlike --pre): its nightly
-    builds. The deno extra moves Deno up only when yt-dlp needs a newer one."""
-    return f"yt-dlp[default,curl-cffi{',deno' if deno else ''}]" + (">=0.0.dev0" if nightly else "")
+    builds. The deno extra moves Deno up only when yt-dlp needs a newer one.
+
+    leave: the nightly build installed now, when moving to the stable releases. pip keeps an installed nightly
+    that is newer than the newest stable release; ruling it out gets that release, older or newer.
+    """
+    spec = f"yt-dlp[default,curl-cffi{',deno' if deno else ''}]"
+    return spec + (">=0.0.dev0" if nightly else f"!={leave}" if leave else "")
 
 
 def stable_engine() -> bool:
     """The user chose yt-dlp's stable releases instead of its nightly builds."""
     return "--stable-engine" in sys.argv or STABLE_FILE.exists()
+
+
+def nightly_build(version: str | None) -> bool:
+    """A nightly build or other test version ("2026.12.07.232651dev"), not a stable release."""
+    return bool(re.search(r"(dev|a|b|c|rc|alpha|beta|pre|preview)[-_.]?\d*$", (version or "").split("+")[0], re.I))
 
 
 def package_version(name: str) -> str | None:
@@ -193,39 +211,51 @@ def engine_starts() -> bool:
         return False
 
 
-def update_engine() -> None:
+def update_engine() -> bool:
     """Sites change often and yt-dlp keeps up, so fetch its newest version about once a day.
 
     It comes from yt-dlp's nightly builds, the channel yt-dlp recommends to regular users: its stable releases
     can go two or three months without the fix for a site that changed. The app asks for an update at the next
-    start, whatever the time, when a site's page couldn't be read (UPDATE_NOW_FILE).
+    start, whatever the time, when a site's page couldn't be read (UPDATE_NOW_FILE). Choosing the stable
+    releases (in case a nightly broke a site) takes effect at the next start too.
+
+    False only when the video engine was left unable to start, so the app can't run.
     """
     state = load_state()
     asked = UPDATE_NOW_FILE.exists()
-    if not asked and time.time() - state.get("last_update", 0) < UPDATE_EVERY_SECONDS:
-        return
-    say("Checking for video-engine updates...")
     nightly = not stable_engine()
     before = package_version("yt-dlp")
+    leave = before if not nightly and nightly_build(before) else None
+    switching = leave is not None and state.get("engine_channel") != "stable"
+    if not asked and not switching and time.time() - state.get("last_update", 0) < UPDATE_EVERY_SECONDS:
+        return True
+    say("Switching the video engine to its stable version..." if switching else "Checking for video-engine updates...")
     deno = bool(state.get("deno_ok")) and installed("deno")
 
     def upgrade(with_deno: bool) -> bool:
-        return pip_install(["--upgrade", "--timeout", "10", "--retries", "1", engine_spec(with_deno, nightly),
+        return pip_install(["--upgrade", "--timeout", "10", "--retries", "1", engine_spec(with_deno, nightly, leave),
                             "youtube-transcript-api<2"], quiet=True, timeout=180)
 
     ok = upgrade(deno) or (deno and upgrade(False))  # a slow Deno download must not hold back yt-dlp
     if ok and not engine_starts() and before:
-        say("(The newest video engine didn't start on this computer, so the one you had was put back.")
-        say(" The app will try a newer one tomorrow.)")
-        pip_install(["--timeout", "10", "--retries", "1", f"yt-dlp=={before}"], quiet=True, timeout=180)
+        if pip_install(["--timeout", "10", "--retries", "1", f"yt-dlp=={before}"], quiet=True, timeout=180):
+            say("(The newest video engine didn't start on this computer, so the one you had was put back.")
+            say(" The app will try a newer one tomorrow.)")
+        else:
+            ok = False  # nothing recorded, so the next start tries again
+            if not engine_starts():
+                say("The newest video engine didn't start on this computer, and the one you had couldn't be")
+                say("put back. Check the internet connection, then run the Start file again.")
+                return False
     if ok:  # after a put-back too: the next nightly will likely have the fix, no point retrying today
-        state["last_update"] = time.time()
+        state.update(last_update=time.time(), engine_channel="nightly" if nightly else "stable")
         save_state(state)
     if asked:
         try:
             UPDATE_NOW_FILE.unlink()
         except OSError:
             pass
+    return True
 
 
 def _local_get(url: str, timeout: float = 1.5) -> dict | None:
@@ -371,9 +401,8 @@ def main() -> int:
     # answers there runs from another folder (an older version, say), and this one starts on the next free port.
 
     if "--skip-install" not in sys.argv:
-        if not ensure_installed():
+        if not ensure_installed() or not update_engine():
             return 1
-        update_engine()
 
     port = next((p for p in range(FIRST_PORT, FIRST_PORT + 40) if port_free(p)), None)
     if port is None:

@@ -6,11 +6,14 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
-from . import settings
+from yt_dlp.utils import sanitize_filename
+
+from . import reddit, settings
 from .errors import ToolkitError
-from .platforms import PLATFORM_NAMES, classify
+from .jobs import JobCancelled
+from .platforms import PLATFORM_NAMES, classify, ytdlp_url
 from .ytdlp_utils import (LoginReadError, login_configured, login_words, open_link, platform_from_info, sent_login,
-                          skipped_for_login)
+                          site_options, skipped_for_login)
 
 # Each preset: (format, format_sort, audio_codec_or_None)
 # H.264 MP4 is preferred because it opens everywhere (Windows, Mac, CapCut, Premiere, phones).
@@ -24,6 +27,7 @@ QUALITY_PRESETS = {
     "m4a": ("ba[ext=m4a]/ba/b", [], "m4a"),
 }
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+SLIDESHOW_NOTE = "This TikTok is a photo slideshow, so only its sound was saved."
 
 
 def _human_size(n: float | None) -> str:
@@ -79,7 +83,7 @@ def _download_with_login(job, ids: list[str], extra: dict, notes: list[str]) -> 
     A whole playlist goes without the login (see cookie_order), and yt-dlp skips the videos that need one.
     """
     single = {**extra, "noplaylist": True, "ignoreerrors": False}
-    job.update(stage=f"Downloading {_videos(len(ids))} that need your login…")
+    job.update(stage=f"Downloading {_videos(len(ids))} with your login…")
     failed = 0
     for index, video_id in enumerate(ids):
         job.check_cancel()
@@ -96,6 +100,33 @@ def _download_with_login(job, ids: list[str], extra: dict, notes: list[str]) -> 
         notes.append(f"Skipped {_videos(failed)} that YouTube wouldn't give even with your login.")
 
 
+def _reddit_playlist_download(job, url: str, extra: dict, notes: list, done, error: ToolkitError):
+    """yt-dlp couldn't read a Reddit post: download its video from the video's own playlist instead, found
+    through the app's Reddit connection (gallery-dl's way since its issue 8657). Returns (ydl, info), or raises
+    the first error when this doesn't work either."""
+    try:
+        post = reddit.fetch_thread(url, 0)["post"]
+    except JobCancelled:
+        raise
+    except ToolkitError:
+        raise error from None
+    playlists = reddit.video_playlists(post)
+    if not playlists:  # never the fallback_url file, which has no sound
+        raise error
+    job.update(stage="Downloading the video straight from Reddit's video server…")
+    author = post.get("author") or "Unknown"
+    name = sanitize_filename(f"{author[:50]} - {(post.get('title') or 'Reddit video')[:90]} [{post.get('id')}]")
+    options = {**extra, **site_options(playlists[0]), "outtmpl": {"default": name.replace("%", "%%") + ".%(ext)s"}}
+    try:
+        with open_link(playlists[0], options, download=True, notes=notes, done=done) as (ydl, info):
+            pass
+    except ToolkitError:
+        raise error from None
+    info = {**(info or {}), "title": post.get("title"), "uploader": f"u/{author}", "channel": None,
+            "thumbnail": post.get("thumbnail"), "duration": post.get("video_duration")}
+    return ydl, info
+
+
 def run(job) -> dict:
     opts = job.options or {}
     quality = opts.get("quality") or "best"
@@ -109,6 +140,11 @@ def run(job) -> dict:
         max_items = 25
 
     link = classify(job.url)
+    if link.platform in ("instagram", "facebook") and link.kind == "channel":  # yt-dlp can't list these
+        raise ToolkitError(
+            f"Whole {link.platform_name} profiles can't be downloaded in one go.",
+            "Open the profile in the Analytics tab, tick the posts you want and press \"Download selected\"."
+            if link.platform == "instagram" else "Paste links to the single videos or reels you want.")
     if link.kind in ("channel", "playlist", "subreddit", "reddit_user") and not allow_playlist:
         raise ToolkitError(
             "That's a channel, profile or playlist link.",
@@ -197,21 +233,30 @@ def run(job) -> dict:
 
     job.update(0.01, "Reading the page…")
     notes: list[str] = []
+    url = ytdlp_url(job.url, settings.load().get("proxy") or "")  # TikTok slideshows, Reddit share links
+    extra.update(site_options(url))
 
     def got_something(ydl, info) -> bool:
         # With whole playlists allowed, yt-dlp logs errors instead of raising; open_link shows the last one.
         return bool(finished) or (info is not None and not ydl.params["logger"].errors)
 
-    with open_link(job.url, extra, download=True, notes=notes, done=got_something) as (ydl, info):
-        skipped = skipped_for_login(ydl) if allow_playlist and link.platform == "youtube" else []
+    try:
+        with open_link(url, extra, download=True, notes=notes, done=got_something) as (ydl, info):
+            skipped = skipped_for_login(ydl) if allow_playlist and link.platform == "youtube" else []
+    except ToolkitError as exc:
+        target = classify(url)
+        if not (target.platform == "reddit" and target.kind == "post"):
+            raise
+        ydl, info = _reddit_playlist_download(job, url, extra, notes, got_something, exc)
+        skipped = []
     if skipped:
         if sent_login(ydl):
             notes.append(f"Skipped {_videos(len(skipped))} that YouTube wouldn't give even with your login.")
         elif login_configured():
             _download_with_login(job, skipped, extra, notes)
         else:
-            notes.append(f"Skipped {_videos(len(skipped))} that YouTube wanted a login for. To get them, set your "
-                         "browser login in Settings and try again.")
+            notes.append(f"Skipped {_videos(len(skipped))} that YouTube wanted a login for. To get "
+                         f"{'it' if len(skipped) == 1 else 'them'}, set your browser login in Settings and try again.")
 
     files, seen = [], set()
     for path in finished:
@@ -230,6 +275,9 @@ def run(job) -> dict:
                            "The video may be private, a photo post, or blocked in your country.")
     info = info or {}
     platform = platform_from_info(info, link.platform)
+    media = [f for f in files if f["kind"] != "image"]
+    if platform == "tiktok" and not audio_codec and media and all(f["kind"] == "audio" for f in media):
+        notes.append(SLIDESHOW_NOTE)
     return {
         "url": job.url,
         "platform": platform,

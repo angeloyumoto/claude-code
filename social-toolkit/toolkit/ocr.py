@@ -15,10 +15,12 @@ from functools import lru_cache
 
 MIN_SCORE = 0.8  # lines read with less confidence than this are left out (other scripts score about 0.5)
 MAX_LINES, MAX_CHARS = 40, 300  # per frame and per line, so a page of small print can't flood the AI request
-# A frame is not read again when no patch of a 96x96 grey thumbnail changed by SAME_LEVELS grey levels since the
-# last frame read: a one-digit change in 14 px text moves a patch by about 13, video noise by about 2. (An average
-# over the whole picture would miss a changed caption: it is a tiny part of the frame.)
-THUMB, SAME_LEVELS = 96, 6
+# A frame is only given the last frame's reading when it is practically the same picture: no patch of a grey copy
+# THUMB px on its long side (5 px square in a 1280 px frame) changed by SAME_LEVELS grey levels. Measured on video:
+# a one-digit change in 14-16 px text ("$09" to "$89") moves a patch by 10 or more, a still picture by 0 to 3. A
+# copied reading must never hide a changed number, so film grain (4 to 12) just means the frame is read again.
+# (An average over the whole picture would miss a changed caption: it is a tiny part of the frame.)
+THUMB, SAME_LEVELS = 256, 4
 # A line that drops out of one frame read and is back in the next is one line on screen, not two.
 MISSES_ALLOWED = 1
 
@@ -89,7 +91,10 @@ def _thumb(img):
     import numpy as np
 
     grey = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    return cv2.resize(grey, (THUMB, THUMB), interpolation=cv2.INTER_AREA).astype(np.int16)
+    h, w = grey.shape
+    scale = min(1.0, THUMB / max(h, w))  # the frame's own shape: a squashed copy blurs one direction more
+    size = (max(1, round(w * scale)), max(1, round(h * scale)))
+    return cv2.resize(grey, size, interpolation=cv2.INTER_AREA).astype(np.int16)
 
 
 def _keep(text: str, score) -> str | None:
@@ -138,35 +143,34 @@ def read_image(img) -> list[str]:
     return _reading_order(found)[:MAX_LINES]
 
 
-def read_frames(frames: list[dict], job=None, progress=(0.0, 1.0), min_gap: float = 0.0) -> int:
+def read_frames(frames: list[dict], job=None, progress=(0.0, 1.0), every: int = 1) -> int:
     """Read the text in each frame into frame["ocr"]: its lines in reading order. Returns how many were read.
 
-    A frame that looks the same as the last frame read gets that frame's lines. With min_gap, a frame less than
-    min_gap seconds after the last one looked at is passed over unless it starts a new shot, and gets the lines
-    that are in both frames around it. (Maximum detail takes a frame every half second: reading one a second
-    halves the wait. Frames further apart are always read, since each one may show a new caption.)
+    A frame that looks the same as the last frame read gets that frame's lines. With every=2, only every 2nd
+    frame is looked at, plus each frame that starts a new shot and the last frame; a frame passed over gets the
+    lines that are in both frames around it. (Maximum detail has up to 600 frames: this keeps the wait near
+    that of High detail, which has up to 300.)
     """
     lo, hi = progress
     read = 0
     last = None  # (thumbnail, lines) of the last frame really read
-    last_t = None  # time of the last frame looked at
+    passed = every  # frames passed over since the last one looked at
     for i, fr in enumerate(frames):
         if job is not None:
             job.check_cancel()
             job.update(lo + (hi - lo) * i / max(1, len(frames)),
                        f"Reading the text on screen… {int(100 * i / max(1, len(frames)))}%")
-        due = (last_t is None or fr.get("cut") or i == len(frames) - 1
-               or fr["t"] - last_t >= min_gap - 1e-6)
-        if not due:
+        if passed + 1 < every and not fr.get("cut") and i != len(frames) - 1:
+            passed += 1
             continue
         try:
             img = _load(fr["path"])
         except (OSError, ValueError):  # a damaged frame: it gets the lines around it, like a frame passed over
             continue
-        last_t = fr["t"]
+        passed = 0
         thumb = _thumb(img)
         # Compared with the frame really read, not the last copy: a slow fade must not creep past the check.
-        if last is not None and int(abs(thumb - last[0]).max()) < SAME_LEVELS:
+        if last is not None and thumb.shape == last[0].shape and int(abs(thumb - last[0]).max()) < SAME_LEVELS:
             fr["ocr"] = list(last[1])
             continue
         fr["ocr"] = read_image(img)

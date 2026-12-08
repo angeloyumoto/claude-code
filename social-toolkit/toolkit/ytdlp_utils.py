@@ -12,6 +12,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yt_dlp
 
@@ -277,6 +278,21 @@ def forget_login() -> None:
         _login_cache.clear()
 
 
+def login_jar():
+    """The login set in Settings as a cookie jar, for the app's own requests (None without one).
+
+    The same read as yt-dlp's (see load_login). Raises LoginReadError, with a hint for the browser that failed.
+    """
+    from yt_dlp.cookies import YoutubeDLCookieJar
+
+    text, _ = load_login()
+    if text is None:
+        return None
+    jar = YoutubeDLCookieJar(io.StringIO(text))
+    jar.load()
+    return jar
+
+
 def _cached_report() -> dict | None:
     with _login_lock:
         if _login_cache.get("key") == _login_key() and "report" in _login_cache:
@@ -376,6 +392,50 @@ def base_options(cookies: bool = True) -> dict:
             # Read once and kept in memory: each instance gets its own copy, as yt-dlp writes it back on close.
             opts["cookiefile"] = io.StringIO(text)
     return opts
+
+
+_REDDIT_HOSTS = ("reddit.com", "redd.it", "redditmedia.com")
+
+
+def impersonate_target(default: str = "chrome") -> str:
+    """The browser the app's own requests are made to look like: the one the login in Settings comes from
+    (a login sent with another browser's look can be refused). `default` when that isn't known."""
+    browser = settings.load().get("cookies_browser") or ""
+    if settings.COOKIES_FILE.exists() or browser not in BROWSER_NAMES:
+        return default
+    return browser if browser in ("firefox", "safari") else "chrome"
+
+
+def reddit_target() -> str:
+    """The browser Reddit requests are made to look like. Firefox when the login's browser isn't known: Reddit
+    sent a robot check to a Chrome look-alike but let Firefox through (yt-dlp 17856, gallery-dl 9917)."""
+    return impersonate_target("firefox")
+
+
+@lru_cache(maxsize=8)
+def _impersonate_available(target: str) -> bool:
+    """Whether yt-dlp can look like this browser (it refuses to start with a target it can't use)."""
+    try:
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "logger": _QuietLogger()}) as ydl:
+            return bool(ydl._impersonate_target_available(ImpersonateTarget.from_str(target)))
+    except Exception:  # noqa: BLE001 - curl_cffi missing or outside the versions yt-dlp supports
+        return False
+
+
+def site_options(url: str) -> dict:
+    """yt-dlp options a site needs. Reddit, v.redd.it included, sends a robot page unless the connection looks
+    like a browser's (yt-dlp issues 17965 and 17775). Nothing when that can't be done."""
+    host = (urlparse(url).hostname or "").lower()
+    if not any(host == h or host.endswith("." + h) for h in _REDDIT_HOSTS):
+        return {}
+    target = reddit_target()
+    if not _impersonate_available(target):
+        return {}
+    from yt_dlp.networking.impersonate import ImpersonateTarget
+
+    return {"impersonate": ImpersonateTarget.from_str(target)}
 
 
 @contextmanager

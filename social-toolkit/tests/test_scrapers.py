@@ -65,29 +65,40 @@ def test_reddit_short_number():
         ["?", "5", "999", "1k", "1.5k", "2M", "1.2M"]
 
 
+def _use_reddit_session(monkeypatch, session):
+    """Reddit's shared connection, replaced by a stand-in (no pause between requests)."""
+    import requests
+
+    monkeypatch.setattr(reddit, "_new_session", lambda target, proxy: (session, requests.cookies.RequestsCookieJar()))
+    monkeypatch.setattr(reddit, "_client", None)
+    monkeypatch.setattr(reddit, "_next_slot", 0.0)
+    monkeypatch.setattr(reddit, "MIN_GAP", 0)
+
+
 def test_reddit_get_json_falls_back_to_old_reddit(monkeypatch):
     calls = []
 
     class Session:
-        headers, proxies = {}, {}
-
-        def get(self, url, params=None, timeout=None):
+        def get(self, url, params=None, headers=None, timeout=None):
             calls.append(url)
+            if url == "https://old.reddit.com/":  # getting the anonymous session cookie first
+                return FakeResponse(200, text="<html>")
             return FakeResponse(403) if "www." in url else FakeResponse(200, {"ok": True})
 
-    monkeypatch.setattr(reddit, "_session", lambda: Session())
+    _use_reddit_session(monkeypatch, Session())
     assert reddit.get_json("/r/x/about.json") == {"ok": True}
-    assert calls == ["https://www.reddit.com/r/x/about.json", "https://old.reddit.com/r/x/about.json"]
+    assert calls == ["https://old.reddit.com/", "https://www.reddit.com/r/x/about.json",
+                     "https://old.reddit.com/r/x/about.json"]
 
 
 @pytest.mark.parametrize("status,message", [(404, "doesn't exist"), (429, "limiting requests"),
-                                            (403, "refused the request")])
+                                            (403, "only lets apps read posts for visitors it recognises")])
 def test_reddit_get_json_errors(monkeypatch, status, message):
     class Session:
-        def get(self, url, params=None, timeout=None):
+        def get(self, url, params=None, headers=None, timeout=None):
             return FakeResponse(status)
 
-    monkeypatch.setattr(reddit, "_session", lambda: Session())
+    _use_reddit_session(monkeypatch, Session())
     with pytest.raises(ToolkitError, match=message):
         reddit.get_json("/x.json")
 

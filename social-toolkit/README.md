@@ -19,8 +19,8 @@ one runs free on your own computer).
 
 ## 1. Start it
 
-You need **Python 3.11 or newer**; 3.14 or 3.13 is recommended. The free AI transcriber doesn't work with
-Python 3.15 or newer yet (nor with 3.14 on an older Mac with an Intel processor).
+You need **Python 3.11 or newer**; 3.14 or 3.13 is recommended. The free AI transcriber and the on-screen text
+reader don't work with Python 3.15 or newer yet (nor with 3.14 on an older Mac with an Intel processor).
 The first start takes a few minutes because it installs what the app needs (about 700 MB on disk, half of it for the free AI transcriber, plus about 190 MB for the on-screen text reader). After that it starts in seconds.
 
 ### Windows
@@ -252,8 +252,10 @@ To start completely fresh, delete the `data` folder (this removes your settings,
   copy runs from a folder at a time: starting it again opens the copy that's already running.
 - The download engine (yt-dlp) is updated from its nightly builds, as yt-dlp recommends, about once a day and
   at the next start after a site's page couldn't be read. To stay on its stable releases, start with
-  `--stable-engine` or create an empty file `data/stable-engine`.
-- When something fails, the technical details go to `data/logs/app.log` (keys and passwords left out).
+  `--stable-engine` or create an empty file `data/stable-engine`: the next start then swaps a nightly build
+  for the newest stable release.
+- When something fails, the technical details go to `data/logs/app.log` (keys and passwords left out, and
+  your home folder written as `~`, since its name is often yours).
 - Describe video: ffmpeg picks frames in one pass (a fixed interval plus scene cuts), they're sent to the AI in
   batches of up to 20 with the matching transcript lines, a running summary and the list of people seen so far,
   and the AI answers in a fixed JSON format. A final request writes the overall summary.

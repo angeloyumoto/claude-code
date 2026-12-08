@@ -6,14 +6,15 @@ Private numbers such as watch time, retention or revenue exist only in the owner
 
 from __future__ import annotations
 
+import re
 import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import instagram, reddit, settings, tiktok, youtube_api
-from .errors import ToolkitError
+from .errors import TIKTOK_BLOCKED_HINT, ToolkitError
 from .jobs import JobCancelled
-from .platforms import PLATFORM_NAMES, classify, resolve_redirects, youtube_channel_tab_url
+from .platforms import PLATFORM_NAMES, classify, resolve_redirects, youtube_channel_tab_url, ytdlp_url
 from .ytdlp_utils import best_thumbnail, extract, first_media_entry, meta_from_info, platform_from_info
 
 COLUMN_DEFS = {
@@ -177,8 +178,9 @@ def single_post(job, link) -> dict:
     try:
         # extract_flat: if the link turns out to be a whole channel or playlist, list it instead of
         # opening every video in it (which can take hours).
-        info = extract(link.url, {"skip_download": True, "ignore_no_formats_error": True,
-                                  "extract_flat": "in_playlist", "playlistend": 50})
+        info = extract(ytdlp_url(link.url, settings.load().get("proxy") or ""),
+                       {"skip_download": True, "ignore_no_formats_error": True, "extract_flat": "in_playlist",
+                        "playlistend": 50})
     except ToolkitError:
         if link.platform == "youtube" and link.id and key:
             return _youtube_api_post(link, key)
@@ -197,6 +199,8 @@ def single_post(job, link) -> dict:
             meta["followers"] = youtube_api.channel_subscribers(entry["channel_id"], key)
         except ToolkitError:
             pass
+    if platform in ("tiktok", "instagram"):
+        _fill_social_numbers(job, platform, link, entry, meta)
     return {
         "kind": "post",
         "platform": platform,
@@ -213,6 +217,38 @@ def single_post(job, link) -> dict:
         "metrics": post_metrics(meta, "Subscribers" if platform == "youtube" else "Followers"),
         "media": True,
     }
+
+
+_USERNAME = re.compile(r"[\w.-]+")
+
+
+def _fill_social_numbers(job, platform: str, link, entry: dict, meta: dict) -> None:
+    """Followers (TikTok, Instagram) and Instagram reel views, which yt-dlp leaves blank (yt-dlp issue 18121).
+
+    Each is a best effort: a post's own numbers are still shown if these lookups fail.
+    """
+    job.update(stage="Reading the account's follower count…")
+    try:
+        name = entry.get("uploader") or ""  # TikTok's @name
+        if platform == "tiktok" and not meta.get("followers") and _USERNAME.fullmatch(name):
+            meta["followers"] = tiktok.user_stats(name).get("followers")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        name = entry.get("channel") or ""  # Instagram's username; uploader_id is the number when logged in
+        if not name and not str(entry.get("uploader_id") or "").isdigit():
+            name = entry.get("uploader_id") or ""
+        if platform == "instagram" and not meta.get("followers") and _USERNAME.fullmatch(name):
+            meta["followers"] = instagram.fetch_profile(name, 1)[0].get("followers")  # 1: no paging
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        code = link.id or entry.get("id") or ""
+        if platform == "instagram" and meta.get("views") is None and code:
+            job.update(stage="Reading the view count…")
+            meta["views"] = instagram.media_views(code)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _youtube_api_post(link, key) -> dict:
@@ -377,37 +413,77 @@ def deep_scan(job, items: list[dict], limit: int) -> int:
 
 # --------------------------------------------------------------------------- TikTok
 
+# yt-dlp's own test for a TikTok secUid: anything else after "tiktokuser:" is taken for a username.
+_SEC_UID = re.compile(r"MS4wLjABAAAA[\w-]{64}")
+
+
+def _pause(job, seconds: float) -> None:
+    """Wait, but stop at once if the user presses Cancel."""
+    steps = max(1, int(seconds / 0.5))
+    for _ in range(steps):
+        job.check_cancel()
+        time.sleep(seconds / steps)
+
+
+def _tiktok_videos(job, source: str, limit: int) -> dict:
+    """yt-dlp's list of a profile's videos, tried twice when TikTok briefly blocks it (yt-dlp issue 17500)."""
+    opts = {"extract_flat": "in_playlist", "playlistend": limit, "skip_download": True}
+    try:
+        return extract(source, opts)
+    except ToolkitError as exc:
+        if exc.hint != TIKTOK_BLOCKED_HINT:
+            raise
+        job.update(stage="TikTok blocked the list for a moment, trying again…")
+        _pause(job, 3)
+        return extract(source, opts)
+
+
 def tiktok_profile(job, link, limit) -> dict:
     handle = link.handle
     job.update(0.05, "Loading the TikTok profile…")
     stats = tiktok.user_stats(handle)
     job.check_cancel()
-    job.update(0.2, "Loading the video list…")
+    status = stats.get("status")
+    if status == 10221:
+        raise ToolkitError("This TikTok account doesn't exist.", "Check the @name.")
+    has_numbers = any(stats.get(k) is not None for k in ("followers", "total_likes", "total_posts"))
     notes: list[str] = []
     items: list[dict] = []
-    try:
-        info = extract(f"https://www.tiktok.com/@{handle}",
-                       {"extract_flat": "in_playlist", "playlistend": limit, "skip_download": True})
-        for e in [e for e in (info.get("entries") or []) if e and e.get("id")][:limit]:
-            items.append({
-                "id": e["id"],
-                "url": e.get("url") or f"https://www.tiktok.com/@{handle}/video/{e['id']}",
-                "title": (e.get("description") or e.get("title") or "").split("\n")[0][:150],
-                "timestamp": e.get("timestamp"),
-                "duration": e.get("duration"),
-                "views": e.get("view_count"),
-                "likes": e.get("like_count"),
-                "comments": e.get("comment_count"),
-                "shares": e.get("repost_count"),
-                "saves": e.get("save_count"),
-                "type": "video",
-                "thumbnail": best_thumbnail(e),
-            })
-    except ToolkitError as exc:
-        if not stats:
-            raise
-        notes.append(f"Couldn't load the video list ({exc}). Profile numbers are shown.")
-    if not stats:
+    if status == 10222 and not stats.get("total_posts"):
+        notes.append("This account is private, so its videos can't be listed.")
+    else:
+        job.update(0.2, "Loading the video list…")
+        # With the secUid from the page, yt-dlp lists the videos without opening the page again (where it fails).
+        sec_uid = stats.get("sec_uid") or ""
+        source = f"tiktokuser:{sec_uid}" if _SEC_UID.fullmatch(sec_uid) else f"https://www.tiktok.com/@{handle}"
+        try:
+            info = _tiktok_videos(job, source, limit)
+            for e in [e for e in (info.get("entries") or []) if e and e.get("id")][:limit]:
+                items.append({
+                    "id": e["id"],
+                    # Built here: from a secUid, yt-dlp puts the secUid where the @name goes.
+                    "url": f"https://www.tiktok.com/@{handle}/video/{e['id']}",
+                    "title": (e.get("description") or e.get("title") or "").split("\n")[0][:150],
+                    "timestamp": e.get("timestamp"),
+                    "duration": e.get("duration"),
+                    "views": e.get("view_count"),
+                    "likes": e.get("like_count"),
+                    "comments": e.get("comment_count"),
+                    "shares": e.get("repost_count"),
+                    "saves": e.get("save_count"),
+                    "type": "video",
+                    "thumbnail": best_thumbnail(e),
+                })
+        except ToolkitError as exc:
+            if status == 10231 and not has_numbers:
+                raise ToolkitError("TikTok blocks this profile in your country.",
+                                   "A VPN set to another country may work.") from exc
+            if not has_numbers:
+                raise
+            notes.append(f"Couldn't load the video list ({exc}). Profile numbers are shown.")
+    if status == 10231:
+        notes.append("TikTok blocks this profile in your country.")
+    if not has_numbers:
         notes.append("Couldn't read follower numbers from the profile page (TikTok may have blocked it).")
     profile = {
         "name": stats.get("name") or handle,
@@ -529,6 +605,8 @@ def reddit_listing(job, link, opts, limit, user: bool) -> dict:
                    "followers": about["subscribers"], "online": about["active"],
                    "description": about["description"], "followers_label": "Members"}
     items = [_reddit_item(p) for p in posts]
+    if reddit.login_note():
+        notes.append(reddit.login_note())
     if not items:
         notes.append("No posts were found for this view. Try another sort or time range.")
     label = sort + (f", past {period}" if params.get("t") and period != "all" else ", all time" if params.get("t") else "")
