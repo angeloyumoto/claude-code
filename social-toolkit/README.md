@@ -66,6 +66,8 @@ Jobs run in the background, so you can switch tabs while they work.
 - **TikTok, Instagram, Facebook, X** use the platform's captions when there are any, otherwise the audio is
   transcribed with AI (see *AI transcription* below).
 - **Reddit** gives you the post's title, text and its top comments (choose how many). Video posts are transcribed.
+  Reddit now only answers apps it recognises: if it refuses, open Reddit in Firefox (logging in helps most),
+  then pick Firefox under *Use my browser login* in Settings.
 - Each result shows the word count, length and speaking speed (words per minute).
 - **Copy**, save as **.txt** or **.srt** (subtitles), or tick **Timestamps** to see when each line is said.
 - **Translate if it's in another language**: YouTube captions can be translated to the language you pick.
@@ -174,8 +176,8 @@ the video you're describing are sent, and only to the AI you pick.
 With Claude, if a model declines part of a video for safety reasons, Anthropic automatically retries that part
 on its default fallback model, and the description notes any part that still couldn't be described.
 
-**Use my browser login.** Instagram, Facebook, some TikToks and age-restricted YouTube videos only work when
-you're logged in. Pick the browser you're logged in with and the app borrows that login. YouTube gets it only
+**Use my browser login.** Instagram, Facebook, Reddit, some TikToks and age-restricted YouTube videos only work
+when you're logged in. Pick the browser you're logged in with and the app borrows that login. YouTube gets it only
 when YouTube asks for a login (an age-restricted or members-only video, or a robot check): logged-in downloads
 can put your Google account at risk and often get fewer video qualities.
 
@@ -224,6 +226,7 @@ Most errors show a plain explanation and a suggestion right under them. Common o
 |---|---|
 | "Sign in to confirm you're not a bot" (YouTube) | Settings → Use my browser login → pick your browser. |
 | Instagram says login required, or only 12 posts | Settings → Use my browser login (or upload cookies.txt). |
+| Reddit "only lets apps read posts for visitors it recognises" | Open Reddit in Firefox and log in (or just open a post), then Settings → Use my browser login → Firefox. The app asks Reddit one thing at a time; heavy use of a logged-in account carries a small risk. |
 | "Could not copy Chrome cookie database" or "Failed to decrypt with DPAPI" (Windows) | Chrome, Edge and Brave logins can't be read on Windows, even with the browser closed. Log in with Firefox and pick it in Settings, or upload a cookies.txt file. |
 | "Operation not permitted" with Safari (Mac) | System Settings → Privacy & Security → Full Disk Access → turn on Terminal, then start the app again. Or pick Firefox or Chrome in Settings. |
 | "This content isn't available, try again later" (YouTube) | YouTube is limiting your connection for up to an hour after many videos. Wait, then do fewer at once. |
