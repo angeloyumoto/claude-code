@@ -199,12 +199,18 @@ def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
     def hook(d):
         job.check_cancel()
         if d.get("status") == "downloading":
+            info = d.get("info_dict") or {}
+            # Separate video and audio files download one after the other: give each its own stretch of the bar.
+            two = len(info.get("requested_formats") or []) > 1
+            audio = two and info.get("vcodec") == "none"
+            lo, hi = (0.85, 1.0) if audio else (0.1, 0.85 if two else 1.0)
+            what = "the audio" if audio else "the video"
             total = d.get("total_bytes") or d.get("total_bytes_estimate")
             if total:
                 frac = min((d.get("downloaded_bytes") or 0) / total, 1.0)
-                part.update(0.1 + 0.9 * frac, f"Downloading the video… {int(frac * 100)}%")
+                part.update(lo + (hi - lo) * frac, f"Downloading {what}… {int(frac * 100)}%")
             else:
-                part.update(stage="Downloading the video…")
+                part.update(stage=f"Downloading {what}…")
 
     extra = {
         "format": "bv*+ba/b",
@@ -224,6 +230,7 @@ def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
             raise ToolkitError(*friendly(exc)) from exc
         job.check_cancel()
         entry = first_media_entry(info)
+        transcripts.refuse_live(entry, "described")
         meta = meta_from_info(entry)
         platform = platform_from_info(entry, link.platform)
         if len([e for e in (info.get("entries") or []) if e]) > 1:
@@ -350,10 +357,12 @@ class _Context:
 
     def add_people(self, people) -> None:
         for p in people or []:
+            if isinstance(p, str) and ":" in p:  # "Person A: man in a grey hoodie"
+                p = dict(zip(("label", "description"), (x.strip() for x in p.split(":", 1))))
             if not isinstance(p, dict):
                 continue
-            label = str(p.get("label") or "").strip()[:120]
-            desc = str(p.get("description") or "").strip()
+            label = _text(p.get("label"))[:120]
+            desc = _text(p.get("description"))
             if label and (label not in self.people or len(desc) > len(self.people[label])):
                 self.people[label] = desc[:1500]
 
@@ -415,28 +424,62 @@ def _describe_batch(run: _Run, batch, first_index: int, part_no: int, span, dept
         run.notes.append(f"{clock(span[0])}–{clock(span[1])} wasn't described: the AI's answer couldn't be read.")
         return [_placeholder(first_index, "the AI's answer couldn't be read.")]
     run.ctx.add_people(answer.get("people"))
-    if str(answer.get("summary") or "").strip():
-        run.ctx.summaries.append((span[0], str(answer["summary"]).strip()[:1200]))
-    return _clean_moments(answer.get("moments"), first_index, len(batch))
+    if _text(answer.get("summary")):
+        run.ctx.summaries.append((span[0], _text(answer["summary"])[:1200]))
+    moments = _clean_moments(answer.get("moments"), first_index, len(batch))
+    if moments[0].get("_missing"):
+        run.notes.append(f"{clock(span[0])}–{clock(span[1])} wasn't described: the AI's answer had no usable moments.")
+    return moments
+
+
+def _text(value) -> str:
+    """Plain text from whatever the AI put in a field: lists and objects become readable lines, not code."""
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, dict):
+        return "; ".join(f"{k}: {_text(v)}" for k, v in value.items() if _text(v))
+    if isinstance(value, (list, tuple)):
+        return "; ".join(t for t in (_text(v) for v in value) if t)
+    text = str(value).strip()
+    return "" if text.lower().rstrip(".") in ("none", "n/a", "-", "nothing", "null") else text
+
+
+def _seconds(value) -> float | None:
+    """A time the AI gave as 75, 75.5, "75", "1:15" or "0:01:15"."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    text = str(value or "").strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return float(text)
+    m = re.fullmatch(r"(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)", text)
+    if m:
+        return int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    return None
 
 
 def _clean_moments(raw, first_index: int, count: int) -> list[dict]:
     """Keep moments that point at a frame of this batch, in order, one per frame at most, starting at the first."""
     last_index = first_index + count - 1
-    by_frame: dict[int, dict] = {}
+    picked = []
     for m in raw or []:
         if not isinstance(m, dict):
             continue
         try:
-            n = int(m.get("first_frame"))
+            picked.append((int(m.get("first_frame")), m))
         except (TypeError, ValueError):
             continue
+    numbers = [n for n, _ in picked]
+    if first_index > 1 and numbers and not any(first_index <= n <= last_index for n in numbers) \
+            and all(1 <= n <= count for n in numbers):
+        # Some models count the frames of each part from 1: move them to the real frame numbers.
+        picked = [(n + first_index - 1, m) for n, m in picked]
+    by_frame: dict[int, dict] = {}
+    for n, m in picked:
         if not first_index <= n <= last_index or n in by_frame:
             continue
         clean = {"first_frame": n}
         for key, _ in FIELDS:
-            value = str(m.get(key) or "").strip()
-            clean[key] = "" if value.lower().rstrip(".") in ("none", "n/a", "-", "nothing") else value
+            clean[key] = _text(m.get(key))
         by_frame[n] = clean
     if not by_frame:
         return [_placeholder(first_index, "the AI returned nothing for this part.")]
@@ -449,12 +492,32 @@ def _ai_moments(run: _Run, frames: list[dict]) -> list[dict]:
     size = run.provider.batch_frames
     batches = [frames[i:i + size] for i in range(0, len(frames), size)]
     moments: list[dict] = []
+    described = failed_in_a_row = 0
     for b, batch in enumerate(batches):
         run.job.check_cancel()
+        end = batches[b + 1][0]["t"] if b + 1 < len(batches) else max(run.duration or 0, batch[-1]["t"])
+        span = (batch[0]["t"], end)
+        if failed_in_a_row >= 2:  # the AI keeps failing: keep what was paid for instead of failing the whole job
+            moments.append(_placeholder(b * size + 1, "stopped after the AI failed twice in a row."))
+            continue
         run.job.update(0.5 + 0.42 * b / len(batches),
                        f"Describing the video with {run.provider.label}… part {b + 1} of {len(batches)}")
-        end = batches[b + 1][0]["t"] if b + 1 < len(batches) else max(run.duration or 0, batch[-1]["t"])
-        moments.extend(_describe_batch(run, batch, b * size + 1, b + 1, (batch[0]["t"], end)))
+        try:
+            moments.extend(_describe_batch(run, batch, b * size + 1, b + 1, span))
+        except JobCancelled:
+            raise
+        except ToolkitError as exc:
+            if not described:
+                raise  # nothing done yet (wrong key, no credit…): just show the error
+            failed_in_a_row += 1
+            run.notes.append(f"{clock(span[0])}–{clock(span[1])} wasn't described: {exc}")
+            moments.append(_placeholder(b * size + 1, "the AI service failed for this part."))
+            if failed_in_a_row == 2:
+                run.notes.append("The AI failed twice in a row, so the rest of the video wasn't sent. "
+                                 "What was described is saved; try again later for the full description.")
+            continue
+        described += 1
+        failed_in_a_row = 0
     return moments
 
 
@@ -481,7 +544,7 @@ def _summary(run: _Run, moments: list[dict], language: str) -> dict | None:
     try:
         return _ask(provider, SUMMARY_PROMPT.format(language=language), [("text", "\n".join(lines))],
                     SUMMARY_SCHEMA, run.job, run.usage)
-    except (vision.Declined, vision.BadOutput) as exc:
+    except (vision.Declined, vision.BadOutput, ToolkitError) as exc:  # the moments are paid for: keep them
         run.notes.append(f"The overall summary couldn't be written ({exc}).")
         return None
 
@@ -489,24 +552,28 @@ def _summary(run: _Run, moments: list[dict], language: str) -> dict | None:
 def _clean_summary(raw: dict | None) -> dict | None:
     if not raw:
         return None
-    people = [{"label": str(p.get("label") or "").strip(), "description": str(p.get("description") or "").strip()}
-              for p in raw.get("people") or [] if isinstance(p, dict) and p.get("label")]
+    people = []
+    for p in raw.get("people") or []:
+        if isinstance(p, dict) and _text(p.get("label")):
+            people.append({"label": _text(p.get("label")), "description": _text(p.get("description"))})
+        elif isinstance(p, str) and ":" in p:  # "Person A: man in a grey hoodie"
+            label, _, description = p.partition(":")
+            people.append({"label": label.strip(), "description": description.strip()})
     key = []
     for k in raw.get("key_moments") or []:
         if not isinstance(k, dict):
             continue
-        try:
-            t = float(k.get("time"))
-        except (TypeError, ValueError):
+        t = _seconds(k.get("time"))
+        if t is None:
             continue
-        key.append({"time": max(0.0, t), "what": str(k.get("what") or "").strip()})
+        key.append({"time": max(0.0, t), "what": _text(k.get("what"))})
     key.sort(key=lambda k: k["time"])
     return {
-        "overview": str(raw.get("overview") or "").strip(),
-        "hook": str(raw.get("hook") or "").strip(),
+        "overview": _text(raw.get("overview")),
+        "hook": _text(raw.get("hook")),
         "people": people,
-        "settings": str(raw.get("settings") or "").strip(),
-        "visual_style": str(raw.get("visual_style") or "").strip(),
+        "settings": _text(raw.get("settings")),
+        "visual_style": _text(raw.get("visual_style")),
         "key_moments": key,
     }
 
@@ -601,6 +668,8 @@ def run(job) -> dict:
     language = _clean_language(opts.get("language") or s.get("describe_language") or "English")
     force_ai = bool(opts.get("force_ai"))
     provider = vision.get_provider(provider_name)  # complains about a missing key before downloading anything
+    if provider is not None:
+        provider.check_ready()
     upload_id = opts.get("upload_id")
     settings.ensure_dirs()
     workdir = tempfile.mkdtemp(prefix="describe-", dir=settings.TEMP_DIR)
@@ -636,13 +705,18 @@ def run(job) -> dict:
         segments = (transcript or {}).get("segments") or []
 
         frame_dir = os.path.join(workdir, "frames")
-        frame_list, plan = framelib.extract(video_path, frame_dir, duration, info.get("start") or 0.0, detail, job,
-                                            (0.42, 0.5))
+        if not duration:  # browser and screen recordings often don't say how long they are
+            job.update(0.42, "Measuring the video…")
+            duration = framelib.measure_duration(video_path)
+        job.update(0.42, "Taking frames from the video…")
+        frame_list, plan = framelib.extract(video_path, frame_dir, duration, detail, job, (0.42, 0.5),
+                                            hdr=bool(info.get("hdr")))
         if not duration:
             duration = frame_list[-1]["t"] + plan["interval"]
         if plan["found"] > len(frame_list):
             notes.append(f"{plan['found']} frames were found; {len(frame_list)} spread over the whole video were "
-                         f"used to stay within the '{detail}' detail limit. Choose a higher detail level for more.")
+                         f"used to stay within the '{detail}' detail limit."
+                         + (" Choose a higher detail level for more." if detail != "max" else ""))
 
         summary = None
         run_info = None

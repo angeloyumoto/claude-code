@@ -56,7 +56,8 @@ def probe(path: str) -> dict:
     if fmt and set(fmt.group(1).split(",")) & _TEXT_FORMATS:
         raise ToolkitError("This file isn't a video or audio file the app can read.",
                            "Try another file, or download the video again.")
-    info = {"duration": None, "start": 0.0, "width": None, "height": None, "has_video": False, "has_audio": False}
+    info = {"duration": None, "start": 0.0, "width": None, "height": None, "has_video": False, "has_audio": False,
+            "hdr": False}
     m = re.search(r"Duration:\s*([\d:.]+)(?:,\s*start:\s*(-?[\d.]+))?", text)
     if m:
         info["duration"] = _seconds(m.group(1))
@@ -79,6 +80,12 @@ def probe(path: str) -> dict:
             size = re.search(r",\s*(\d{2,5})x(\d{2,5})", line)
             if size:
                 info["width"], info["height"] = int(size.group(1)), int(size.group(2))
+                sar = re.search(r"SAR (\d+):(\d+)", line)
+                if sar and int(sar.group(1)) and int(sar.group(2)) and sar.group(1) != sar.group(2):
+                    # Non-square pixels (camcorder, DVD): report the size the picture is shown at.
+                    info["width"] = round(info["width"] * int(sar.group(1)) / int(sar.group(2)) / 2) * 2
+            # HDR (iPhone HLG, HDR10): needs tone mapping or the frames come out grey and flat
+            info["hdr"] = bool(re.search(r"smpte2084|arib-std-b67", line))
         elif ": Audio:" in line:
             info["has_audio"] = True
     if rotated and info["width"] and abs(round(float(rotated.group(1)))) % 180 == 90:
@@ -109,19 +116,60 @@ def thin(frames: list[dict], limit: int) -> list[dict]:
     return [frames[i] for i in keep]
 
 
-def extract(path: str, outdir: str, duration: float | None, start: float, detail: str, job=None,
-            progress=(0.0, 1.0)) -> tuple[list[dict], dict]:
-    """Save frames as JPEG files in outdir. Returns ([{t, path}], the plan that was used)."""
+# Tone mapping for HDR video, run only on the frames that were picked.
+_TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+_filters: set[str] | None = None
+
+
+def _has_filter(name: str) -> bool:
+    global _filters
+    if _filters is None:
+        proc = subprocess.run([_ffmpeg(), "-hide_banner", "-filters"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
+        _filters = {parts[1] for parts in (ln.split() for ln in (proc.stdout or "").splitlines()) if len(parts) > 2}
+    return name in _filters
+
+
+def measure_duration(path: str) -> float | None:
+    """Length of a file whose header doesn't say (browser and screen recordings), by reading it through once."""
+    proc = subprocess.run([_ffmpeg(), "-hide_banner", "-nostats", "-progress", "pipe:1", "-i", path,
+                           "-map", "0:v:0", "-c", "copy", "-f", "null", "-"],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
+    found = re.findall(r"out_time_(?:us|ms)=(\d+)", proc.stdout or "")
+    seconds = int(found[-1]) / 1_000_000 if found else 0
+    return seconds if seconds > 0 else None
+
+
+def extract(path: str, outdir: str, duration: float | None, detail: str, job=None,
+            progress=(0.0, 1.0), hdr: bool = False) -> tuple[list[dict], dict]:
+    """Save frames as JPEG files in outdir. Returns ([{t, path}], the plan that was used).
+
+    Times start at 0 like the transcript's: ffmpeg already moves a file's start (1.4 s in .ts files) to 0.
+    """
     p = plan(duration, detail)
     edge = p["edge"]
+    # Non-square pixels are stretched to their shown shape first, then big pictures are shrunk.
+    square = "scale=w='trunc(iw*if(gt(sar,0),sar,1)/2)*2':h=ih,setsar=1"
     scale = (f"scale=w='if(gte(iw,ih),min({edge},iw),-2)':h='if(gte(iw,ih),-2,min({edge},ih))'")
     select = (f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{p['interval']})"
               f"+gt(scene,{SCENE_THRESHOLD})*gte(t-prev_selected_t,{p['min_gap']})'")
     os.makedirs(outdir, exist_ok=True)
-    pattern = os.path.join(outdir, "f_%05d.jpg")
-    times = _run_select(path, f"{scale},{select},showinfo", pattern, duration, job, progress)
+    pattern = os.path.join(outdir.replace("%", "%%"), "f_%05d.jpg")  # '%' in a folder name isn't a number slot
+    chains = [f"{square},{scale},{select},showinfo"]
+    if hdr and _has_filter("zscale") and _has_filter("tonemap"):
+        chains.insert(0, f"{square},{scale},{select},{_TONEMAP},showinfo")
+    for i, vf in enumerate(chains):
+        try:
+            times = _run_select(path, vf, pattern, duration, job, progress)
+            break
+        except ToolkitError:
+            if i + 1 == len(chains):
+                raise
+            for name in os.listdir(outdir):  # the plain chain starts again from frame 1
+                os.remove(os.path.join(outdir, name))
     files = sorted(f for f in os.listdir(outdir) if f.startswith("f_") and f.endswith(".jpg"))
-    frames = [{"t": max(0.0, t - start), "path": os.path.join(outdir, name)} for t, name in zip(times, files)]
+    frames = [{"t": max(0.0, t), "path": os.path.join(outdir, name)} for t, name in zip(times, files)]
     if not frames:
         raise ToolkitError("No pictures could be read from this video.",
                            "The file may be damaged. Try downloading it again.")
@@ -171,6 +219,8 @@ def _stream(cmd, duration, job, lo, hi) -> tuple[list[float], str, int]:
                     if job is not None and duration:
                         frac = min(max(t / duration, 0.0), 1.0)
                         job.update(lo + (hi - lo) * frac, f"Taking frames from the video… {int(frac * 100)}%")
+                    elif job is not None:
+                        job.update(stage=f"Taking frames from the video… {int(t // 60)}:{int(t % 60):02d} in")
             else:
                 tail.append(line)
                 del tail[:-20]

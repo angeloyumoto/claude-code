@@ -731,8 +731,8 @@ def test_ollama_request_shape_and_answer(api):
     assert body["messages"][0] == {"role": "system", "content": SYSTEM}
     user = body["messages"][1]
     assert user["role"] == "user" and user["images"] == [b64(JPEG_1), b64(JPEG_2)]
-    assert user["content"].startswith("Intro text\nFrame 1 at 00:00 (0.0 s)\n[picture 1]\n"
-                                      "Frame 2 at 00:02 (2.0 s)\n[picture 2]")
+    assert user["content"].startswith("Intro text\nFrame 1 at 00:00 (0.0 s)\n[picture]\n"
+                                      "Frame 2 at 00:02 (2.0 s)\n[picture]\nThe pictures are attached in the same order")
     assert json.dumps(SCHEMA, separators=(",", ":")) in user["content"]
 
 

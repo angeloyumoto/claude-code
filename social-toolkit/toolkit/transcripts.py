@@ -239,6 +239,13 @@ def pick_subtitle(info: dict, lang: str, translate: bool):
             or first(auto, any_code, "auto"))
 
 
+def refuse_live(entry: dict, doing: str) -> None:
+    """A stream that is still live would be recorded until it ends, which may be never."""
+    if entry.get("is_live") or entry.get("live_status") in ("is_live", "is_upcoming"):
+        raise ToolkitError(f"This is a live stream, so it can't be {doing} yet.",
+                           "Try again after the stream has ended.")
+
+
 def _downloaded_file(workdir: str) -> str | None:
     files = []
     for name in os.listdir(workdir):
@@ -307,6 +314,7 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
                             notes.append(f"Captions are in '{code}'.")
                         return build_result(url, platform, meta, segments, source, code.replace("-orig", ""), notes)
 
+            refuse_live(entry, "transcribed")  # captions of a live stream are fine; recording it is not
             job.update(at(0.05), "No captions here, downloading the audio for AI transcription…")
             try:
                 ydl.process_ie_result(ydl.sanitize_info(entry, True), download=True)

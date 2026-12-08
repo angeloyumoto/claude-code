@@ -173,7 +173,7 @@ def test_thin_keeps_first_last_and_limit():
 
 def test_extract_takes_regular_frames_and_cuts(media, tmp_path, fake_job):
     job = fake_job()
-    got, plan = frames.extract(str(media["cuts"]), str(tmp_path / "f"), 10.0, 0.0, "standard", job, (0.4, 0.5))
+    got, plan = frames.extract(str(media["cuts"]), str(tmp_path / "f"), 10.0, "standard", job, (0.4, 0.5))
     times = [f["t"] for f in got]
     assert times == pytest.approx(CUT_TIMES, abs=0.11)
     assert plan["found"] == len(got) == 6 and plan["interval"] == 2.0
@@ -184,19 +184,24 @@ def test_extract_takes_regular_frames_and_cuts(media, tmp_path, fake_job):
 
 
 def test_extract_high_detail_and_start_offset(media, tmp_path):
-    got, plan = frames.extract(str(media["cuts"]), str(tmp_path / "f"), 10.0, 0.5, "high")
-    assert plan["interval"] == 1.0 and plan["min_gap"] == 0.5
-    # every second, the cuts at 3.5 s and 7 s, and the regular spacing restarting after each cut;
-    # times count from the start offset (0.5 s here) and never go below zero
-    expected = [max(0.0, t - 0.5) for t in (0, 1, 2, 3, 3.5, 4.5, 5.5, 6.5, 7, 8, 9)]
-    assert [f["t"] for f in got] == pytest.approx(expected, abs=0.11)
+    # an MPEG-TS copy starts at 1.4 s inside the file (31.4 s with an offset); times must still count from 0
+    ts = tmp_path / "cuts.ts"
+    subprocess.run([ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-y", "-i", str(media["cuts"]), "-c", "copy",
+                    "-output_ts_offset", "30", str(ts)], check=True)
+    assert frames.probe(str(ts))["start"] > 30
+    for path in (media["cuts"], ts):
+        got, plan = frames.extract(str(path), str(tmp_path / path.suffix[1:]), 10.0, "high")
+        assert plan["interval"] == 1.0 and plan["min_gap"] == 0.5
+        # every second, the cuts at 3.5 s and 7 s, and the regular spacing restarting after each cut
+        expected = (0, 1, 2, 3, 3.5, 4.5, 5.5, 6.5, 7, 8, 9)
+        assert [f["t"] for f in got] == pytest.approx(expected, abs=0.11)
 
 
 def test_extract_shrinks_big_frames_and_keeps_orientation(media, tmp_path):
-    big, _ = frames.extract(str(media["big"]), str(tmp_path / "big"), 1.0, 0.0, "standard")
+    big, _ = frames.extract(str(media["big"]), str(tmp_path / "big"), 1.0, "standard")
     info = frames.probe(big[0]["path"])
     assert (info["width"], info["height"]) == (1024, 576)
-    rotated, _ = frames.extract(str(media["rotated"]), str(tmp_path / "rot"), 1.0, 0.0, "standard")
+    rotated, _ = frames.extract(str(media["rotated"]), str(tmp_path / "rot"), 1.0, "standard")
     info = frames.probe(rotated[0]["path"])
     assert (info["width"], info["height"]) == (180, 320)
 
@@ -204,14 +209,14 @@ def test_extract_shrinks_big_frames_and_keeps_orientation(media, tmp_path):
 def test_extract_thins_to_the_frame_limit(media, tmp_path, monkeypatch):
     monkeypatch.setitem(frames.DETAIL_LEVELS, "standard",
                         {"interval": 0.5, "min_gap": 0.25, "max_frames": 5, "edge": 256})
-    got, plan = frames.extract(str(media["cuts"]), str(tmp_path / "f"), None, 0.0, "standard")
+    got, plan = frames.extract(str(media["cuts"]), str(tmp_path / "f"), None, "standard")
     assert plan["found"] > 5 and len(got) == 5
     assert got[0]["t"] == 0.0 and got[-1]["t"] >= 9.0
 
 
 def test_extract_from_a_file_without_pictures(media, tmp_path):
     with pytest.raises(ToolkitError):
-        frames.extract(str(media["tone"]), str(tmp_path / "f"), 2.0, 0.0, "standard")
+        frames.extract(str(media["tone"]), str(tmp_path / "f"), 2.0, "standard")
 
 
 def test_cancel_during_extract(media, tmp_path, fake_job):
@@ -223,7 +228,7 @@ def test_cancel_during_extract(media, tmp_path, fake_job):
     job = CancelOnFirstFrame()
     started = time.monotonic()
     with pytest.raises(JobCancelled):
-        frames.extract(str(media["long"]), str(tmp_path / "f"), 30.0, 0.0, "max", job)
+        frames.extract(str(media["long"]), str(tmp_path / "f"), 30.0, "max", job)
     assert time.monotonic() - started < 5
 
 
@@ -977,3 +982,123 @@ def test_transcript_job_from_upload_through_the_server(client, media, speech):
     assert done["status"] == "done", done
     assert done["result"]["platform"] == "upload" and done["result"]["title"] == "talk"
     assert uploads.path_for(up["id"]) is None
+
+
+# --------------------------------------------------------------------------- frames: unusual files
+
+def test_non_square_pixels_are_shown_at_their_real_shape(media, tmp_path):
+    hdv = tmp_path / "hdv.mp4"
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=d=1:s=1440x1080:r=5", "-vf", "setsar=4/3", *H264, str(hdv))
+    assert (frames.probe(str(hdv))["width"], frames.probe(str(hdv))["height"]) == (1440 * 4 // 3, 1080)
+    got, _ = frames.extract(str(hdv), str(tmp_path / "f"), 1.0, "standard")
+    info = frames.probe(got[0]["path"])
+    assert (info["width"], info["height"]) == (1024, 576)
+
+
+def test_percent_sign_in_the_folder_name(media, tmp_path):
+    got, _ = frames.extract(str(media["cuts"]), str(tmp_path / "Social Toolkit 100% free" / "frames"), 10.0,
+                            "standard")
+    assert [f["t"] for f in got] == pytest.approx(CUT_TIMES, abs=0.11)
+    assert all(os.path.exists(f["path"]) for f in got)
+
+
+def test_length_is_measured_when_the_file_does_not_say(media, tmp_path):
+    webm = tmp_path / "recording.webm"
+    # Written through a pipe, as browser recorders do, so the header has no duration.
+    data = subprocess.run([ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                           "testsrc=d=12:s=160x120:r=10", "-c:v", "libvpx", "-b:v", "200k", "-f", "webm", "-"],
+                          capture_output=True, check=True).stdout
+    webm.write_bytes(data)
+    assert frames.probe(str(webm))["duration"] is None
+    assert frames.measure_duration(str(webm)) == pytest.approx(12.0, abs=0.3)
+
+
+def test_hdr_video_is_tone_mapped(media, tmp_path):
+    if not (frames._has_filter("zscale") and frames._has_filter("tonemap")):
+        pytest.skip("this ffmpeg has no tone mapping filters")
+    hlg = tmp_path / "hlg.mp4"
+    try:
+        _ffmpeg("-f", "lavfi", "-i", "smptebars=d=1:s=320x240:r=5", "-vf",
+                "zscale=tin=bt709:min=bt709:pin=bt709:t=arib-std-b67:p=bt2020:m=bt2020nc:r=tv,format=yuv420p10le",
+                "-c:v", "libx265", "-x265-params", "log-level=none", "-color_primaries", "bt2020",
+                "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", str(hlg))
+    except subprocess.CalledProcessError:
+        pytest.skip("this ffmpeg can't make an HLG test file")
+    info = frames.probe(str(hlg))
+    assert info["hdr"] is True
+
+    def spread(path):
+        out = subprocess.run([ffmpeg_path(), "-hide_banner", "-i", path, "-vf", "signalstats,metadata=print",
+                              "-f", "null", "-"], capture_output=True, text=True).stderr
+        return float(re.search(r"SATAVG=([\d.]+)", out).group(1))
+
+    mapped, _ = frames.extract(str(hlg), str(tmp_path / "mapped"), 1.0, "standard", hdr=True)
+    flat, _ = frames.extract(str(hlg), str(tmp_path / "flat"), 1.0, "standard", hdr=False)
+    assert spread(mapped[0]["path"]) > spread(flat[0]["path"]) * 1.2
+
+
+# --------------------------------------------------------------------------- AI failures don't throw away paid work
+
+def test_a_failing_summary_keeps_the_moments(media, fake_job, monkeypatch, speech):
+    class SummaryFails(FakeProvider):
+        def generate(self, system, parts, schema, max_tokens, job=None):
+            if "overview" in schema["properties"]:
+                raise ToolkitError("Claude says you've hit your rate limit.")
+            return super().generate(system, parts, schema, max_tokens, job)
+
+    use_provider(monkeypatch, SummaryFails())
+    r, _, _ = describe_upload(fake_job, media["cuts"])
+    assert r["summary"] is None and len(r["moments"]) == 6 and r["files"]["txt"]
+    assert any("summary couldn't be written" in n and "rate limit" in n for n in r["notes"])
+
+
+def test_a_failing_part_is_skipped_and_two_in_a_row_stop_the_run(media, fake_job, monkeypatch, speech):
+    def busy_after_first(numbers, job):
+        if numbers[0] > 2:
+            raise ToolkitError("Claude is busy right now.")
+
+    provider = use_provider(monkeypatch, FakeProvider(busy_after_first, batch_frames=1))
+    r, _, _ = describe_upload(fake_job, media["cuts"])
+    assert provider.calls == [[1], [2], [3], [4], "summary"]  # parts 5 and 6 are not sent
+    assert [m["missing"] for m in r["moments"]] == [False, False, True, True, True, True]
+    assert any("failed twice in a row" in n for n in r["notes"]) and r["files"]["json"]
+
+
+def test_a_failing_first_part_shows_the_error(media, fake_job, monkeypatch, speech):
+    def no_credit(numbers, job):
+        raise ToolkitError("Your Claude account is out of credit.")
+
+    use_provider(monkeypatch, FakeProvider(no_credit))
+    with pytest.raises(ToolkitError, match="out of credit"):
+        describe_upload(fake_job, media["cuts"])
+
+
+def test_claude_without_any_key_fails_before_downloading(fake_job, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(describe, "_download", lambda *a, **k: pytest.fail("nothing should be downloaded"))
+    with pytest.raises(ToolkitError, match="No Claude API key"):
+        describe.run(fake_job("https://example.com/video", {"provider": "claude"}))
+
+
+def test_live_streams_are_refused():
+    with pytest.raises(ToolkitError, match="live stream"):
+        transcripts.refuse_live({"is_live": True}, "described")
+    transcripts.refuse_live({"live_status": "was_live"}, "described")
+
+
+def test_odd_answers_are_tidied():
+    raw = [{"first_frame": 1, "shot": "Wide shot", "people": ["Person A: man", "Person B: woman"],
+            "objects": {"phone": "black", "mug": None}, "on_screen_text": ["SALE", "50% OFF"], "action": None},
+           {"first_frame": 2, "shot": "n/a", "editing": 12}]
+    got = describe._clean_moments(raw, 5, 2)  # a model that counts each part's frames from 1
+    assert [m["first_frame"] for m in got] == [5, 6]
+    assert got[0]["people"] == "Person A: man; Person B: woman" and got[0]["objects"] == "phone: black"
+    assert got[0]["on_screen_text"] == "SALE; 50% OFF" and got[0]["action"] == ""
+    assert got[1]["shot"] == "" and got[1]["editing"] == "12"
+    s = describe._clean_summary({"overview": ["One.", "Two."], "people": ["Person A: host"],
+                                 "key_moments": [{"time": "0:05", "what": "a"}, {"time": "01:12", "what": "b"},
+                                                 {"time": "1:02:03", "what": "c"}, {"time": "soon", "what": "d"}]})
+    assert s["overview"] == "One.; Two." and s["people"] == [{"label": "Person A", "description": "host"}]
+    assert [k["time"] for k in s["key_moments"]] == [5.0, 72.0, 3723.0]

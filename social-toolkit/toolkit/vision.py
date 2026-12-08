@@ -129,6 +129,9 @@ class Provider:
     def cost(self, usage: dict) -> float | None:
         return None
 
+    def check_ready(self) -> None:
+        """Raise a ToolkitError now if the provider can't work, before anything is downloaded."""
+
 
 # --------------------------------------------------------------------------- Claude (official SDK)
 
@@ -161,6 +164,12 @@ class ClaudeProvider(Provider):
             return anthropic, anthropic.Anthropic(**kwargs)
         except anthropic.AnthropicError as exc:
             raise _no_claude_key() from exc
+
+    def check_ready(self) -> None:
+        _, client = self._client()
+        # The SDK builds a client even with no key anywhere; it would only fail at the first request.
+        if not (client.api_key or client.auth_token or getattr(client, "credentials", None)):
+            raise _no_claude_key()
 
     def generate(self, system, parts, schema, max_tokens, job=None):
         anthropic, client = self._client()
@@ -517,9 +526,11 @@ class OllamaProvider(Provider):
         for kind, value in parts:
             if kind == "image":
                 images.append(_b64(value))
-                texts.append(f"[picture {len(images)}]")
+                texts.append("[picture]")  # unnumbered, so it can't be mistaken for a frame number
             else:
                 texts.append(str(value))
+        if images:
+            texts.append("The pictures are attached in the same order as they are listed above.")
         body = {
             "model": self.model,
             "stream": False,
