@@ -16,6 +16,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -389,11 +390,55 @@ def quick_edit_off() -> None:
         pass
 
 
+# Given to the Start file that run.py hands over to, so that run.py never hands over twice
+HANDED_OVER = "SOCIAL_TOOLKIT_FROM_START_FILE"
+
+
+def system_wide_python() -> bool:
+    """A Python installed for the whole computer, not a virtual environment such as the Start file's .venv
+    (or one a developer made on purpose)."""
+    return sys.prefix == getattr(sys, "base_prefix", sys.prefix)
+
+
+def should_hand_over() -> bool:
+    """run.py was opened with a system-wide Python: double-clicked, say, as "run" on a Windows that hides the
+    .py. Going on would install the app's parts into that Python, whatever its version, rather than into the
+    app's own .venv, which the Start file makes from the best Python on this computer."""
+    return system_wide_python() and "--skip-install" not in sys.argv and not os.environ.get(HANDED_OVER)
+
+
+def hand_over_to_start_file(windows: bool = os.name == "nt") -> int | None:
+    """Run this system's Start file in this window instead. None when there's no Start file to run."""
+    start = ROOT / ("Start-Windows.bat" if windows else "start.sh")
+    bash = None if windows else shutil.which("bash")
+    if not start.is_file() or not (windows or bash):
+        return None
+    flags = [arg for arg in sys.argv[1:] if re.fullmatch(r"--[a-z][a-z-]*", arg)]  # the app's own options
+    env = {**os.environ, HANDED_OVER: "1"}
+    say(f"Starting through {start.name}, which gives the app its own copy of the best Python on this computer...")
+    say()
+    if windows:
+        # cmd /c drops the outer pair of quotes and keeps the ones around the path, so a folder name with
+        # spaces or & in it stays whole
+        comspec = os.environ.get("ComSpec") or "cmd.exe"
+        extra = "".join(f" {flag}" for flag in flags)
+        try:
+            return subprocess.call(f'"{comspec}" /c ""{start}"{extra}"', env=env)
+        except KeyboardInterrupt:  # Ctrl+C also reaches the app in this window, which stops
+            return 0
+    os.execve(bash, [bash, str(start), *flags], env)
+    return 0  # not reached: the Start file takes over this process
+
+
 def main() -> int:
     os.chdir(ROOT)
     sys.path.insert(0, str(ROOT))
     no_browser = "--no-browser" in sys.argv
     quick_edit_off()
+    if should_hand_over():
+        handed = hand_over_to_start_file()
+        if handed is not None:
+            return handed
 
     if not take_lock():
         return wait_for_other(no_browser)

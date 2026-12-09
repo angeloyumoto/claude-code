@@ -19,8 +19,9 @@ one runs free on your own computer).
 
 ## 1. Start it
 
-You need **Python 3.11 or newer**; 3.14 or 3.13 is recommended. The free AI transcriber and the on-screen text
-reader don't work with Python 3.15 or newer yet (nor with 3.14 on an older Mac with an Intel processor).
+You need **Python 3.11 or newer**; 3.14 or 3.13 is recommended. The free AI transcriber, the on-screen text
+reader and the sound labels in Describe video don't work with Python 3.15 or newer yet (nor with 3.14 on an older
+Mac with an Intel processor). You can have 3.14 and 3.15 side by side: the Start file picks 3.14 by itself.
 The first start takes a few minutes because it installs what the app needs (about 700 MB on disk, half of it for the free AI transcriber, plus about 190 MB for the on-screen text reader). After that it starts in seconds.
 
 ### Windows
@@ -264,8 +265,10 @@ To start completely fresh, delete the `data` folder (this removes your settings,
 - Built with Python ([yt-dlp](https://github.com/yt-dlp/yt-dlp), youtube-transcript-api, faster-whisper,
   FastAPI, the official `anthropic` SDK) and a plain HTML/JavaScript page. The server only listens on `127.0.0.1`, so nothing on your network
   or the internet can reach it.
-- Run it yourself: `python run.py` (options: `--no-browser`, `--skip-install`, `--stable-engine`). Only one
-  copy runs from a folder at a time: starting it again opens the copy that's already running.
+- Run it yourself: `python run.py` (options: `--no-browser`, `--skip-install`, `--stable-engine`). Started from a
+  Python installed for the whole computer rather than a virtual environment, it hands over to the Start file,
+  which makes the app's own `.venv` (unless you pass `--skip-install`). Only one copy runs from a folder at a
+  time: starting it again opens the copy that's already running.
 - The download engine (yt-dlp) is updated from its nightly builds, as yt-dlp recommends, about once a day and
   at the next start after a site's page couldn't be read. To stay on its stable releases, start with
   `--stable-engine` or create an empty file `data/stable-engine`: the next start then swaps a nightly build

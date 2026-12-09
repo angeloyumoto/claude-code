@@ -41,6 +41,7 @@ if ! .venv/bin/python -c 'import pip, sys; sys.exit(0 if sys.version_info >= (3,
     pause_then_exit 1
   fi
   echo "  First-time setup: creating a private Python environment..."
+  "$PY" -c 'import sys; print("  Using Python", sys.version.split()[0])'
   # --clear: a broken .venv left in place keeps its dead links
   "$PY" -m venv --clear .venv || {
     echo "  Could not create the environment."

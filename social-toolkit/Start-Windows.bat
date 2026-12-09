@@ -30,6 +30,7 @@ if not defined PYCMD goto no_python
 
 :make_venv
 echo   First-time setup: creating a private Python environment...
+%PYCMD% -c "import sys; print('  Using Python', sys.version.split()[0])" <nul
 %PYCMD% -m venv "%~dp0.venv"
 if errorlevel 1 goto venv_failed
 
