@@ -55,7 +55,8 @@ def nexlev_stays_local(monkeypatch):
     """No test can reach NexLev's real address (nothing listens at this one), and none leaves a sign-in in progress
     for the next."""
     monkeypatch.setattr(nexlev, "SERVER_URL", f"http://127.0.0.1:{free_port()}/api/claude-mcp")
-    monkeypatch.setattr(nexlev, "_rest_until", 0.0)  # no used-up allowance left over from another test
+    monkeypatch.setattr(nexlev, "_rest_until", 0.0)  # no rest left over from another test: NexLev not answering,
+    monkeypatch.setattr(nexlev, "_used_up", {})  # or a tool's allowance used up
     no_proxy = ",".join(part for part in (os.environ.get("NO_PROXY", ""), "127.0.0.1", "localhost") if part)
     monkeypatch.setenv("NO_PROXY", no_proxy)
     monkeypatch.setenv("no_proxy", no_proxy)
@@ -679,7 +680,7 @@ def test_captions_from_nexlev(connected):
 
 
 def test_only_the_allowed_tools_are_ever_sent(connected):
-    assert nexlev.ALLOWED_TOOLS == ("get_video_transcript",)
+    assert nexlev.ALLOWED_TOOLS == ("get_video_transcript", "get_channel_analytics")
     with pytest.raises(nexlev.NexLevError, match="doesn't use that NexLev tool"):
         nexlev.call("youtube_video_details", {"video_id": VIDEO})
     assert connected.calls == []
@@ -688,7 +689,7 @@ def test_only_the_allowed_tools_are_ever_sent(connected):
 @pytest.mark.parametrize("refusal, kind, message", [
     ("rate_limited: daily limit reached for get_video_transcript", nexlev.AllowanceUsed,
      "You've used up your NexLev allowance for now."),
-    ("access_denied: your plan doesn't include get_video_transcript", nexlev.NexLevError,
+    ("access_denied: your plan doesn't include get_video_transcript", nexlev.NotInPlan,
      "Your NexLev plan doesn't include this."),
     ("No transcript available for this video", nexlev.NoCaptions, "NexLev has no captions for this video."),
     ("Error executing tool get_video_transcript: TypeError: Cannot read properties of undefined (reading 'x') "
@@ -711,7 +712,7 @@ def test_a_used_up_allowance_isnt_asked_about_again_for_a_while(connected, monke
     assert len(connected.calls) == 1  # NexLev was asked once
     assert caught.value.hint.startswith("NexLev allows a set number of lookups each day and each week")
     connected.tool_error = None
-    monkeypatch.setattr(nexlev, "_rest_until", time.time() - 1)  # ten minutes later
+    monkeypatch.setitem(nexlev._used_up, "get_video_transcript", time.time() - 1)  # ten minutes later
     assert nexlev.transcript(VIDEO)["segments"] and len(connected.calls) == 2
 
     connected.tool_error = "rate_limited"

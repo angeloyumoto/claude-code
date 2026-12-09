@@ -124,6 +124,8 @@
     return { key: 'other', name: 'Web' };
   }
   const platformTag = (key, name) => h('span', null, h('i', { class: 'platform-dot p-' + (key || 'other') }), name);
+  // The sites whose channels and profiles Analytics can list (analytics.py): not Facebook pages or X profiles
+  const ANALYTICS_SITES = ['youtube', 'tiktok', 'instagram', 'reddit'];
 
   function img(src, cls) {
     if (!src) return null;
@@ -139,6 +141,27 @@
     const m = String(url).match(/(?:v=|youtu\.be\/|shorts\/|live\/|embed\/)([A-Za-z0-9_-]{11})/);
     return m ? m[1] : null;
   }
+  /* Which video a link is about, to find the same video in another form of its link: on YouTube its id (watch?v=,
+     youtu.be, Shorts, the phone site); elsewhere the link without its #part and a last /, and on the sites whose
+     links carry only sharing details after the ? (TikTok, Instagram, Reddit, X) without those either. */
+  function videoKey(url) {
+    const site = platformOf(url).key;
+    const id = site === 'youtube' && youtubeId(url);
+    if (id) return 'youtube ' + id;
+    let u;
+    try { u = new URL(url); } catch { return String(url); }
+    const query = ['tiktok', 'instagram', 'reddit', 'x'].includes(site) ? '' : u.search;
+    return u.hostname.toLowerCase().replace(/^(www|m|mobile|old|new)\./, '') + u.pathname.replace(/\/+$/, '') + query;
+  }
+
+  // The links in a box of text, the way the app reads them (platforms.py split_urls and normalize_url): each one once,
+  // with https:// added when it's missing and the punctuation after a link left off.
+  const LINK_RE = /(?:https?:\/\/|www\.)[^\s<>"']+|(?:youtu\.be|(?:m\.|music\.)?youtube\.com|(?:vm\.|vt\.)?tiktok\.com|instagram\.com|(?:old\.|new\.)?reddit\.com|redd\.it|v\.redd\.it|facebook\.com|fb\.watch|x\.com|twitter\.com)\/[^\s<>"']*/gi;
+  function normalizeLink(raw) {
+    const url = String(raw || '').trim().replace(/^[<>"']+|[<>"']+$/g, '').replace(/[.,;:!)\]}>'"]+$/, '');
+    return !url ? '' : /^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : 'https://' + url;
+  }
+  const linksIn = text => [...new Set((String(text || '').match(LINK_RE) || []).map(normalizeLink).filter(Boolean))];
 
   // ------------------------------------------------------------------ API
   async function call(method, path, body, isForm = false) {
@@ -156,7 +179,11 @@
       throw stopped;
     }
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `Error ${r.status}`);
+    if (!r.ok) {
+      const refused = new Error(typeof data.detail === 'string' ? data.detail : `Error ${r.status}`);
+      refused.status = r.status;
+      throw refused;
+    }
     return data;
   }
   const api = {
@@ -174,7 +201,7 @@
     toast.timer = setTimeout(() => t.classList.remove('show'), ms);
   }
 
-  async function copyText(text) {
+  async function copyText(text, message = 'Copied to clipboard') {
     try { await navigator.clipboard.writeText(text); }
     catch {
       const ta = h('textarea', { style: 'position:fixed;opacity:0' });
@@ -184,7 +211,7 @@
       document.execCommand('copy');
       ta.remove();
     }
-    toast('Copied to clipboard');
+    toast(message);
   }
 
   function saveFile(name, text, type = 'text/plain') {
@@ -200,6 +227,7 @@
   const watched = new Map(); // job id -> { cb, job: the last state seen }
   const isFinal = j => ['done', 'error', 'cancelled'].includes(j.status);
   const MAX_LINKS = 50; // links per request (server.py MAX_URLS)
+  const MAX_DESCRIBE = 10; // videos per Describe request (server.py MAX_DESCRIBE)
   const POLL_CHUNK = 200; // ids per status request (server.py MAX_POLL_IDS)
 
   function watch(job, cb) {
@@ -244,9 +272,10 @@
 
   const STORE = 'social-toolkit-jobs';
   const remembered = () => { try { return JSON.parse(sessionStorage.getItem(STORE) || '[]'); } catch { return []; } };
-  function remember(id, kind, options, url) {
+  // facts: what Analytics knew about a transcript's post (see factsLine), so a reload keeps it.
+  function remember(id, kind, options, url, facts = null) {
     const list = remembered().filter(x => kind !== 'analytics' || x.kind !== 'analytics');
-    list.push({ id, kind, options, url });
+    list.push(facts ? { id, kind, options, url, facts } : { id, kind, options, url });
     sessionStorage.setItem(STORE, JSON.stringify(list.slice(-80)));
   }
   const forget = id => sessionStorage.setItem(STORE, JSON.stringify(remembered().filter(x => x.id !== id)));
@@ -268,10 +297,15 @@
   function errorBox(job, { onRetry, onRemove } = {}) {
     const cancelled = job.status === 'cancelled';
     const fix = !cancelled && settingsTarget(job.error, job.hint); // they send the user to Settings: a button takes them
+    // A channel or profile link where one video was needed: its hint says to use the Analytics tab, and a button opens
+    // the link there (on the sites whose profiles Analytics lists: not a Facebook page or an X profile)
+    const toAnalytics = !cancelled && job.kind !== 'analytics' && !job.upload_id && !!job.url && /Analytics tab/.test(job.hint || '')
+      && ANALYTICS_SITES.includes(platformOf(job.url).key);
     return h('div', { class: 'error-box' },
       h('div', { class: 'title' }, icon('alert'), h('span', null, ...fileSafe(cancelled ? 'Cancelled' : (job.error || 'Something went wrong')))),
       job.hint && h('div', { class: 'hint' }, ...fileSafe(job.hint)),
       h('div', { class: 'btn-row' },
+        toAnalytics && btn('Open in Analytics', () => sendLinks('analytics', [job.url]), 'btn small', 'chart'),
         onRetry && btn('Try again', onRetry, 'btn small', 'retry'),
         fix && fixButton(fix, 'btn small'),
         !cancelled && job.error && btn('Copy error', () => copyText(`${job.error}\n${job.hint || ''}\n${job.url || ''}`), 'btn small ghost'),
@@ -468,7 +502,10 @@
     }
     localStorage.setItem('social-toolkit-tab', name);
     if (name !== 'settings') stopNexlevPoll(); // the NexLev card closes: it asks again when Settings opens
-    if (name === 'analytics' && lastAnalytics) requestAnimationFrame(() => redrawChart());
+    // Analytics measures its chart and table again (a hidden tab has no width), and shows NexLev's part as it is now
+    if (name === 'analytics' && lastAnalytics) {
+      requestAnimationFrame(() => { redrawChart(); $$('#a-results .table-wrap').forEach(tableEdge); drawNexlevNumbers(); });
+    }
     return name === 'settings' ? loadSettings(keyFor) : Promise.resolve();
   }
   $$('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -673,29 +710,42 @@
   }
   $('#t-force-ai').addEventListener('change', tAiNote);
 
+  const transcriptOptions = () => ({
+    language: $('#t-lang').value,
+    translate: $('#t-translate').checked,
+    force_ai: $('#t-force-ai').checked,
+    reddit_comments: Number($('#t-reddit').value),
+  });
+  /* Starts transcripts of these links (a list, or pasted text) and files, with the tab's options as they are now.
+     facts: what Analytics knew about each link (see factsLine). True when the jobs were made. */
+  async function startTranscripts(urls, uploads = [], facts = null) {
+    const options = transcriptOptions();
+    try {
+      const { jobs } = await api.post('/api/jobs', { type: 'transcript', urls, uploads, options });
+      for (const job of jobs.slice().reverse()) {
+        const known = (facts && facts[normalizeLink(job.url)]) || null;
+        addTranscriptCard(job, options, false, known);
+        remember(job.id, 'transcript', options, job.url, known);
+      }
+      return true;
+    } catch (err) { toast(err.message); return false; }
+  }
+
   $('#transcript-form').addEventListener('submit', async e => {
     e.preventDefault();
     const text = $('#t-urls').value.trim();
     if (tUploader.busy()) { toast('Wait for the files to finish uploading'); return; }
     const files = tUploader.ready();
     if (!text && !files.length) { toast('Paste a link or choose a file'); $('#t-urls').focus(); return; }
-    const options = {
-      language: $('#t-lang').value,
-      translate: $('#t-translate').checked,
-      force_ai: $('#t-force-ai').checked,
-      reddit_comments: Number($('#t-reddit').value),
-    };
-    try {
-      const { jobs } = await api.post('/api/jobs', { type: 'transcript', urls: text, uploads: files.map(f => f.id), options });
+    if (await startTranscripts(text, files.map(f => f.id))) {
       $('#t-urls').value = '';
       tUploader.clear();
-      for (const job of jobs.slice().reverse()) { addTranscriptCard(job, options); remember(job.id, 'transcript', options, job.url); }
-    } catch (err) { toast(err.message); }
+    }
   });
 
-  function addTranscriptCard(job, options, atEnd = false) {
+  function addTranscriptCard(job, options, atEnd = false, facts = null) {
     const card = h('article', { class: 'card result' });
-    const entry = { card, job, options, showTs: false, result: null };
+    const entry = { card, job, options, facts, showTs: false, result: null };
     tCards.set(job.id, entry);
     atEnd ? $('#t-results').append(card) : $('#t-results').prepend(card);
     $('#t-head').hidden = false;
@@ -718,7 +768,7 @@
       const target = entry.job.upload_id ? { uploads: [entry.job.upload_id] } : { urls: entry.job.url };
       const { jobs } = await api.post('/api/jobs', { type: 'transcript', ...target, options: entry.options });
       removeTranscript(entry, true);
-      jobs.forEach(j => { addTranscriptCard(j, entry.options); remember(j.id, 'transcript', entry.options, j.url); });
+      jobs.forEach(j => { addTranscriptCard(j, entry.options, false, entry.facts); remember(j.id, 'transcript', entry.options, j.url, entry.facts); });
     } catch (err) { toast(err.message); }
     finally { entry.retrying = false; }
   }
@@ -761,10 +811,36 @@
     };
     return (r.segments || []).map((s, i) => `${i + 1}\n${t(s.start)} --> ${t(Math.max(s.end, s.start + 0.5))}\n${s.text}\n`).join('\n');
   }
-  function transcriptHeader(r) {
+  /* What Analytics knew about a post sent from its table (or its single-post view): { metric, value, outlier,
+     timestamp, approx, group }, where group says whose median it is ("channel", "profile", "subreddit"…). A snapshot
+     from when Analytics ran. As one line for the .txt and "Copy all": "293,424 views · 7.7× the channel's median ·
+     Sep 7, 2026". */
+  function factsLine(facts) {
+    if (!facts || typeof facts !== 'object') return '';
+    return [isNum(facts.value) ? `${fmt.int(facts.value)} ${METRIC_WORD[facts.metric] || 'views'}` : null,
+      isNum(facts.outlier) ? `${fmt.x(facts.outlier)} the ${facts.group || 'channel'}'s median` : null,
+      facts.timestamp ? fmt.date(facts.timestamp, facts.approx) : null].filter(Boolean).join(' · ');
+  }
+  function transcriptHeader(r, facts = null) {
     const bits = [r.author, r.platform_name, r.duration ? fmt.dur(r.duration) : null,
       `${fmt.int(r.stats.words)} words`, r.stats.wpm ? `${r.stats.wpm} wpm` : null].filter(Boolean);
-    return [r.title, r.url, bits.join(' · '), `Source: ${r.source}`].filter(Boolean).join('\n');
+    return [r.title, r.url, bits.join(' · '), factsLine(facts), `Source: ${r.source}`].filter(Boolean).join('\n');
+  }
+
+  /* The next steps on a result card made from a link (never from a file): the same video in another tab, or its
+     channel in Analytics. Describe only fills its box, since it can cost money; the others start at once (sendLinks).
+     "Channel numbers" only where Analytics can list the channel or profile: YouTube, TikTok and Instagram. */
+  const NEXT_STEPS = { transcripts: ['Get transcript', 'text'], describe: ['Describe', 'video'], download: ['Download', 'download'] };
+  function nextSteps(r, steps) {
+    const out = steps.filter(step => NEXT_STEPS[step])
+      .map(step => btn(NEXT_STEPS[step][0], () => sendLinks(step, [r.url]), 'btn small ghost', NEXT_STEPS[step][1]));
+    if (steps.includes('channel') && typeof r.author_url === 'string' && /^https?:\/\//i.test(r.author_url)
+      && ['youtube', 'tiktok', 'instagram'].includes(r.platform)) {
+      const noun = r.platform === 'youtube' ? 'channel' : 'profile';
+      out.push(btn(noun === 'channel' ? 'Channel numbers' : 'Profile numbers', () => sendLinks('analytics', [r.author_url]),
+        'btn small ghost', 'chart', { title: `Open this ${noun} in Analytics: every video, with its outliers` }));
+    }
+    return out;
   }
 
   function drawTranscript(entry) {
@@ -789,7 +865,16 @@
     const tsToggle = r.segments && r.segments.length
       ? h('label', { class: 'check small' }, h('input', { type: 'checkbox', onchange: e => { entry.showTs = e.target.checked; fillBody(); } }), 'Timestamps')
       : null;
+    // Sent from Analytics: how it did there ("7.7× the median", with the blue dot of the outliers from 2×), and its
+    // views and date when the result has none (YouTube's video details for captions don't give them)
+    const f = entry.facts && typeof entry.facts === 'object' ? entry.facts : null;
+    const views = isNum(r.views) ? r.views : f && f.metric === 'views' && isNum(f.value) ? f.value : null;
+    const when = r.timestamp || (f && f.timestamp) || null;
     const chips = h('div', { class: 'chips' },
+      f && isNum(f.outlier) && h('span', {
+        class: 'chip out-chip',
+        title: `From Analytics: ${fmt.x(f.outlier).slice(0, -1)} times this ${f.group || 'channel'}'s median ${METRIC_WORD[f.metric] || 'views'}`,
+      }, f.outlier >= 2 && h('i'), h('b', { text: fmt.x(f.outlier) }), ' the median'),
       h('span', { class: 'chip' }, h('b', { text: fmt.int(st.words) }), ' words'),
       st.post_words != null && h('span', { class: 'chip' }, h('b', { text: fmt.int(st.post_words) }), ' in the post itself'),
       st.wpm && h('span', { class: 'chip', title: 'Words per minute of video' }, h('b', { text: st.wpm }), ' wpm'),
@@ -797,11 +882,14 @@
       h('span', { class: 'chip', text: r.source }),
       r.language && h('span', { class: 'chip', text: 'Language: ' + r.language }));
     const notes = (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(noteItem)) : null;
+    // A Reddit post without a video has only text: nothing to describe or download
+    const video = r.platform !== 'reddit' || (r.segments || []).length > 0;
     const toolbar = h('div', { class: 'toolbar' },
       btn('Copy', () => copyText(entry.showTs ? timestampedText(r) : r.text), 'btn small', 'copy'),
       tsToggle,
       h('span', { class: 'grow' }),
-      btn('.txt', () => saveFile(safeName(r.title) + '.txt', transcriptHeader(r) + '\n\n' + (entry.showTs ? timestampedText(r) : r.text)), 'btn small ghost', 'download'),
+      !entry.job.upload_id && r.url ? nextSteps(r, video ? ['describe', 'download', 'channel'] : ['channel']) : null,
+      btn('.txt', () => saveFile(safeName(r.title) + '.txt', transcriptHeader(r, f) + '\n\n' + (entry.showTs ? timestampedText(r) : r.text)), 'btn small ghost', 'download'),
       r.segments && r.segments.length ? btn('.srt', () => saveFile(safeName(r.title) + '.srt', srtText(r)), 'btn small ghost', 'download') : null,
       r.url && h('a', { class: 'btn small ghost', href: r.url, target: '_blank', rel: 'noopener noreferrer' }, icon('external'), 'Open'),
       btn('Remove', () => removeTranscript(entry), 'btn small ghost danger'));
@@ -809,8 +897,8 @@
       platformTag(r.platform, r.platform_name),
       r.author && h('span', { text: r.author }),
       r.duration && h('span', { text: fmt.dur(r.duration) }),
-      r.timestamp && h('span', { text: fmt.date(r.timestamp) }),
-      isNum(r.views) && h('span', { text: fmt.compact(r.views) + ' views' }));
+      when && h('span', { text: fmt.date(when, !r.timestamp && !!f.approx) }),
+      isNum(views) && h('span', { text: fmt.compact(views) + ' views' }));
     const top = h('div', { class: 'result-top' },
       img(r.thumbnail, tall ? 'thumb tall' : 'thumb'),
       h('div', { class: 'result-title' }, meta,
@@ -823,7 +911,7 @@
     return [...$('#t-results').children].map(c => [...tCards.values()].find(e => e.card === c)).filter(e => e && e.result);
   }
   const allTranscriptsText = () => finishedTranscripts()
-    .map(e => transcriptHeader(e.result) + '\n\n' + e.result.text).join('\n\n' + '='.repeat(64) + '\n\n');
+    .map(e => transcriptHeader(e.result, e.facts) + '\n\n' + e.result.text).join('\n\n' + '='.repeat(64) + '\n\n');
   $('#t-copy-all').addEventListener('click', () => {
     const text = allTranscriptsText();
     text ? copyText(text) : toast('No finished transcripts yet');
@@ -840,21 +928,28 @@
   const dCards = new Map();
   $('#d-playlist').addEventListener('change', e => { $('#d-max-wrap').hidden = !e.target.checked; });
 
+  const downloadOptions = () => ({
+    quality: $('#d-quality').value,
+    thumbnail: $('#d-thumb').checked,
+    allow_playlist: $('#d-playlist').checked,
+    max_items: Number($('#d-max').value),
+  });
+  // Starts downloads of these links (a list, or pasted text) with the tab's options as they are now. True when the
+  // jobs were made.
+  async function startDownloads(urls) {
+    const options = downloadOptions();
+    try {
+      const { jobs } = await api.post('/api/jobs', { type: 'download', urls, options });
+      for (const job of jobs.slice().reverse()) { addDownloadCard(job, options); remember(job.id, 'download', options, job.url); }
+      return true;
+    } catch (err) { toast(err.message); return false; }
+  }
+
   $('#download-form').addEventListener('submit', async e => {
     e.preventDefault();
     const text = $('#d-urls').value.trim();
     if (!text) { toast('Paste at least one link'); $('#d-urls').focus(); return; }
-    const options = {
-      quality: $('#d-quality').value,
-      thumbnail: $('#d-thumb').checked,
-      allow_playlist: $('#d-playlist').checked,
-      max_items: Number($('#d-max').value),
-    };
-    try {
-      const { jobs } = await api.post('/api/jobs', { type: 'download', urls: text, options });
-      $('#d-urls').value = '';
-      for (const job of jobs.slice().reverse()) { addDownloadCard(job, options); remember(job.id, 'download', options, job.url); }
-    } catch (err) { toast(err.message); }
+    if (await startDownloads(text)) $('#d-urls').value = '';
   });
 
   function addDownloadCard(job, options, atEnd = false) {
@@ -916,7 +1011,10 @@
           h('h3', null, h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', text: r.title })))),
       files,
       (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(noteItem)) : null,
-      h('div', { class: 'toolbar' }, h('span', { class: 'grow' }), btn('Remove from list', () => removeDownload(entry), 'btn small ghost')));
+      h('div', { class: 'toolbar' }, h('span', { class: 'grow' }),
+        // One video (not a whole playlist or profile): its transcript or description is a click away
+        r.url && r.files.filter(f => f.kind !== 'image').length === 1 ? nextSteps(r, ['transcripts', 'describe']) : null,
+        btn('Remove from list', () => removeDownload(entry), 'btn small ghost')));
     $$('.meta svg', card).forEach(s => s.classList.add('ok-icon'));
   }
   $('#d-clear').addEventListener('click', () => { for (const e of [...dCards.values()]) if (isFinal(e.job)) removeDownload(e); });
@@ -1152,6 +1250,7 @@
     const toolbar = h('div', { class: 'toolbar' },
       files.txt && btn('Copy all', () => copyFile(files.txt.url), 'btn small', 'copy'),
       h('span', { class: 'grow' }),
+      !entry.job.upload_id && r.platform !== 'upload' && r.url ? nextSteps(r, ['download', 'channel']) : null,
       dl(files.csv, 'Shot list (spreadsheet)', 'One row per moment. Opens in Excel or Google Sheets.'),
       dl(files.av, 'A/V script', "What's seen beside what's heard, as a page to open, print, or copy into Google Docs or Word."),
       dl(files.txt, '.txt'), dl(files.md, '.md'), dl(files.srt, '.srt'), dl(files.json, '.json'),
@@ -1301,26 +1400,57 @@
   $('#v-clear').addEventListener('click', () => { for (const e of [...vCards.values()]) if (isFinal(e.job)) removeDescribe(e); });
 
   // ------------------------------------------------------------------ analytics
-  let lastAnalytics = null; // { result, state }
+  let lastAnalytics = null; // { result, state, id, url: the job's, nex: the NexLev part, nexBusy, nexError }
   let currentAnalyticsId = null; // only this job may draw into the results
 
-  $('#analytics-form').addEventListener('submit', async e => {
-    e.preventDefault();
-    const url = $('#a-url').value.trim();
-    if (!url) { toast('Paste a link to analyze'); $('#a-url').focus(); return; }
-    const options = {
-      limit: Number($('#a-limit').value),
-      youtube_tab: $('#a-tab').value,
-      deep: $('#a-deep').checked,
-      deep_limit: Math.min(Number($('#a-limit').value), 100),
-      reddit_sort: $('#a-rsort').value,
-      reddit_time: $('#a-rtime').value,
-    };
+  const analyticsOptions = () => ({
+    limit: Number($('#a-limit').value),
+    youtube_tab: $('#a-tab').value,
+    deep: $('#a-deep').checked,
+    deep_limit: Math.min(Number($('#a-limit').value), 100),
+    reddit_sort: $('#a-rsort').value,
+    reddit_time: $('#a-rtime').value,
+  });
+  // Starts an analysis of this link with the form's options as they are now. True when the job was made.
+  async function startAnalysis(url) {
+    const options = analyticsOptions();
     try {
       const { jobs } = await api.post('/api/jobs', { type: 'analytics', urls: url, options });
       if (jobs[0]) { startAnalytics(jobs[0], options); remember(jobs[0].id, 'analytics', options, jobs[0].url); }
-    } catch (err) { toast(err.message); }
+      return true;
+    } catch (err) { toast(err.message); return false; }
+  }
+
+  $('#analytics-form').addEventListener('submit', e => {
+    e.preventDefault();
+    const url = $('#a-url').value.trim();
+    if (!url) { toast('Paste a link to analyze'); $('#a-url').focus(); return; }
+    startAnalysis(url);
   });
+
+  /* Only the options that fit the pasted link show: the tab and Deep scan for YouTube, the sort for Reddit, and "Posts
+     to scan" for every site. The site shows under the box. A hidden option keeps its value (the app only uses it for
+     its own site). */
+  const SITE_LINKS = { youtube: 'YouTube link', reddit: 'Reddit link', tiktok: 'TikTok link', instagram: 'Instagram link', facebook: 'Facebook link' };
+  function analyticsSite() {
+    const link = linksIn($('#a-url').value)[0];
+    const key = link ? platformOf(link).key : '';
+    for (const el of $$('#analytics-form [data-site]')) el.hidden = el.dataset.site !== key;
+    replaceKids($('#a-site'), SITE_LINKS[key] ? [platformTag(key, SITE_LINKS[key])] : []);
+  }
+  $('#a-url').addEventListener('input', analyticsSite);
+  // After a reload: the link and the options of the analysis that is shown.
+  function fillAnalyticsForm(url, options) {
+    const o = options && typeof options === 'object' ? options : {};
+    const pick = (sel, v) => { if (v != null && [...$(sel).options].some(x => x.value === String(v))) $(sel).value = String(v); };
+    $('#a-url').value = url || '';
+    pick('#a-limit', o.limit);
+    pick('#a-tab', o.youtube_tab);
+    pick('#a-rsort', o.reddit_sort);
+    pick('#a-rtime', o.reddit_time);
+    if (typeof o.deep === 'boolean') $('#a-deep').checked = o.deep;
+    analyticsSite();
+  }
 
   function startAnalytics(job, options) {
     // A newer analysis replaces the one still running, which would otherwise draw over it when it ends.
@@ -1338,6 +1468,7 @@
       if (j.id !== currentAnalyticsId) return;
       if (!isFinal(j)) { updateProgress(card, j, () => cancelJob(j.id)); return; }
       if (j.status !== 'done') {
+        const had = card.contains(document.activeElement) && document.activeElement !== card;
         card.replaceChildren(linkHeader(job.url), errorBox(j, {
           onRetry: async () => {
             try {
@@ -1346,28 +1477,130 @@
             } catch (err) { toast(err.message); }
           },
         }));
+        if (had) focusCard(card); // its Cancel button had the keyboard
         return;
       }
-      j.result.kind === 'profile' ? renderProfile(j.result, options) : renderPost(j.result);
+      j.result.kind === 'profile' ? renderProfile(j.result, options, j) : renderPost(j.result);
     });
   }
 
-  function sendTo(tab, urls) {
+  // ---- links to the other tabs
+  /* Every button that sends links to another tab goes through here. Transcripts and Download start at once with
+     exactly these links and that tab's options, and leave what's typed in its box alone. Describe only adds them to its
+     box (see addToDescribe). Analytics puts the link in its box and starts. facts: what Analytics knew about each link,
+     for its transcript card (see factsLine); lengths and skipped: see addToDescribe. */
+  async function sendLinks(tab, urls, { facts = null, lengths = null, skipped = 0 } = {}) {
+    urls = [...new Set(urls.map(normalizeLink).filter(Boolean))];
+    if (tab === 'describe') { addToDescribe(urls, { lengths, skipped }); return; }
     if (!urls.length) { toast('Tick at least one post first'); return; }
     if (urls.length > MAX_LINKS) { toast(`Select up to ${MAX_LINKS} posts at a time (you selected ${urls.length}).`); return; }
+    if (tab === 'analytics') { await analyzeLink(urls[0]); return; }
     showTab(tab);
-    const box = tab === 'transcripts' ? $('#t-urls') : $('#d-urls');
-    box.value = urls.join('\n');
-    (tab === 'transcripts' ? $('#transcript-form') : $('#download-form')).requestSubmit();
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    const started = tab === 'transcripts' ? await startTranscripts(urls, [], facts) : await startDownloads(urls);
+    // The button pressed is in a hidden tab now: the keyboard goes to the first new card
+    if (started) focusCard($(tab === 'transcripts' ? '#t-results > .card' : '#d-results > .card'));
+  }
+  // The keyboard on a result card (it can't be tabbed to; a screen reader reads it out)
+  function focusCard(card) {
+    if (!card) return;
+    card.setAttribute('tabindex', '-1');
+    card.focus({ preventScroll: true });
   }
 
-  function tile(label, value, sub, title) {
-    return h('div', { class: 'tile', title }, h('span', { class: 'label', text: label }), h('span', { class: 'value', text: value }), sub && h('span', { class: 'sub', text: sub }));
+  // "1 h 32 min", "12 min" or "45 s": how long videos are, in the message after adding them to Describe.
+  function lengthWords(sec) {
+    const s = Math.round(sec);
+    if (s < 60) return `${s} s`;
+    const min = Math.round(s / 60);
+    return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h` + (min % 60 ? ` ${min % 60} min` : '');
+  }
+
+  /* Adds video links to the Describe box, under what's in it and without the videos it has already (in whatever form
+     of their link), then shows the form with the focus on its Describe button. It never starts by itself: a
+     description can cost money, so the user checks the AI and the detail first. Nothing is added when Describe would
+     have more than 10 videos. lengths: each link's length in seconds (the message gives the total when every one is
+     known); skipped: how many ticked posts were left out because they aren't videos. */
+  function addToDescribe(urls, { lengths = null, skipped = 0 } = {}) {
+    const left = !skipped ? '' : skipped === 1 ? "Left out 1 post that isn't a video." : `Left out ${skipped} posts that aren't videos.`;
+    if (!urls.length) { toast(left ? `${left} Nothing was added to Describe video.` : 'Tick at least one post first', 6000); return false; }
+    const box = $('#v-urls');
+    const have = linksIn(box.value);
+    const known = new Set(have.map(videoKey));
+    const fresh = [];
+    for (const u of urls) {
+      const key = videoKey(u);
+      if (!known.has(key)) { known.add(key); fresh.push(u); }
+    }
+    const waiting = have.length + vUploader.count(); // the links in its box and the files chosen there
+    if (waiting + fresh.length > MAX_DESCRIBE) {
+      // The count is of videos: the table counts the ticked photos too
+      const picked = `You picked ${urls.length} videos: untick some first.`;
+      const others = !skipped ? '' : skipped === 1 ? " The post that isn't a video doesn't count."
+        : ` The ${skipped} posts that aren't videos don't count.`;
+      toast((!waiting ? `Describe takes up to ${MAX_DESCRIBE} videos at a time. ${picked}`
+        : `Describe takes up to ${MAX_DESCRIBE} videos at a time and already has ${waiting} waiting. `
+          + (urls.length > 1 ? picked : 'Describe or remove some first.')) + others, 7000);
+      return false;
+    }
+    const kept = box.value.replace(/\s+$/, '');
+    if (fresh.length) box.value = (kept ? kept + '\n' : '') + fresh.join('\n');
+    showTab('describe');
+    $('#describe-form').scrollIntoView({ block: 'start', behavior: 'smooth' });
+    $('#describe-form button[type="submit"]').focus({ preventScroll: true });
+    const secs = fresh.map(u => (lengths ? lengths[u] : null));
+    const length = secs.length && secs.every(s => isNum(s) && s > 0)
+      ? ` (${lengthWords(secs.reduce((a, b) => a + b, 0))} ${secs.length === 1 ? 'long' : 'in total'})` : '';
+    const there = urls.length - fresh.length;
+    const added = !fresh.length ? (urls.length === 1 ? 'That video is already in Describe video.' : 'Those videos are already in Describe video.')
+      : `${fresh.length === 1 ? '1 video' : `${fresh.length} videos`} added to Describe video${length}.`
+        + (there ? ` ${there === 1 ? '1 was' : `${there} were`} there already.` : '');
+    toast([added, 'Check the AI and detail, then press Describe.', left].filter(Boolean).join(' '), 7000);
+    return true;
+  }
+
+  // Opens a channel, profile or post in Analytics, and starts it with the form's options. The keyboard goes to its
+  // card (and to the result once it's in: see renderPost and renderProfile).
+  async function analyzeLink(url) {
+    $('#a-url').value = url;
+    analyticsSite();
+    showTab('analytics');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    const started = await startAnalysis(url);
+    if (started) focusCard($('#a-results > .card'));
+    return started;
+  }
+
+  // A number tile. text: the value is words ("14:00, 15:00"), a little smaller than a number.
+  function tile(label, value, sub, title, text = false) {
+    return h('div', { class: 'tile', title }, h('span', { class: 'label', text: label }), h('span', { class: text ? 'value text' : 'value', text: value }), sub && h('span', { class: 'sub', text: sub }));
+  }
+  /* Tiles in even rows: up to 4 in one row, more in two rows of about the same length (8 → 4 + 4, 7 → 4 + 3). A
+     narrower window has at most 4 a row, in as few rows as can be (9 → 3 + 3 + 3, 11 → 4 + 4 + 3); a last row short
+     by half or more shares out the whole width (10 → 4 + 4, then 2 that take 2 places each: they're marked "tail"),
+     so it's as wide as the others. A phone has 2 a row (style.css). */
+  function evenTiles(grid) {
+    const kids = [...grid.children];
+    const n = Math.max(1, kids.length);
+    const narrow = n <= 4 ? n : n <= 8 ? Math.ceil(n / 2) : Math.ceil(n / 3) === Math.ceil(n / 4) ? 3 : 4;
+    const last = n - narrow * (Math.ceil(n / narrow) - 1); // the tiles in the last row
+    const span = last < narrow && narrow % last === 0 ? narrow / last : 1;
+    grid.style.setProperty('--cols', String(n <= 4 ? n : Math.ceil(n / 2)));
+    grid.style.setProperty('--cols-narrow', String(narrow));
+    grid.style.setProperty('--tail-span', String(span));
+    kids.forEach((tile, i) => tile.classList.toggle('tail', span > 1 && i >= n - last));
+    return grid;
+  }
+
+  // A single post's numbers, for its transcript card (see factsLine).
+  function postFacts(r) {
+    const m = (r.metrics || []).find(x => x && (x.label === 'Views' || x.label === 'Upvotes') && isNum(x.value));
+    return { [normalizeLink(r.url)]: { metric: m && m.label === 'Upvotes' ? 'score' : 'views', value: m ? m.value : null,
+      outlier: null, timestamp: r.timestamp || null, approx: false, group: null } };
   }
 
   function renderPost(r) {
-    const tiles = h('div', { class: 'metrics' }, (r.metrics || []).map(m => tile(m.label, fmt.value(m.value, m.type, true), m.hint, m.hint)));
+    const tiles = evenTiles(h('div', { class: 'metrics' }, (r.metrics || []).map(m => tile(m.label, fmt.value(m.value, m.type, true), m.hint, m.hint))));
     const card = h('article', { class: 'card result' },
       h('div', { class: 'result-top' },
         img(r.thumbnail, r.platform === 'tiktok' || r.platform === 'instagram' ? 'thumb tall' : 'thumb'),
@@ -1381,10 +1614,13 @@
       (r.tags || []).length ? h('div', { class: 'tags' }, r.tags.map(t => h('span', { text: '#' + String(t).replace(/^#/, '') }))) : null,
       r.description ? h('details', { class: 'desc' }, h('summary', { text: 'Description' }), h('p', { text: r.description })) : null,
       h('div', { class: 'toolbar' },
-        r.media && btn('Get transcript', () => sendTo('transcripts', [r.url]), 'btn small', 'text'),
-        r.media && btn('Download', () => sendTo('download', [r.url]), 'btn small', 'download'),
+        r.media && btn('Get transcript', () => sendLinks('transcripts', [r.url], { facts: postFacts(r) }), 'btn small', 'text'),
+        r.media && btn('Describe', () => sendLinks('describe', [r.url], { lengths: { [normalizeLink(r.url)]: r.duration } }), 'btn small', 'video'),
+        r.media && btn('Download', () => sendLinks('download', [r.url]), 'btn small', 'download'),
         h('a', { class: 'btn small ghost', href: r.url, target: '_blank', rel: 'noopener noreferrer' }, icon('external'), 'Open')));
+    const had = $('#a-results').contains(document.activeElement);
     $('#a-results').replaceChildren(card);
+    if (had) focusCard(card); // the card that had the keyboard went: the result takes it
   }
 
   const METRIC_WORD = { views: 'views', likes: 'likes', score: 'upvotes' };
@@ -1392,11 +1628,23 @@
     if (r.profile.followers_label) return r.profile.followers_label;
     return r.platform === 'youtube' ? 'Subscribers' : 'Followers';
   }
+  // Whose median it is, for "7.7× the channel's median".
+  function groupWord(r) {
+    const p = r.profile || {};
+    if (r.platform === 'reddit') return /\/r\//.test(p.url || '') ? 'subreddit' : 'user';
+    if (/^playlist/i.test(p.subtitle || '')) return 'playlist';
+    return r.platform === 'youtube' ? 'channel' : 'profile';
+  }
+  // A post with 2× the median or more: the blue bars, the Outliers tile and "Select outliers" all count these.
+  const isOutlier = (it, metric, median) => (isNum(it.outlier) ? it.outlier >= 2 : !!median && isNum(it[metric]) && it[metric] >= 2 * median);
+  const outlierRows = r => new Set(r.items.map((it, i) => (isOutlier(it, r.metric, r.summary.median) ? i : -1)).filter(i => i >= 0));
 
-  function renderProfile(r, options = {}) {
+  function renderProfile(r, options = {}, job = {}) {
     const p = r.profile, sm = r.summary, metric = r.metric, word = METRIC_WORD[metric] || metric;
     const state = { sort: r.items.some(it => it.timestamp) ? 'timestamp' : null, dir: -1, selected: new Set() };
-    lastAnalytics = { result: r, state };
+    const tableCard = h('article', { class: 'card table-card' });
+    lastAnalytics = { result: r, state, id: job.id || null, url: job.url || '', nex: nexlevPart(), nexBusy: false, nexError: null,
+      nexSignIn: false };
 
     const head = h('article', { class: 'card' },
       h('div', { class: 'profile-head' },
@@ -1407,7 +1655,20 @@
           (p.handle || p.subtitle) && h('div', { class: 'muted small', text: [p.handle, p.subtitle].filter(Boolean).join(' · ') }),
           p.description && h('div', { class: 'desc', text: p.description }))));
 
-    const tiles = h('div', { class: 'tiles' },
+    // The outliers come first, marked in the blue of the outlier bars: they're what most people come for. "Select
+    // them" ticks them in the table, as its "Select outliers" does, and brings the table into view.
+    const outliers = isNum(sm.median) ? h('div', { class: 'tile key' },
+      h('span', { class: 'label' }, h('i', { class: 'key-mark', 'aria-hidden': 'true' }), 'Outliers'),
+      h('span', { class: 'value', text: fmt.int(sm.outliers) }),
+      h('span', { class: 'sub', text: sm.outliers ? `posts with 2× the median ${word} or more` : `no post got 2× the median ${word} yet` }),
+      sm.outliers ? btn('Select them', () => {
+        state.selected = outlierRows(r);
+        drawTable(tableCard, r, state);
+        tableCard.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        $('[data-focus="transcribe"]', tableCard)?.focus({ preventScroll: true }); // what to do with them next
+      }, 'btn small', null, { title: 'Tick them in the table below' }) : null) : null;
+    const tiles = evenTiles(h('div', { class: 'tiles' },
+      outliers,
       isNum(p.followers) && tile(followersLabel(r), fmt.compact(p.followers), isNum(p.online) ? `${fmt.compact(p.online)} online now` : null),
       isNum(p.total_views) && tile('Total channel views', fmt.compact(p.total_views)),
       isNum(p.total_likes) && tile('Total likes', fmt.compact(p.total_likes)),
@@ -1419,8 +1680,7 @@
         sm.engagement_by === 'followers' ? 'likes + comments ÷ followers' : 'interactions ÷ views'),
       isNum(sm.uploads_per_week) && tile('Posts per week', sm.uploads_per_week >= 10 ? fmt.int(sm.uploads_per_week) : sm.uploads_per_week.toFixed(1),
         sm.pinned ? `not counting ${sm.pinned} pinned` : null),
-      isNum(sm.median) && tile('Outliers', fmt.int(sm.outliers), `posts with 2× the median ${word} or more`),
-      (sm.best_hours || []).length ? tile('Best hours to post', sm.best_hours.map(b => String(b.hour).padStart(2, '0') + ':00').join(', '), 'UTC, by average upvotes') : null);
+      (sm.best_hours || []).length ? tile('Best hours to post', sm.best_hours.map(b => String(b.hour).padStart(2, '0') + ':00').join(', '), 'UTC, by average upvotes', null, true) : null));
 
     let noteList = [...(r.notes || [])];
     // Deep scan opens at most deep_limit videos; say so, or the blank rows look like a failed scan.
@@ -1434,20 +1694,168 @@
     const notes = noteList.length ? h('ul', { class: 'notes' }, noteList.map(noteItem)) : null;
 
     const chartHost = h('div', { class: 'chart' });
+    const outCount = r.items.filter(it => isNum(it[metric]) && isOutlier(it, metric, sm.median)).length;
     const chartCard = r.items.some(it => isNum(it[metric])) ? h('article', { class: 'card chart-card' },
       h('div', { class: 'chart-head' },
         h('h2', { text: `${word[0].toUpperCase() + word.slice(1)} per post` }),
         h('span', { class: 'muted small', text: 'oldest → newest' }),
         h('div', { class: 'legend' },
-          h('span', null, h('i', { class: 'sw', style: 'background:var(--accent)' }), '2× the median or more'),
+          h('span', null, h('i', { class: 'sw', style: 'background:var(--accent)' }), `2× the median or more (${outCount === 1 ? '1 post' : fmt.int(outCount) + ' posts'})`),
           h('span', null, h('i', { class: 'sw', style: 'background:var(--bar-muted)' }), 'Other posts'),
           h('span', null, h('i', { class: 'ln' }), 'Median'))),
-      chartHost) : null;
+      chartHost,
+      h('p', { class: 'chart-caption', text: (outCount ? 'The number over a bar is how many times the median it got. ' : '') + 'Click a bar to open the post.' })) : null;
 
-    const tableCard = h('article', { class: 'card table-card' });
-    $('#a-results').replaceChildren(h('div', { class: 'panel' }, head, tiles, notes, chartCard, tableCard));
+    const had = $('#a-results').contains(document.activeElement);
+    $('#a-results').replaceChildren(h('div', { class: 'panel' }, head, tiles, lastAnalytics.nex.box, notes, chartCard, tableCard));
+    if (had) focusCard(head); // the card that had the keyboard went: the result takes it
     if (chartCard) drawChart(chartHost, r.items, metric, sm.median, word);
     drawTable(tableCard, r, state);
+    drawNexlevNumbers();
+  }
+
+  // ---- NexLev numbers for a YouTube channel
+  /* With NexLev connected (Settings > NexLev), a YouTube channel's analysis gets a "NexLev numbers" button: NexLev's
+     estimates of the channel (its money, its outlier score…). Only a click asks, never the page by itself: each lookup
+     counts against the user's NexLev allowance. The answer is kept in the analysis, by the app too (so it's back after
+     a reload), and goes into its JSON file. NexLev's words reach the page only as text. */
+  const NEXLEV_CARD = { card: '#s-nexlev', focus: ['#s-nexlev-again', '#s-nexlev-connect'] };
+  // The channel's id (UC and 22 more letters, digits, - or _) when the analysis is a whole YouTube channel, else null.
+  function youtubeChannelId(r, url = '') {
+    if (!r || r.kind !== 'profile' || r.platform !== 'youtube') return null;
+    const p = r.profile || {};
+    if (/^playlist/i.test(p.subtitle || '') || /[?&]list=|\/playlist\b/i.test(url || '')) return null;
+    for (const id of [r.channel_id, p.channel_id, p.channelId, p.id]) {
+      if (typeof id === 'string' && /^UC[\w-]{22}$/.test(id)) return id;
+    }
+    for (const link of [p.url, url]) {
+      const m = /youtube\.com\/channel\/([\w-]{24})(?![\w-])/i.exec(String(link || ''));
+      if (m && m[1].startsWith('UC')) return m[1];
+    }
+    return null;
+  }
+  // NexLev turned the kept sign-in down when it was last asked: Connect NexLev again (Settings). The status says so;
+  // after the NexLev card read its own status (it leaves this out of STATUS.nexlev), that answer says it.
+  function nexlevNeedsSignIn() {
+    const st = STATUS && STATUS.nexlev;
+    return st && 'needs_sign_in' in st ? !!st.needs_sign_in : !!(NEXLEV && NEXLEV.needs_sign_in);
+  }
+  // The part under the tiles, made once for each analysis, so a redraw keeps the button and its keyboard focus. A
+  // screen reader hears what a lookup costs with the button, and what comes under it (busy, what went wrong).
+  let nexlevParts = 0;
+  function nexlevPart() {
+    const id = `nexlev-${++nexlevParts}`;
+    const button = btn('NexLev numbers', askNexlev, 'btn small', 'chart', { 'aria-describedby': id + '-cost' });
+    const result = h('div', { class: 'card-result', 'aria-live': 'polite' });
+    const ask = h('div', { class: 'nexlev-ask' }, button,
+      h('p', { class: 'muted small', id: id + '-cost', text: 'Uses one NexLev channel lookup (Free accounts get 2 a day).' }), result);
+    const again = h('p', { class: 'nexlev-again' }, icon('alert'),
+      h('span', { id: id + '-again', text: 'NexLev needs you to connect again: Settings → NexLev' }),
+      btn('Open Settings', () => goToSetting(NEXLEV_CARD), 'btn small', null, { 'aria-describedby': id + '-again' }));
+    const answer = h('div', { class: 'nexlev-answer', tabindex: '-1' });
+    return { box: h('div', { class: 'nexlev-box' }, ask, again, answer), ask, button, result, again, answer };
+  }
+  /* Shows what fits now: NexLev's numbers once they're in; otherwise, for a YouTube channel, the button while NexLev
+     can be asked (busy while it is, with what went wrong last time under it), or "connect again" when NexLev needs a
+     new sign-in: when the status says so, and after NexLev told a press so (409), also when it ended the sign-in
+     itself, which leaves it not connected; otherwise (not connected) nothing. Drawn again after each status check
+     (NexLev may have been connected or disconnected meanwhile). */
+  function drawNexlevNumbers() {
+    const a = lastAnalytics;
+    if (!a || !a.nex) return;
+    const { box, ask, button, result, again, answer } = a.nex;
+    const saved = a.result.nexlev && typeof a.result.nexlev === 'object' ? a.result.nexlev : null;
+    const forThis = !saved && !!a.id && !!youtubeChannelId(a.result, a.url);
+    const usable = nexlevConnected() && !nexlevNeedsSignIn();
+    const needs = forThis && !a.nexBusy && !usable && (nexlevNeedsSignIn() || !!a.nexSignIn);
+    const had = ask.contains(document.activeElement) || again.contains(document.activeElement);
+    ask.hidden = !forThis || !(a.nexBusy || usable);
+    again.hidden = !needs;
+    if (a.nexBusy) button.setAttribute('aria-disabled', 'true');
+    else button.removeAttribute('aria-disabled');
+    if (a.nexBusy) cardResult(result, 'wait', ['Asking NexLev… This can take a minute or two.']);
+    else if (a.nexError && !a.nexSignIn) { // "connect again" is said by its own line, and goes once that's done
+      const fix = settingsTarget(a.nexError); // "press Connect NexLev again in Settings → NexLev"
+      cardResult(result, 'bad', [fix ? [a.nexError, ' ', fixButton(fix, 'btn small')] : a.nexError]);
+    } else cardResult(result, '');
+    replaceKids(answer, saved ? nexlevAnswer(saved) : []);
+    box.hidden = ask.hidden && again.hidden && !saved;
+    // The button that had the keyboard went: the focus goes to what took its place
+    if (had && ask.hidden && again.hidden) answer.focus({ preventScroll: true });
+    else if (had && ask.hidden) $('button', again).focus({ preventScroll: true });
+  }
+  // One request at a time: a click while NexLev is being asked does nothing. Nothing is asked again by itself.
+  async function askNexlev() {
+    const a = lastAnalytics;
+    const id = a && youtubeChannelId(a.result, a.url);
+    if (!a || a.nexBusy || !id || !a.id) return;
+    a.nexBusy = true;
+    a.nexError = null;
+    a.nexSignIn = false;
+    drawNexlevNumbers();
+    try {
+      const answer = await api.post('/api/nexlev/channel', { channel_id: id, job_id: a.id });
+      if (answer && typeof answer === 'object') a.result.nexlev = answer; // the app keeps it in the analysis too
+      else a.nexError = 'NexLev sent no answer. Try again later.';
+    } catch (err) {
+      a.nexError = err.message;
+      a.nexSignIn = err.status === 409; // connect NexLev (again): this part says so until NexLev can be asked
+      if (err.offline) setOnline(false);
+      else await loadStatus(); // NexLev may have turned the sign-in down, or ended it: drawn once that's known
+    } finally {
+      a.nexBusy = false;
+      drawNexlevNumbers();
+    }
+  }
+  const usd = (v, cents = false) => new Intl.NumberFormat('en-US', {
+    style: 'currency', currency: 'USD', minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0,
+  }).format(v);
+  // How old a channel is: "20 days", "8 months" or "3.2 years".
+  function ageWords(days) {
+    if (days < 61) return Math.round(days) === 1 ? '1 day' : `${nf.format(Math.round(days))} days`;
+    if (days < 730) return `${Math.round(days / 30.44)} months`;
+    return `${oneDecimal(days / 365.25)} years`;
+  }
+  // A country's name from its two-letter code ("US" → "United States"); anything else as it came.
+  function countryName(value) {
+    if (!/^[A-Za-z]{2}$/.test(value)) return value;
+    try {
+      const name = new Intl.DisplayNames(['en'], { type: 'region' }).of(value.toUpperCase());
+      return name && name !== 'Unknown Region' ? name : value;
+    } catch { return value; }
+  }
+  // NexLev's own words without the marks of its formatting (## headings, **bold**, `code`), still as plain text.
+  const plainWords = text => text.replace(/^#{1,6}[ \t]+/gm, '').replace(/\*\*(.+?)\*\*|__(.+?)__/g, '$1$2').replace(/`([^`\n]+)`/g, '$1');
+  /* NexLev's answer ({ fields, text, fetched }) as a second row of tiles marked "NexLev estimate", with only the numbers
+     it gave (money in US dollars, rounded). When none could be read, NexLev's own words in a plain box. */
+  function nexlevAnswer(n) {
+    const f = n.fields && typeof n.fields === 'object' ? n.fields : n;
+    const num = key => (isNum(f[key]) ? f[key] : null);
+    const words = key => (typeof f[key] === 'string' && f[key].trim() ? f[key].trim() : null);
+    const categories = Array.isArray(f.categories)
+      ? f.categories.filter(c => typeof c === 'string' && c.trim()).map(c => c.trim()).join(', ') : words('categories');
+    const fetched = typeof n.fetched === 'string' && !Number.isNaN(Date.parse(n.fetched)) ? Date.parse(n.fetched) : null;
+    const age = num('channel_age_days');
+    const tiles = [
+      num('monthly_revenue') != null && tile('Monthly revenue', usd(f.monthly_revenue), 'from YouTube ads'),
+      num('rpm') != null && tile('RPM', usd(f.rpm, true), 'earned per 1,000 views'),
+      num('outlier_score') != null && tile('Outlier score', oneDecimal(f.outlier_score), 'compared with channels like it'),
+      typeof f.monetized === 'boolean' && tile('Monetized', f.monetized ? 'Yes' : 'No'),
+      num('avg_monthly_uploads') != null && tile('Uploads a month', oneDecimal(f.avg_monthly_uploads), 'on average'),
+      num('avg_video_length_seconds') != null && tile('Average video length', fmt.dur(f.avg_video_length_seconds)),
+      words('country') && tile('Country', countryName(words('country')), null, null, true),
+      categories && tile('Categories', categories, null, null, true),
+      age != null && tile('Channel age', ageWords(age), fetched ? 'since ' + fmt.month((fetched - age * 86400000) / 1000) : null),
+    ].filter(Boolean);
+    const text = typeof n.text === 'string' ? n.text.trim() : '';
+    return [
+      h('div', { class: 'nexlev-head' },
+        h('span', { class: 'nexlev-mark', text: 'NexLev estimate' }),
+        fetched && h('span', { class: 'muted small', text: 'Asked on ' + fmt.date(fetched / 1000) })),
+      tiles.length ? evenTiles(h('div', { class: 'tiles nexlev-tiles' }, tiles))
+        : text ? h('div', { class: 'nexlev-text', text: plainWords(text) })
+          : h('p', { class: 'muted small', text: "NexLev didn't send any numbers for this channel." }),
+    ];
   }
 
   function redrawChart() {
@@ -1486,7 +1894,7 @@
     const ordered = data.every(it => it.timestamp) ? [...data].sort((a, b) => a.timestamp - b.timestamp) : [...data].reverse();
     const W = Math.max(320, Math.round(host.clientWidth || 860));
     const H = 250;
-    const m = { t: 14, r: 84, b: 28, l: 52 };
+    const m = { t: 24, r: 84, b: 28, l: 52 }; // room at the top for a label over the tallest bar
     const pw = W - m.l - m.r, ph = H - m.t - m.b;
     const max = Math.max(...ordered.map(d => d[metric]), median || 0);
     const ticks = niceTicks(max, 4);
@@ -1509,7 +1917,7 @@
       const v = d[metric];
       const x = m.l + i * slot + (slot - bw) / 2;
       const yt = y(v);
-      const path = svgEl('path', { d: barPath(x, yt, bw, m.t + ph - yt, 4), class: median && v >= 2 * median ? 'b-out' : 'b-norm' });
+      const path = svgEl('path', { d: barPath(x, yt, bw, m.t + ph - yt, 4), class: isOutlier(d, metric, median) ? 'b-out' : 'b-norm' });
       svg.append(path);
       return path;
     });
@@ -1526,6 +1934,18 @@
       svg.append(svgEl('text', { x: m.l, y: H - 8 }, 'Older'));
       svg.append(svgEl('text', { x: m.l + pw, y: H - 8, 'text-anchor': 'end' }, 'Newer'));
     }
+    // The 3 biggest outliers get their × value over the bar (from the data, not from the bar's height), in text colour,
+    // biggest first and at least 40 px apart. Screen readers skip them: the chart's description and the table give
+    // every value.
+    const placed = [];
+    ordered.map((d, i) => [d, i]).filter(([d]) => isNum(d.outlier) && d.outlier >= 2)
+      .sort((a, b) => b[0].outlier - a[0].outlier)
+      .forEach(([d, i]) => {
+        const cx = Math.min(Math.max(m.l + i * slot + slot / 2, m.l + 16), m.l + pw - 16); // kept inside the plot
+        if (placed.length >= 3 || placed.some(x => Math.abs(x - cx) < 40)) return;
+        placed.push(cx);
+        svg.append(svgEl('text', { class: 'out-label', x: Math.round(cx), y: Math.round(y(d[metric])) - 6, 'text-anchor': 'middle', 'aria-hidden': 'true' }, fmt.x(d.outlier)));
+      });
     const overlay = svgEl('rect', { x: m.l, y: m.t, width: pw, height: ph, fill: 'transparent', style: 'cursor:pointer' });
     svg.append(overlay);
 
@@ -1589,24 +2009,102 @@
     });
   }
 
+  // The ticked posts, in the order the table shows them.
+  const pickedRows = (r, state) => sortedItems(r, state).filter(i => state.selected.has(i));
+  // Videos can be described; photos, carousels and text or link posts can't.
+  const VIDEO_TYPES = ['video', 'short', 'live', 'reel'];
+  const isVideoPost = it => !it.type || VIDEO_TYPES.includes(it.type);
+  // A table that can scroll sideways fades at its right edge, until it's scrolled to the end.
+  /* While the table can scroll sideways, its right edge fades: more columns are there. The fade lies over the table
+     (style.css, .table-box::after), short of its scrollbars, which show at all times on Windows. */
+  function tableEdge(wrap) {
+    const more = wrap.scrollLeft + wrap.clientWidth < wrap.scrollWidth - 1;
+    wrap.classList.toggle('more', more);
+    const box = wrap.parentElement;
+    if (!box) return;
+    box.classList.toggle('more', more);
+    box.style.setProperty('--bar-w', Math.max(0, wrap.offsetWidth - wrap.clientWidth) + 'px');
+    box.style.setProperty('--bar-h', Math.max(0, wrap.offsetHeight - wrap.clientHeight) + 'px');
+  }
+  window.addEventListener('resize', () => $$('#a-results .table-wrap').forEach(tableEdge));
+
+  // Sends the ticked posts to a tab, in the table's order: to Transcripts with what the table says about each one,
+  // and to Describe only the videos, with their lengths.
+  function sendPicked(r, state, tab) {
+    const rows = pickedRows(r, state).filter(i => r.items[i].url);
+    if (!rows.length) { toast('Tick at least one post first'); return; }
+    const link = i => normalizeLink(r.items[i].url);
+    if (tab === 'describe') {
+      const videos = rows.filter(i => isVideoPost(r.items[i]));
+      sendLinks('describe', videos.map(link), {
+        lengths: Object.fromEntries(videos.map(i => [link(i), r.items[i].duration])), skipped: rows.length - videos.length,
+      });
+      return;
+    }
+    const group = groupWord(r);
+    const facts = tab === 'transcripts' ? Object.fromEntries(rows.map(i => {
+      const it = r.items[i];
+      return [link(i), { metric: r.metric, value: isNum(it[r.metric]) ? it[r.metric] : null, outlier: isNum(it.outlier) ? it.outlier : null,
+        timestamp: it.timestamp || null, approx: !!it.approx_date, group }];
+    })) : null;
+    sendLinks(tab, rows.map(link), { facts });
+  }
+
+  // "Copy titles": the ticked posts (or every post, when none is ticked) in the table's order, one a line:
+  // "Why cats knock things over — 293,424 views · 7.7× the median · Sep 7, 2026 — https://…".
+  function copyTitles(r, state) {
+    const ticked = pickedRows(r, state);
+    const rows = ticked.length ? ticked : sortedItems(r, state);
+    if (!rows.length) return;
+    const word = METRIC_WORD[r.metric] || r.metric;
+    const lines = rows.map(i => {
+      const it = r.items[i];
+      const facts = [isNum(it[r.metric]) ? `${fmt.int(it[r.metric])} ${word}` : null,
+        isNum(it.outlier) ? `${fmt.x(it.outlier)} the median` : null,
+        it.timestamp ? fmt.date(it.timestamp, it.approx_date) : null].filter(Boolean).join(' · ');
+      return [String(it.title || '').replace(/\s+/g, ' ').trim() || '(no caption)', facts, it.url].filter(Boolean).join(' — ');
+    });
+    const n = rows.length;
+    copyText(lines.join('\n'), n === 1 ? `Copied 1 title with its ${word} and link.`
+      : `Copied ${ticked.length ? '' : 'all '}${fmt.int(n)} titles with their ${word} and links.`);
+  }
+
   function drawTable(card, r, state) {
     // The redraw replaces every control, so remember which one had focus and focus its new copy after.
     const focused = card.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
-    const cols = r.columns;
+    // "vs. median" comes right after the date, so it stays in sight in a narrow window (the CSV and JSON keep the order)
+    const cols = [...r.columns.filter(c => c.key === 'outlier'), ...r.columns.filter(c => c.key !== 'outlier')];
     const count = h('span', { class: 'muted small' });
-    const refreshCount = () => { count.textContent = state.selected.size ? `${state.selected.size} selected` : `${r.items.length} posts`; };
-    const urlsSelected = () => [...state.selected].sort((a, b) => a - b).map(i => r.items[i].url).filter(Boolean);
+    const textOnly = r.platform === 'reddit' && !r.items.some(it => it.type === 'video');
     const tools = h('div', { class: 'table-tools' },
       h('h2', { text: 'All posts' }), count, h('span', { class: 'grow' }),
       isNum(r.summary.median) && btn('Select outliers', () => {
-        state.selected = new Set(r.items.map((it, i) => ((it.outlier || 0) >= 2 ? i : -1)).filter(i => i >= 0));
+        state.selected = outlierRows(r);
         drawTable(card, r, state);
       }, 'btn small', null, { 'data-focus': 'outliers' }),
       btn('Select none', () => { state.selected.clear(); drawTable(card, r, state); }, 'btn small ghost', null, { 'data-focus': 'none' }),
-      r.platform !== 'reddit' || r.items.some(it => it.type === 'video') ? btn('Transcribe selected', () => sendTo('transcripts', urlsSelected()), 'btn small', 'text') : btn('Get selected posts as text', () => sendTo('transcripts', urlsSelected()), 'btn small', 'text'),
-      btn('Download selected', () => sendTo('download', urlsSelected()), 'btn small', 'download'),
       btn('CSV', () => saveFile(safeName(r.profile.name || 'analytics') + '.csv', toCSV(r), 'text/csv'), 'btn small ghost', 'download'),
       btn('JSON', () => saveFile(safeName(r.profile.name || 'analytics') + '.json', JSON.stringify(r, null, 2), 'application/json'), 'btn small ghost', 'download'));
+    // What to do with the ticked posts, on a row of its own. Describe shows when the table has videos.
+    const actLabel = h('span', { class: 'act-label' });
+    const transcribe = btn(textOnly ? 'Get selected posts as text' : 'Transcribe selected', () => sendPicked(r, state, 'transcripts'), 'btn small', 'text', { 'data-focus': 'transcribe' });
+    const describe = r.items.some(isVideoPost) ? btn('Describe selected', () => sendPicked(r, state, 'describe'), 'btn small', 'video', { 'data-focus': 'describe' }) : null;
+    const download = btn('Download selected', () => sendPicked(r, state, 'download'), 'btn small', 'download', { 'data-focus': 'download' });
+    const actions = h('div', { class: 'table-actions' }, actLabel, transcribe, describe, download,
+      btn('Copy titles', () => copyTitles(r, state), 'btn small', 'copy', { 'data-focus': 'copy-titles', title: 'The ticked posts (or all of them), one a line, with their numbers and link' }));
+    // The count, the row's words and the buttons follow the ticks: "Transcribe 9 selected" stands out once posts are ticked
+    const label = (b, text) => { if (b) b.lastChild.textContent = text; };
+    const refreshCount = () => {
+      const n = state.selected.size, all = r.items.length, num = fmt.int(n);
+      count.className = n ? 'sel-count' : 'muted small';
+      count.textContent = n ? `${num} of ${fmt.int(all)} selected` : `${all} posts`;
+      actLabel.textContent = n ? `With the ${num} selected ${n === 1 ? 'post' : 'posts'}:` : 'Tick posts in the table, then:';
+      label(transcribe, textOnly ? (n ? `Get ${num} selected ${n === 1 ? 'post' : 'posts'} as text` : 'Get selected posts as text')
+        : n ? `Transcribe ${num} selected` : 'Transcribe selected');
+      transcribe.classList.toggle('primary', n > 0);
+      label(describe, n ? `Describe ${num} selected` : 'Describe selected');
+      label(download, n ? `Download ${num} selected` : 'Download selected');
+    };
 
     const header = (label, key, numeric) => {
       if (!key) return h('th', { class: numeric ? 'n' : null, text: label });
@@ -1625,17 +2123,17 @@
       drawTable(card, r, state);
     });
     const thead = h('thead', null, h('tr', null,
-      h('th', null, allBox), h('th', null), header('Post', 'title', false), header('Date', 'timestamp', false),
+      h('th', null, allBox), h('th', { class: 'thumb-col' }), header('Post', 'title', false), header('Date', 'timestamp', false),
       cols.map(c => header(c.label, c.key, true))));
     const tbody = h('tbody');
     for (const i of sortedItems(r, state)) {
       const it = r.items[i];
       const box = h('input', { type: 'checkbox', 'aria-label': 'Select post' });
       box.checked = state.selected.has(i);
-      box.addEventListener('change', () => { box.checked ? state.selected.add(i) : state.selected.delete(i); refreshCount(); allBox.checked = state.selected.size === r.items.length; });
-      tbody.append(h('tr', null,
+      // A ticked row is washed in blue, with a blue edge
+      const row = h('tr', { class: box.checked ? 'sel' : null },
         h('td', null, box),
-        h('td', null, img(it.thumbnail, 'row-thumb')),
+        h('td', { class: 'thumb-col' }, img(it.thumbnail, 'row-thumb')),
         h('td', { class: 'title-cell' }, h('a', { href: it.url, target: '_blank', rel: 'noopener noreferrer', title: it.title || '' },
           it.pinned && h('span', { class: 'type pinned', text: 'pinned', title: 'Pinned to the top of the profile. Left out of the median and posts per week.' }),
           it.type && h('span', { class: 'type', text: it.type }), it.title || '(no caption)')),
@@ -1647,11 +2145,22 @@
             return h('td', { class: 'n' }, h('span', { class: 'out' + (hi ? ' hi' : '') }, hi && h('i', { title: '2× the median or more' }), fmt.x(v)));
           }
           return h('td', { class: 'n', text: fmt.value(v, c.type) });
-        })));
+        }));
+      box.addEventListener('change', () => {
+        box.checked ? state.selected.add(i) : state.selected.delete(i);
+        row.classList.toggle('sel', box.checked);
+        refreshCount();
+        allBox.checked = state.selected.size === r.items.length;
+      });
+      tbody.append(row);
     }
-    card.replaceChildren(tools, r.items.length
-      ? h('div', { class: 'table-wrap' }, h('table', { class: 'data' }, thead, tbody))
-      : h('div', { class: 'empty', text: 'No posts to show.' }));
+    const wrap = r.items.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'data' }, thead, tbody)) : null;
+    card.replaceChildren(...[tools, wrap && actions, wrap ? h('div', { class: 'table-box' }, wrap)
+      : h('div', { class: 'empty', text: 'No posts to show.' })].filter(Boolean));
+    if (wrap) {
+      wrap.addEventListener('scroll', () => tableEdge(wrap), { passive: true });
+      tableEdge(wrap);
+    }
     refreshCount();
     if (focused) $(`[data-focus="${CSS.escape(focused)}"]`, card)?.focus({ preventScroll: true });
   }
@@ -2654,6 +3163,7 @@
     aiNote();
     providerLabels();
     claudeNexlevViews();
+    drawNexlevNumbers(); // Analytics' NexLev button: NexLev may have been connected or disconnected
   }
   /* The Claude and NexLev cards follow the status, and ask again when it changed what they show: the app was started
      again with the Claude part installed, or NexLev was connected or disconnected in another window. */
@@ -2934,10 +3444,10 @@
       const job = byId.get(item.id);
       if (!job) continue;
       kept.push(item);
-      if (item.kind === 'transcript') addTranscriptCard(job, item.options);
+      if (item.kind === 'transcript') addTranscriptCard(job, item.options, false, item.facts || null);
       else if (item.kind === 'download') addDownloadCard(job, item.options);
       else if (item.kind === 'describe') addDescribeCard(job, item.options);
-      else if (item.kind === 'analytics') { $('#a-url').value = job.url; startAnalytics(job, item.options); }
+      else if (item.kind === 'analytics') { fillAnalyticsForm(job.url, item.options); startAnalytics(job, item.options); }
     }
     sessionStorage.setItem(STORE, JSON.stringify(kept));
   }

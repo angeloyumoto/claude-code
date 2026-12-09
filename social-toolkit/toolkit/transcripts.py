@@ -33,6 +33,8 @@ except Exception:  # noqa: BLE001
     nexlev = None
 
 PROFILE_KINDS = ("channel", "playlist", "subreddit", "reddit_user")
+# The sites whose channels and profiles the Analytics tab can list (analytics.run): not Facebook pages or X profiles
+ANALYTICS_SITES = ("youtube", "tiktok", "instagram", "reddit")
 NO_AUDIO_MESSAGE = "The audio couldn't be downloaded from this link."
 NEXLEV_SOURCE = "YouTube captions (through NexLev)"
 NEXLEV_USED = "That used one NexLev lookup from your allowance."
@@ -101,8 +103,9 @@ def run(job) -> dict:
     if link.kind in PROFILE_KINDS:
         raise ToolkitError(
             "That's a channel or profile link, not a single video.",
-            "Paste a link to one video or post. For many videos at once, open the channel in the Analytics "
-            "tab, tick the videos you want and press \"Transcribe selected\".")
+            "Paste a link to one video or post." + (
+                " For many videos at once, open the channel in the Analytics tab, tick the videos you want and "
+                "press \"Transcribe selected\"." if link.platform in ANALYTICS_SITES else ""))
 
     if link.platform == "reddit":
         return reddit_transcript(job, job.url, opts, lang, translate, force_ai)

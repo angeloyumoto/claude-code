@@ -241,6 +241,7 @@ def fetch_profile(url: str, tab: str, limit: int, key: str, job=None) -> tuple[d
         "name": sn.get("title"),
         "handle": sn.get("customUrl"),
         "url": f"https://www.youtube.com/{sn['customUrl']}" if sn.get("customUrl") else f"https://www.youtube.com/channel/{cid}",
+        "channel_id": cid,  # the address above is often the @handle one: NexLev numbers need the id
         "avatar": _thumb(sn.get("thumbnails")),
         "description": sn.get("description"),
         "followers": None if st.get("hiddenSubscriberCount") else _int(st.get("subscriberCount")),

@@ -173,18 +173,23 @@
     </div>
     <form class="card analytics-form" id="analytics-form">
       <div class="url-row">
-        <input type="text" inputmode="url" autocomplete="off" id="a-url" spellcheck="false" placeholder="https://www.youtube.com/@channel  ·  https://www.tiktok.com/@creator  ·  https://www.instagram.com/name  ·  https://www.reddit.com/r/sub">
+        <input type="text" inputmode="url" autocomplete="off" id="a-url" spellcheck="false" aria-describedby="a-site" placeholder="https://www.youtube.com/@channel  ·  https://www.tiktok.com/@creator  ·  https://www.instagram.com/name  ·  https://www.reddit.com/r/sub">
         <button type="submit" class="btn primary">Analyze</button>
       </div>
+      <!-- The site of the pasted link; only the options for that site show (app.js analyticsSite) -->
+      <div class="site-line" id="a-site"></div>
       <div class="options" style="margin-top:0">
         <label class="field">Posts to scan
           <select id="a-limit"><option>12</option><option>30</option><option selected>50</option><option>100</option><option>200</option><option>500</option></select>
         </label>
-        <label class="field" title="YouTube channels only. Auto uses the tab in your link (…/@name/shorts), otherwise Videos.">YouTube tab
+        <label class="field" data-site="youtube" hidden title="YouTube channels only. Auto uses the tab in your link (…/@name/shorts), otherwise Videos.">YouTube tab
           <select id="a-tab"><option value="" selected>Auto (from link)</option><option value="videos">Videos</option><option value="shorts">Shorts</option><option value="streams">Live</option></select>
         </label>
-        <label class="check" title="YouTube channels: open each video (the newest 100 at most) for exact likes, comments and dates (slower)."><input type="checkbox" id="a-deep"> Deep scan (YouTube likes &amp; comments)</label>
-        <label class="field" title="Subreddits and Reddit users. Auto uses the sort in your link, otherwise New for users and Top for subreddits.">Reddit
+        <span class="check-hint" data-site="youtube" hidden>
+          <label class="check"><input type="checkbox" id="a-deep" aria-describedby="a-deep-hint"> Deep scan (YouTube likes &amp; comments)</label>
+          <span class="hint" id="a-deep-hint">Opens each video (up to 100) for exact likes, comments and dates. Slower.</span>
+        </span>
+        <label class="field" data-site="reddit" hidden title="Subreddits and Reddit users. Auto uses the sort in your link, otherwise New for users and Top for subreddits.">Reddit
           <select id="a-rsort"><option value="" selected>Auto</option><option value="top">Top</option><option value="hot">Hot</option><option value="new">New</option></select>
           <select id="a-rtime"><option value="week">past week</option><option value="month" selected>past month</option><option value="year">past year</option><option value="all">all time</option></select>
         </label>

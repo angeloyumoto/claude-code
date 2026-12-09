@@ -85,10 +85,21 @@ Jobs run in the background, so you can switch tabs while they work.
 - **Always use AI** ignores the platform's captions (useful when auto-captions are poor).
 - **Files from your computer**: click **Choose audio or video files** or drag them onto the box. They're
   transcribed with AI.
+- **What next**: a finished transcript has **Describe** (adds the video to the Describe video tab), **Download**
+  (starts at once) and **Channel numbers** (**Profile numbers** on TikTok and Instagram), which opens the
+  channel in Analytics with every video and its outliers.
+- **From Analytics**: transcripts you start there show how the video did, like *7.7× the median* on the card,
+  and the .txt file has a line like *293,424 views · 7.7× the channel's median · Sep 7, 2026* near the top,
+  under the title, the link and the video's details.
+- Pasted a channel or profile link by mistake? Its card offers **Open in Analytics**.
 
 ### Describe video
 
 Paste up to 10 links, or choose (or drag in) video files from your computer, then press **Describe**.
+Videos sent here from another tab (**Describe selected** in Analytics, **Describe** on a transcript or a
+download) are added to the box, and nothing starts until you press **Describe**: check the AI and the detail
+first, since a description can cost money. A finished description of a link also has
+**Download** and **Channel numbers** (**Profile numbers** on TikTok and Instagram) buttons.
 You get the whole video written out as a timeline of moments. Each moment has its start and end time and:
 
 | | |
@@ -139,22 +150,45 @@ shot list and the A/V script also have download buttons on the result.
 - Tick **Allow whole playlists / profiles** to download several videos from a playlist, channel or
   TikTok profile link.
 - Files go to `Downloads/Social Toolkit` unless you change it in Settings.
+- A finished video has **Get transcript** and **Describe** buttons.
 
 ### Analytics
 
 Paste either:
 
-- **A video or post link** to see its views, likes, comments, shares and saves (whatever the platform shows).
+- **A video or post link** to see its views, likes, comments, shares and saves (whatever the platform shows),
+  with **Get transcript**, **Describe** and **Download** buttons.
 - **A channel, profile or subreddit link** to compare its posts:
   followers, average and median views, average engagement, posts per week, and **outliers**
   (posts with at least twice the median views). The chart shows every post from oldest to newest;
-  outliers are in blue. Hover or use the arrow keys to read each bar, click to open the post.
+  outliers are in blue, and the three biggest have a label over their bar: how many times the median they got
+  (*7.7×*). Hover or use the arrow keys to read each bar, click to open the post.
 
-The table under the chart can be sorted by any column. Tick posts (or click **Select outliers**) and then:
+Under the box the app says which site the link is from (*YouTube link*) and shows only that site's options:
+the **YouTube tab** and **Deep scan** for YouTube (Deep scan opens each video, up to 100, for exact likes,
+comments and dates; slower), **Top/Hot/New** and the time range for Reddit.
 
-- **Transcribe selected** sends them to the Transcripts tab. Handy for studying what made a video take off.
-- **Download selected** sends them to the Download tab.
+The **Outliers** tile comes first. **Select them** ticks the outliers in the table, ready for the buttons below.
+
+The table under the chart can be sorted by any column; **vs. median** (how many times the median a post got)
+comes right after the date. Tick posts (or click **Select outliers**), then, up to 50 at a time:
+
+- **Transcribe 9 selected** starts their transcripts in the Transcripts tab, each with how the post did
+  (*7.7× the median*). Handy for studying what made a video take off. For Reddit text posts the button is
+  **Get 9 selected posts as text**.
+- **Describe 9 selected** adds the videos to the Describe video tab (up to 10; posts that aren't videos are
+  left out). Check the AI and the detail there, then press **Describe**.
+- **Download 9 selected** starts the downloads in the Download tab.
+- **Copy titles** copies the ticked posts (all of them when none is ticked), one a line: the title, its views,
+  how many times the median it got, the date and the link. Paste it into a doc or a sheet.
 - **CSV** opens in Excel or Google Sheets; **JSON** has every number the app collected.
+
+**NexLev numbers** (YouTube channels, with NexLev connected in Settings, see *Connect NexLev* below): NexLev's
+estimates for the channel, shown under the tiles and marked *NexLev estimate*: monthly revenue from YouTube ads,
+RPM (earned per 1,000 views), its outlier score, whether it's monetized, uploads a month, average video length,
+country, categories and how old the channel is. Each press of the button uses one NexLev channel lookup (Free
+accounts get 2 a day); the app never asks by itself. The numbers stay with the analysis, also after a reload,
+and go into its JSON file.
 
 What each platform gives you:
 
@@ -311,6 +345,10 @@ you use NexLev in Claude. Free NexLev accounts get 5 caption lookups a day (Lite
 limits all its tools together per week. When the allowance is used up, the app carries on without NexLev, as it
 did before you connected it.
 
+**NexLev numbers in Analytics.** With NexLev connected, the analysis of a YouTube channel has a **NexLev numbers**
+button: NexLev's estimates of the channel's revenue, RPM and more (see *Analytics* above). Each press uses one
+NexLev channel lookup (Free accounts get 2 a day, besides the caption lookups).
+
 **If NexLev stops accepting the sign-in** (for example after you change your NexLev password), the card says so
 and shows **Connect NexLev again**: press it and sign in on NexLev's page once more.
 
@@ -324,6 +362,7 @@ affected. To connect again, press **Connect NexLev**.
 - **Private numbers.** Watch time, retention, impressions, click-through rate, revenue and audience
   demographics are only visible to the account owner inside YouTube Studio, TikTok Studio or Instagram
   Insights. No outside tool can get these for someone else's account. This app shows everything that's public.
+  (NexLev numbers are NexLev's estimates, not the channel's real earnings.)
 - **Private accounts and deleted posts.**
 - **Facebook pages and profiles** (single Facebook videos and reels work).
 - **Exact numbers on old posts can lag**: platforms round big numbers (e.g. "1.2M") and update counts with a delay.

@@ -1,11 +1,12 @@
 """NexLev in Social Toolkit: sign in once in the browser (the same way Claude connects to NexLev), then the app can
-ask NexLev for things YouTube won't always give the app itself, such as a video's captions.
+ask NexLev for things YouTube won't always give the app itself, such as a video's captions, and for NexLev's own
+estimates of a channel (its earnings, RPM, outlier score...).
 
 Every NexLev lookup counts toward the user's NexLev allowance (shared with their own Claude use of NexLev), so the
-app only ever asks for the tools in ALLOWED_TOOLS, and only when the user has turned that on. The sign-in is kept
-in data/nexlev.json (readable by this computer's user only), next to the API keys in data/settings.json. The page
-never receives it and nothing from it is logged: /api/status and Settings only learn whether NexLev is connected
-and as which account.
+app only ever asks for the tools in ALLOWED_TOOLS, and only when the user has turned that on (captions) or pressed
+the button for it (a channel's numbers). The sign-in is kept in data/nexlev.json (readable by this computer's user
+only), next to the API keys in data/settings.json. The page never receives it and nothing from it is logged:
+/api/status and Settings only learn whether NexLev is connected and as which account.
 
 The sign-in is the standard one for connections like this (OAuth with PKCE and self-registration). The MCP SDK
 does that part. It can't renew a stored sign-in after the app restarts (it doesn't know when the stored one runs
@@ -15,9 +16,11 @@ it kept at sign-in. Tests run against a stand-in NexLev (tests/fake_nexlev.py), 
 
 from __future__ import annotations
 
+import datetime as dt
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -40,11 +43,14 @@ FINISH_WAIT_SECONDS = 30  # how long the page NexLev sends the browser back to w
 CALL_SECONDS = 90  # one lookup, all in
 HTTP_SECONDS = 30  # one request to NexLev
 RENEW_EARLY_SECONDS = 120  # renew the sign-in this long before it runs out
-# Once NexLev says the allowance is used up, the app stops asking for this long: a batch of transcripts would
-# otherwise knock on NexLev's door for every video, to hear the same answer
+# Once NexLev says a tool's allowance is used up, the app stops asking for that tool for this long: a batch of
+# transcripts would otherwise knock on NexLev's door for every video, to hear the same answer. NexLev counts each
+# tool's lookups on their own (on the Free plan, 5 caption lookups but 2 channel lookups a day), so the other tools
+# are still asked.
 ALLOWANCE_REST_SECONDS = 600
-# Once a lookup has waited for NexLev in vain (HTTP_SECONDS or more, then failed), the app stops asking for this long:
-# the lookups waiting their turn would otherwise each wait as long, one after another
+# Once a lookup has waited for NexLev in vain (HTTP_SECONDS or more, then failed), the app stops asking for this long,
+# for every tool (a NexLev that doesn't answer answers no tool): the lookups waiting their turn would otherwise each
+# wait as long, one after another
 NO_ANSWER_REST_SECONDS = 60
 CLIENT_NAME = "Social Toolkit"
 # The scopes NexLev's sign-in offers (its discovery document); with them the app can show which account is connected
@@ -53,7 +59,10 @@ SCOPES = "openid profile email"
 # default: only when YouTube won't give them to the app.
 CAPTION_MODES = ("blocked", "first", "off")
 # Every NexLev tool the app may call. Each call spends the user's NexLev allowance, so nothing else is ever sent.
-ALLOWED_TOOLS = ("get_video_transcript",)
+ALLOWED_TOOLS = ("get_video_transcript", "get_channel_analytics")
+# A YouTube channel's id, the only thing get_channel_analytics is ever sent
+CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
+CHANNEL_TEXT_CHARS = 4000  # the most of NexLev's own text kept with a channel's numbers
 
 CONNECT_AGAIN = "Open Settings > NexLev and press Connect NexLev."
 # NexLev turned down the sign-in the app keeps: the card still says connected (nothing was removed), so the
@@ -89,16 +98,29 @@ class Stopped(NexLevError):
 
 
 class AllowanceUsed(NexLevError):
-    """NexLev's daily or weekly allowance of lookups is used up."""
+    """NexLev's daily or weekly allowance of lookups is used up: for one tool (NexLev counts each tool's lookups on
+    their own), so the message names the channel lookups when those are the ones used up."""
+
+    def __init__(self, tool: str = "get_video_transcript"):
+        channel = tool == "get_channel_analytics"
+        super().__init__(f"You've used up your NexLev {'channel lookups' if channel else 'allowance'} for now.",
+                         f"NexLev allows a set number of {'channel lookups' if channel else 'lookups'} each day and "
+                         "each week, shared with your Claude use of NexLev. Try again later, or check your plan on "
+                         "nexlev.io.")
+
+
+class NotInPlan(NexLevError):
+    """The user's NexLev plan doesn't include the tool."""
 
     def __init__(self):
-        super().__init__("You've used up your NexLev allowance for now.",
-                         "NexLev allows a set number of lookups each day and each week, shared with your Claude use "
-                         "of NexLev. Try again later, or check your plan on nexlev.io.")
+        super().__init__("Your NexLev plan doesn't include this.", "Check your plan on nexlev.io.")
 
 
 class _Refused(Exception):
     """NexLev turned the stored sign-in down and asked for a new one, which can't happen without the user."""
+
+
+TOO_LONG = ("NexLev took too long to answer.", "Try again in a minute.")
 
 
 def _no_answer() -> NexLevError:
@@ -446,8 +468,8 @@ class _SignIn:
 
 _pending: _SignIn | None = None
 _last_error: str | None = None
-_rest_until = 0.0  # no lookups before this time (ALLOWANCE_REST_SECONDS, NO_ANSWER_REST_SECONDS)
-_rest_problem: Callable[[], NexLevError] = AllowanceUsed  # what a lookup asked for in that time hears
+_rest_until = 0.0  # NexLev didn't answer: no lookups of any tool before this time (NO_ANSWER_REST_SECONDS)
+_used_up: dict[str, float] = {}  # tool -> its allowance is used up: none of its lookups before this time
 
 
 def _stop(sign_in: _SignIn | None, reason: str) -> None:
@@ -657,7 +679,7 @@ def _commit(sign_in: _SignIn, storage: _Storage, endpoints: dict | None) -> str:
                     "endpoints": endpoints or old.get("endpoints"),
                 }
                 _write({k: v for k, v in data.items() if v is not None})
-                _rest()  # another account, or a new plan: its allowance is its own
+                _end_rests()  # another account, or a new plan: its allowance is its own
     return data["connection"]
 
 
@@ -813,11 +835,28 @@ def _note_ended() -> None:
         _last_error = "NexLev ended your sign-in. Press Connect NexLev to sign in again."
 
 
-def _rest(seconds: float = 0, problem: Callable[[], NexLevError] = AllowanceUsed) -> None:
-    """Ask NexLev for nothing for this long (0: ask again from now on). A lookup in that time hears problem()."""
-    global _rest_until, _rest_problem
-    _rest_until = time.time() + seconds if seconds else 0.0
-    _rest_problem = problem
+def _rest_every_tool(seconds: float) -> None:
+    """NexLev stopped answering: ask it for nothing, whatever the tool, for this long."""
+    global _rest_until
+    _rest_until = time.time() + seconds
+
+
+def _end_rests() -> None:
+    """Ask NexLev again from now on, for every tool."""
+    global _rest_until
+    _rest_until = 0.0
+    _used_up.clear()
+
+
+def _resting(tool: str) -> NexLevError | None:
+    """Why this tool isn't asked for right now, if it isn't: NexLev didn't answer a moment ago (no tool is asked then),
+    or it said that this tool's allowance is used up."""
+    now = time.time()
+    if now < _rest_until:
+        return _no_answer()
+    if now < _used_up.get(tool, 0.0):
+        return AllowanceUsed(tool)
+    return None
 
 
 def disconnect() -> None:
@@ -827,7 +866,7 @@ def disconnect() -> None:
         _stop(_pending, _STOPPED)
         _pending = None
         _last_error = None
-        _rest()
+        _end_rests()
         with _file_lock:
             try:
                 auth_file().unlink()
@@ -841,6 +880,7 @@ def disconnect() -> None:
 class Answer:
     text: str
     data: Any
+    structured: Any = None  # NexLev's structured part as it came, before data unwrapped it
 
 
 async def _refuse_redirect(url: str) -> None:
@@ -860,15 +900,17 @@ def call(tool: str, arguments: dict, timeout: float = CALL_SECONDS,
         raise NexLevError("Social Toolkit doesn't use that NexLev tool.", None)
     if not _is_connected(_read()):
         raise NeedsSignIn("NexLev isn't connected.", CONNECT_AGAIN)
-    if time.time() < _rest_until:  # NexLev said a moment ago that the allowance is used up (or didn't answer)
-        raise _rest_problem()
+    resting = _resting(tool)
+    if resting:  # NexLev said a moment ago that this tool's allowance is used up (or didn't answer at all)
+        raise resting
     sdk = _sdk()
     while not _call_lock.acquire(timeout=0.25):  # wait for the lookup before this one, but let Cancel work
         if stop and stop():
             raise Stopped("Stopped.")
     try:
-        if time.time() < _rest_until:  # the lookup this one waited for heard so
-            raise _rest_problem()
+        resting = _resting(tool)
+        if resting:  # the lookup this one waited for heard so
+            raise resting
         connection = _read().get("connection")
         began = time.monotonic()
         try:
@@ -876,21 +918,25 @@ def call(tool: str, arguments: dict, timeout: float = CALL_SECONDS,
         except NeedsSignIn:
             _note_turned_down(connection, True)
             raise
-        except NexLevError as problem:
-            if type(problem) is NexLevError and time.monotonic() - began >= HTTP_SECONDS:
-                _rest(NO_ANSWER_REST_SECONDS, _no_answer)  # NexLev stopped answering
+        except NexLevError as failed:
+            if type(failed) is NexLevError and time.monotonic() - began >= HTTP_SECONDS:
+                # NexLev stopped answering. Whatever the failure came as in the end (the SDK may report a request
+                # that waited in vain as a failed one), it says so, as the lookups asked during the rest will.
+                _rest_every_tool(NO_ANSWER_REST_SECONDS)
+                raise NexLevError(*TOO_LONG) from None
             raise
+        text = "\n".join(getattr(part, "text", "") for part in (result.content or []) if getattr(part, "text", None))
+        refusal = _refusal(text, tool) if getattr(result, "is_error", False) else None
+        if isinstance(refusal, AllowanceUsed):  # said before the next lookup in line may ask
+            _used_up[tool] = time.time() + ALLOWANCE_REST_SECONDS
     finally:
         _call_lock.release()
-    text = "\n".join(getattr(part, "text", "") for part in (result.content or []) if getattr(part, "text", None))
-    if getattr(result, "is_error", False):
-        problem = _refusal(text)
-        if isinstance(problem, AllowanceUsed):
-            _rest(ALLOWANCE_REST_SECONDS)
-        _note_turned_down(connection, isinstance(problem, NeedsSignIn))
-        raise problem
+    if refusal is not None:
+        _note_turned_down(connection, isinstance(refusal, NeedsSignIn))
+        raise refusal
     _note_turned_down(connection, False)
-    return Answer(text=text, data=_data_of(getattr(result, "structured_content", None), text))
+    structured = getattr(result, "structured_content", None)
+    return Answer(text=text, data=_data_of(structured, text), structured=structured)
 
 
 def _note_turned_down(connection: str | None, turned_down: bool) -> None:
@@ -988,7 +1034,7 @@ def _call_problem(sdk: dict, cause: BaseException) -> NexLevError:
                            + CONNECT_AGAIN[1:])
     # Before the connection errors: a timeout is one of them (TimeoutError is an OSError)
     if isinstance(cause, (TimeoutError, sdk["httpx2"].TimeoutException)):
-        return NexLevError("NexLev took too long to answer.", "Try again in a minute.")
+        return NexLevError(*TOO_LONG)
     if isinstance(cause, (sdk["httpx2"].TransportError, OSError)):
         return NexLevError("Couldn't reach NexLev.", "Check your internet connection, then try again.")
     if isinstance(cause, sdk["httpx2"].HTTPStatusError):
@@ -1014,26 +1060,33 @@ def _data_of(structured: Any, text: str) -> Any:
 def _json_or_none(text: str) -> Any:
     try:
         return json.loads(text)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):  # RecursionError: nested thousands deep
         return None
 
 
 _NO_TRANSCRIPT = re.compile(r"no (?:transcript|captions|subtitles)|(?:transcript|captions|subtitles)s? "
                             r"(?:is |are )?(?:not available|unavailable|disabled|not found)", re.I)
+_NO_CHANNEL = re.compile(r"channel (?:was |is )?(?:not found|unknown|not available|unavailable)|no (?:such )?channel|"
+                         r"unknown channel|channel (?:does not|doesn't) exist|no (?:data|analytics) (?:found |"
+                         r"available )?for (?:this|the) channel", re.I)
+NO_CHANNEL_NUMBERS = "NexLev has no numbers for this channel."
+NO_CHANNEL_NUMBERS_HINT = "NexLev may not know this channel yet."
 
 
-def _refusal(text: str) -> NexLevError:
+def _refusal(text: str, tool: str = "get_video_transcript") -> NexLevError:
     """NexLev's own refusal, in plain words."""
     low = text.lower()
     if any(word in low for word in ("rate_limited", "rate limit", "quota", "limit reached", "too many requests",
                                     "usage limit", "limit exceeded")):
-        return AllowanceUsed()
+        return AllowanceUsed(tool)
     if "access_denied" in low or "upgrade" in low or "your plan" in low:
-        return NexLevError("Your NexLev plan doesn't include this.", "Check your plan on nexlev.io.")
+        return NotInPlan()
     if "unauthorized" in low or "invalid_token" in low:
         return NeedsSignIn(NOT_ACCEPTED, SIGN_IN_AGAIN)
-    if _NO_TRANSCRIPT.search(text):
+    if tool == "get_video_transcript" and _NO_TRANSCRIPT.search(text):
         return NoCaptions("NexLev has no captions for this video.")
+    if tool == "get_channel_analytics" and _NO_CHANNEL.search(text):
+        return NexLevError(NO_CHANNEL_NUMBERS, NO_CHANNEL_NUMBERS_HINT)
     # Anything else is NexLev's own trouble, in its own words: a programming error, an error number, a check of
     # what the app sent. Those words go to the log for support; the user (and Claude) get a plain sentence.
     reason = re.sub(r"\s+", " ", text).strip()[:500]
@@ -1146,3 +1199,385 @@ def _seconds(value: Any, scale: float = 1) -> float | None:
     except (TypeError, ValueError):
         return None
     return round(number, 3) if number >= 0 else None
+
+
+# --------------------------------------------------------------------------- a channel's numbers
+
+def channel_numbers(channel_id: str, stop: Callable[[], bool] | None = None) -> dict:
+    """NexLev's estimates for one YouTube channel (one of the user's NexLev channel lookups): {"fields": {...},
+    "text": "..."}.
+
+    fields holds what NexLev gave that could be read, under the app's own names and nothing else: monthly_revenue
+    and rpm (US dollars), outlier_score, monetized (true or false), avg_monthly_uploads, avg_video_length_seconds,
+    country, categories (a list of names) and channel_age_days. text is NexLev's own answer as text, at most
+    CHANNEL_TEXT_CHARS long, for the page to show when nothing could be read: NexLev doesn't document its answer, so
+    it's read tolerantly (CHANNEL_FIELDS) and may still change.
+
+    Raises like call(), and NexLevError for an id that isn't a channel's (nothing is asked then) or an empty answer."""
+    if not isinstance(channel_id, str) or not CHANNEL_ID.fullmatch(channel_id):
+        raise NexLevError("NexLev numbers work only for a YouTube channel.", None)
+    answer = call("get_channel_analytics", {"channelId": channel_id}, stop=stop)
+    fields: dict = {}
+    for raw in (answer.structured, answer.text):  # the structured part first, then the text read as JSON
+        data = _unwrapped(raw)
+        fields = channel_fields(data, channel_id) if data is not None else {}
+        if fields:
+            break
+    text = (answer.text or "").strip()
+    if not text and answer.structured not in (None, {}, []):
+        text = json.dumps(answer.structured, ensure_ascii=False)
+    if not fields and not text:
+        raise NexLevError("NexLev sent an empty answer for this channel.", "Try again later.")
+    if not fields:  # for support: what the answer looked like (its names, never its values)
+        applog.note("NexLev's channel numbers couldn't be read. Its answer: " + _shape_of(answer))
+    return {"fields": fields, "text": text[:CHANNEL_TEXT_CHARS]}
+
+
+def _unwrapped(value: Any) -> dict | list | None:
+    """NexLev's answer as an object or a list: text read as JSON, {"result": ...} opened (a few times over)."""
+    for _ in range(4):
+        if isinstance(value, str):
+            value = _json_in(value)
+        elif isinstance(value, dict) and set(value) == {"result"}:
+            value = value["result"]
+        else:
+            break
+    return value if isinstance(value, (dict, list)) and value else None
+
+
+def _json_in(text: str) -> Any:
+    """Text read as JSON: all of it, else from its first { to its last } (a few words around the data, or the data in
+    a code block)."""
+    parsed = _json_or_none(text)
+    if parsed is None:
+        start, end = text.find("{"), text.rfind("}")
+        if 0 <= start < end:
+            parsed = _json_or_none(text[start:end + 1])
+    return parsed
+
+
+def _shape_of(answer: Answer) -> str:
+    for label, raw in (("structured part", answer.structured), ("text", answer.text)):
+        data = _unwrapped(raw)
+        if isinstance(data, dict):
+            return f"{label} with the names " + ", ".join(sorted(str(k)[:40] for k in data)[:40])
+        if isinstance(data, list):
+            return f"{label} with a list of {len(data)}"
+    return f"text only, {len(answer.text or '')} characters"
+
+
+# How the numbers are found. Every key is compared in lower case without spaces, dashes or underscores, so
+# monthlyRevenue, monthly_revenue and "Monthly revenue" are all monthlyrevenue, and a value inside an object counts
+# under the joined keys ({"revenue": {"monthly": 1234}} is revenuemonthly). Before those names only these may come
+# (the objects an answer may keep a channel's numbers in), so a video's date, say, is never taken for the channel's:
+_CONTAINERS = frozenset((
+    "data", "result", "results", "item", "items", "channel", "channels", "channeldata", "channelinfo", "channeldetails",
+    "channelstats", "channelstatistics", "channelmetrics", "channelanalytics", "channeloverview", "analytics",
+    "overview", "summary", "details", "info", "about", "profile", "snippet", "statistics", "stats", "metrics",
+    "keymetrics", "kpis", "performance", "insights", "estimates", "estimated", "monetization", "monetisation",
+    "revenue", "earnings"))
+# ...and after them one of these ({"rpm": {"value": 4.37}})
+_HOLDERS = frozenset(("value", "amount", "usd", "estimate", "estimated", "average", "avg", "mean", "current"))
+# Lists that may hold the channel itself (else a list is a value: the categories, or the channel's videos)
+_LIST_HOLDERS = frozenset(("", "data", "result", "results", "items", "channels", "channel"))
+_MAX_DEPTH = 6
+_MAX_VALUES = 5000
+WEEKS_A_MONTH = 365.25 / 12 / 7
+DATE = "date"  # a name for the channel's start date, not a number of days
+_YOUTUBE_BEGAN = dt.datetime(2005, 2, 14, tzinfo=dt.timezone.utc).timestamp()  # no channel is older
+
+
+def _key(name: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def _values(data: Any, channel_id: str) -> list[tuple[tuple[str, ...], Any]]:
+    """Every value in the answer with the keys that lead to it."""
+    found: list[tuple[tuple[str, ...], Any]] = []
+
+    def walk(node: Any, path: tuple[str, ...]) -> None:
+        if len(found) >= _MAX_VALUES or len(path) > _MAX_DEPTH:
+            return
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(value, path + (_key(key),))
+        elif isinstance(node, list) and (path[-1] if path else "") in _LIST_HOLDERS:
+            entry = _entry_for(node, channel_id)
+            if entry is not None:
+                walk(entry, path)
+        else:
+            found.append((path, node))
+
+    walk(data, ())
+    return found
+
+
+def _entry_for(items: list, channel_id: str) -> dict | None:
+    """In a list of channels, this channel's entry, else the first."""
+    entries = [item for item in items if isinstance(item, dict)]
+    for entry in entries:
+        if any(_key(k) in ("channelid", "id", "ucid", "youtubechannelid") and v == channel_id for k, v in entry.items()):
+            return entry
+    return entries[0] if entries else None
+
+
+def _named(path: tuple[str, ...], name: str, containers: frozenset) -> bool:
+    """Whether the keys to a value end in name, with only containers before it and maybe a holder after it."""
+    for keys in ((path, path[:-1]) if len(path) > 1 and path[-1] in _HOLDERS else (path,)):
+        for i in range(len(keys)):
+            if "".join(keys[i:]) == name and all(key in containers for key in keys[:i]):
+                return True
+    return False
+
+
+def _pick(values: list, names: dict, read: Callable[[Any, Any], Any], containers: frozenset) -> Any:
+    """The first value read() can read among those found under one of names: the likeliest name first (they're in
+    that order), then the one least deep in the answer."""
+    found = []
+    for position, (path, value) in enumerate(values):
+        for rank, name in enumerate(names):
+            if _named(path, name, containers):
+                found.append((rank, len(path), position, name, value))
+                break
+    for *_, name, value in sorted(found, key=lambda entry: entry[:3]):
+        got = read(value, names[name])
+        if got is not None:
+            return got
+    return None
+
+
+# One number in a text, and the word after it: "1,234", "12.5k", "12 min" (commas only between thousands)
+_PART = re.compile(r"\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?![\d,.])\s*([a-z×]*)\s*")
+
+
+def _amount(value: Any, units: dict, signed: bool = False) -> float | None:
+    """A number from NexLev: a number, or text such as "1,234", "12.5", "1.2k" or "12 min 34 s". units: the words
+    that may follow the number, and what each multiplies it by ("": none, also for a plain number)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            number = float(value) * units[""]
+        except OverflowError:
+            return None
+    elif isinstance(value, str) and len(value) <= 60:
+        text = value.strip().lower()
+        sign = 1.0
+        if signed and text[:1] in ("-", "+"):
+            sign, text = (-1.0 if text[0] == "-" else 1.0), text[1:]
+        parts, at = [], 0
+        while at < len(text):
+            part = _PART.match(text, at)
+            if part is None:
+                return None
+            parts.append(part.groups())
+            at = part.end()
+        if not parts or (len(parts) > 1 and not all(unit for _, unit in parts)):  # "12 34" is no number
+            return None
+        if any(unit not in units for _, unit in parts):
+            return None
+        number = sign * sum(float(digits.replace(",", "")) * units[unit] for digits, unit in parts)
+    else:
+        return None
+    if not math.isfinite(number) or (number < 0 and not signed):
+        return None
+    return number
+
+
+def _tidy(number: float | None, places: int = 2) -> int | float | None:
+    if number is None:
+        return None
+    number = round(number, places)
+    return int(number) if number.is_integer() else number
+
+
+_PER_MONTH = re.compile(r"\s*(?:/|per|a)\s*(?:month|mo)\.?$")
+
+
+def _money(value: Any, scale: Any) -> int | float | None:
+    """US dollars: 1234.5, "$1,234", "US$ 12.5K", "1,234 USD", "$1.2K/mo"."""
+    if isinstance(value, str):
+        text = _PER_MONTH.sub("", value.strip().lower())
+        text = re.sub(r"^(?:us\s*)?\$\s*|^usd\s*|\s*(?:usd|dollars?)$", "", text)
+        value = text
+    return _tidy(_amount(value, {"": scale, "k": 1e3, "m": 1e6, "b": 1e9, "mn": 1e6, "bn": 1e9}))
+
+
+def _score(value: Any, scale: Any) -> int | float | None:
+    """2.4, "2.4", "2.4x" (it may be below zero: 0 is a typical channel)."""
+    return _tidy(_amount(value, {"": scale, "x": 1, "×": 1}, signed=True))
+
+
+def _count(value: Any, scale: Any) -> int | float | None:
+    """8.5, "8.5", "8 videos", "8 a month" (scale: 1 a month, WEEKS_A_MONTH for a weekly count)."""
+    if isinstance(value, str):
+        value = _PER_MONTH.sub("", value.strip().lower()) if scale == 1 else value
+    words = dict.fromkeys(("", "video", "videos", "upload", "uploads"), scale)
+    return _tidy(_amount(value, words))
+
+
+_LENGTH_UNITS = {**dict.fromkeys(("s", "sec", "secs", "second", "seconds"), 1),
+                 **dict.fromkeys(("m", "min", "mins", "minute", "minutes"), 60),
+                 **dict.fromkeys(("h", "hr", "hrs", "hour", "hours"), 3600)}
+
+
+def _length(value: Any, scale: Any) -> int | None:
+    """Seconds: 754 (or minutes when the name says so), "12:34", "1:02:03", "PT12M34S", "12 min 34 s"."""
+    if isinstance(value, str):
+        text = value.strip().upper()
+        clock = re.fullmatch(r"(\d+):(\d{1,2})(?::(\d{1,2}))?", text)
+        if clock:
+            parts = [int(part) for part in clock.groups() if part is not None]
+            if any(part > 59 for part in parts[1:]):
+                return None
+            return _tidy(float(parts[0] * 3600 + parts[1] * 60 + parts[2] if len(parts) == 3
+                               else parts[0] * 60 + parts[1]), 0)
+        iso = re.fullmatch(r"PT?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?", text)
+        if iso and any(iso.groups()):
+            hours, minutes, seconds = (float(part or 0) for part in iso.groups())
+            return _tidy(hours * 3600 + minutes * 60 + seconds, 0)
+    return _tidy(_amount(value, {**_LENGTH_UNITS, "": scale}), 0)
+
+
+def _yes_no(value: Any, scale: Any) -> bool | None:
+    """true, 1, "yes", "Monetized", "not monetized"..."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        word = _key(value)
+        if word in ("true", "yes", "y", "1", "monetized", "monetised", "enabled", "active", "on", "eligible"):
+            return True
+        if word in ("false", "no", "n", "0", "notmonetized", "notmonetised", "demonetized", "demonetised",
+                    "unmonetized", "unmonetised", "nonmonetized", "disabled", "inactive", "off", "none",
+                    "noteligible", "notenabled"):
+            return False
+    return None
+
+
+def _place(value: Any, scale: Any) -> str | None:
+    """A country's name or code, as NexLev wrote it."""
+    if isinstance(value, list):
+        value = next((item for item in value if isinstance(item, str) and item.strip()), None)
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    if not text or len(text) > 60 or text.isdigit() or _key(text) in ("unknown", "na", "none", "null", ""):
+        return None
+    return text
+
+
+def _names(value: Any, scale: Any) -> list[str] | None:
+    """Category names: a list of names (or of objects with a name), or names in one text with commas between."""
+    if isinstance(value, str):
+        items: list = re.split(r"\s*[,;|]\s*", value)
+    elif isinstance(value, list):
+        items = value
+    else:
+        return None
+    names: list[str] = []
+    for item in items:
+        if isinstance(item, dict):
+            item = next((v for k, v in item.items() if _key(k) in ("name", "title", "label", "category", "value", "text")
+                         and isinstance(v, str)), None)
+        if not isinstance(item, str):
+            continue
+        text = " ".join(item.split())[:80]
+        if text and not text.isdigit() and text.lower() not in (name.lower() for name in names):
+            names.append(text)
+        if len(names) == 20:
+            break
+    return names or None
+
+
+_AGE_UNITS = {**dict.fromkeys(("d", "day", "days"), 1), **dict.fromkeys(("w", "wk", "wks", "week", "weeks"), 7),
+              **dict.fromkeys(("mo", "mos", "month", "months"), 30.44),
+              **dict.fromkeys(("y", "yr", "yrs", "year", "years"), 365.25)}
+
+
+def _age_days(value: Any, scale: Any) -> int | None:
+    """Days since the channel started: a number of days (or "3 years"), or for the names marked DATE its start date
+    (ISO text, or seconds or milliseconds since 1970)."""
+    oldest = (time.time() - _YOUTUBE_BEGAN) / 86400
+    if scale == DATE:
+        start = _moment(value)
+        days = (time.time() - start) / 86400 if start is not None and start >= _YOUTUBE_BEGAN else None
+        return int(days) if days is not None and 0 <= days <= oldest + 1 else None
+    days = _amount(value, {**_AGE_UNITS, "": scale})
+    return _tidy(days, 0) if days is not None and days <= oldest + 1 else None
+
+
+def _moment(value: Any) -> float | None:
+    """A time as seconds since 1970: ISO text ("2021-03-04", "2021-03-04T10:00:00Z"), or seconds or milliseconds."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str) and re.fullmatch(r"\d{9,13}", value.strip()):
+        value = int(value.strip())
+    try:
+        if isinstance(value, (int, float)):
+            stamp = float(value) / (1000 if value > 1e11 else 1)
+            return stamp if math.isfinite(stamp) else None
+        if not isinstance(value, str) or len(value) > 40:
+            return None
+        moment = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        return (moment if moment.tzinfo else moment.replace(tzinfo=dt.timezone.utc)).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _names_for(*groups: tuple[tuple[str, ...], Any]) -> dict:
+    """{name: what a plain number under it is in}, the likeliest names first."""
+    return {name: unit for names, unit in groups for name in names}
+
+
+# The app's name for each number NexLev may give, how it's read, and the names NexLev may give it, likeliest first
+CHANNEL_FIELDS: tuple[tuple[str, Callable[[Any, Any], Any], dict], ...] = (
+    ("monthly_revenue", _money, _names_for((
+        ("monthlyrevenue", "revenuemonthly", "estimatedmonthlyrevenue", "monthlyrevenueestimate",
+         "estimatedrevenuemonthly", "avgmonthlyrevenue", "averagemonthlyrevenue", "monthlyearnings", "earningsmonthly",
+         "estimatedmonthlyearnings", "monthlyincome", "revenuepermonth", "earningspermonth", "revenuelast30days",
+         "last30daysrevenue"), 1))),
+    ("rpm", _money, _names_for((
+        ("rpm", "estimatedrpm", "rpmestimate", "avgrpm", "averagerpm", "revenuepermille"), 1))),
+    ("outlier_score", _score, _names_for((
+        ("outlierscore", "channeloutlierscore", "avgoutlierscore", "averageoutlierscore"), 1))),
+    ("monetized", _yes_no, _names_for((
+        ("ismonetized", "monetized", "ismonetizationenabled", "monetizationenabled", "monetizationstatus",
+         "monetization", "ismonetised", "monetised", "monetisationstatus", "monetisation"), 1))),
+    ("avg_monthly_uploads", _count, _names_for(
+        (("avgmonthlyuploads", "averagemonthlyuploads", "monthlyuploads", "uploadspermonth", "avguploadspermonth",
+          "averageuploadspermonth", "videospermonth", "avgvideospermonth", "monthlyvideos"), 1),
+        (("uploadsperweek", "avguploadsperweek", "averageuploadsperweek", "weeklyuploads", "videosperweek"),
+         WEEKS_A_MONTH))),
+    ("avg_video_length_seconds", _length, _names_for(
+        (("avgvideolength", "averagevideolength", "avgvideoduration", "averagevideoduration", "avgvideolengthseconds",
+          "avgvideolengthsec", "avgvideolengthinseconds", "avgvideodurationseconds", "avgduration", "averageduration",
+          "avglength", "averagelength"), 1),
+        (("avgvideolengthminutes", "avgvideolengthmins", "avgvideolengthinminutes", "averagevideolengthminutes",
+          "avgvideodurationminutes"), 60))),
+    ("country", _place, _names_for((
+        ("country", "countryname", "channelcountry", "countrycode", "location"), 1))),
+    ("categories", _names, _names_for((
+        ("categories", "category", "channelcategories", "contentcategories", "categoryname", "maincategory",
+         "primarycategory", "niches", "niche"), 1))),
+    ("channel_age_days", _age_days, _names_for(
+        (("dayssincestart", "channelagedays", "channelageindays", "agedays", "ageindays", "dayssincecreation",
+          "dayssincecreated", "dayssincejoined", "dayssincefirstupload", "channelage"), 1),
+        (("createdat", "channelcreatedat", "creationdate", "channelcreationdate", "datecreated", "publishedat",
+          "startdate", "channelstartdate", "joineddate", "joinedat", "created", "channelcreated", "firstuploaddate"),
+         DATE))),
+)
+
+
+def channel_fields(data: Any, channel_id: str = "") -> dict:
+    """The numbers in NexLev's answer about a channel, under the app's names (CHANNEL_FIELDS): only those found and
+    readable, in that order."""
+    values = _values(data, channel_id)
+    containers = _CONTAINERS | {_key(channel_id)} if channel_id else _CONTAINERS
+    fields = {}
+    for name, read, names in CHANNEL_FIELDS:
+        value = _pick(values, names, read, containers)
+        if value is not None:
+            fields[name] = value
+    return fields

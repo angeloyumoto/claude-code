@@ -265,7 +265,8 @@ def _download(job, url: str, workdir: str, lang: str, force_ai: bool) -> dict:
     link = classify(url)
     if link.kind in transcripts.PROFILE_KINDS:
         raise ToolkitError("That's a channel or profile link, not a single video.",
-                           "Paste a link to one video. To pick videos from a channel, use the Analytics tab.")
+                           "Paste a link to one video." + (" To pick videos from a channel, use the Analytics tab."
+                                                           if link.platform in transcripts.ANALYTICS_SITES else ""))
 
     def hook(d):
         job.check_cancel()
