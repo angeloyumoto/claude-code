@@ -464,8 +464,9 @@ ol.steps { margin: 0; padding-left: 22px; color: var(--text-2); font-size: 14px;
 .setup-row.problem a { color: var(--warning-link); }
 .setup-row.problem a.btn { color: var(--text); }
 .setup-wait { color: var(--text-2); font-size: 14px; }
-/* The values always keep at least 9em, so on a narrow phone the labels wrap instead of the values' words
-   being split; a single token too long even for that (a nightly version number) still wraps. */
+/* Side by side, the values always keep at least 9em, so the labels wrap instead of the values' words being split;
+   a single token too long even for that (a nightly version number) still wraps. On a phone each label goes above
+   its value instead (see the 560 px rule below). */
 .status-list { display: grid; grid-template-columns: auto minmax(min(9em, 55%), 1fr); gap: 6px 16px; font-size: 14px; margin: 0; }
 .status-list dt { color: var(--text-2); }
 .status-list dd { margin: 0; display: flex; align-items: flex-start; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
@@ -518,6 +519,15 @@ ol.steps { margin: 0; padding-left: 22px; color: var(--text-2); font-size: 14px;
   .choice-settings { padding-left: 16px; }
   .setup-row { grid-template-columns: 18px minmax(0, 1fr); }
   .setup-row > .btn { grid-column: 2; justify-self: start; margin-top: 4px; }
+}
+
+/* Phones: in "About this computer's setup" each part's name sits above what it says, so the notes get the whole
+   width instead of a narrow column next to the longest name ("Sound labels (Describe video)"). */
+@media (max-width: 560px) {
+  .status-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .status-list dt { margin-top: 10px; }
+  .status-list dt:first-child { margin-top: 0; }
+  .status-list dd { margin-top: 2px; }
 }
 
 /* Narrow phones: a menu's name sits above it, so the chosen option has the whole width and isn't cut off. */

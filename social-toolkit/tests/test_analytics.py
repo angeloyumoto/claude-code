@@ -114,12 +114,41 @@ def test_youtube_api_failure_falls_back_to_scan(monkeypatch, fake_job):
 
     settings.save({"youtube_api_key": "AIzaBADKEY000"})
     monkeypatch.setattr(youtube_api, "fetch_profile",
-                        lambda *a, **k: (_ for _ in ()).throw(ToolkitError("The YouTube API key isn't valid.")))
+                        lambda *a, **k: (_ for _ in ()).throw(ToolkitError("The YouTube API key isn't valid.",
+                                                                           "Check it in Settings > YouTube API key.")))
     monkeypatch.setattr(analytics, "extract", lambda url, extra=None, download=False: {
         "channel": "C", "entries": [{"id": "abcdefghijk", "view_count": 5}, {"id": "abcdefghijl", "view_count": 7}]})
     r = analytics.run(fake_job("https://www.youtube.com/@test"))
-    assert r["notes"][0].startswith("The YouTube API key didn't work")
+    # What went wrong, then how to fix it (the error's hint)
+    assert r["notes"][0] == ("The YouTube API key isn't valid, so the normal scan was used. Check it in Settings > "
+                             "YouTube API key.")
     assert len(r["items"]) == 2
+
+
+@pytest.mark.parametrize("error, note", [
+    # The key itself is fine: the note doesn't blame it, and says what to do
+    (ToolkitError(youtube_api.QUOTA_USED_UP, youtube_api.QUOTA_RESETS),
+     "Your YouTube API key has used up today's free quota, so the normal scan was used. It resets at midnight "
+     "Pacific time."),
+    (ToolkitError(youtube_api.NO_ANSWER, "Check your internet connection, then try again."),
+     "The YouTube API didn't answer in time, so the normal scan was used. Check your internet connection, then try "
+     "again."),
+    (ToolkitError(youtube_api.KEY_BLOCKED, youtube_api.UNBLOCK),
+     "Your YouTube API key's restrictions block this app, so the normal scan was used. In Google Cloud Console (APIs "
+     "& Services > Credentials), open the key, set Application restrictions to None, and under API restrictions "
+     "allow YouTube Data API v3. Changes take a few minutes to work."),
+    (ToolkitError("The YouTube API answered with an error (Odd conflict)."),
+     "The YouTube API answered with an error (Odd conflict), so the normal scan was used."),
+])
+def test_the_youtube_api_note_says_what_went_wrong_and_the_fix(monkeypatch, fake_job, error, note):
+    from toolkit import settings
+
+    settings.save({"youtube_api_key": "AIzaMADEUPKEY01"})
+    monkeypatch.setattr(youtube_api, "fetch_profile", lambda *a, **k: (_ for _ in ()).throw(error))
+    monkeypatch.setattr(analytics, "extract", lambda url, extra=None, download=False: {
+        "channel": "C", "entries": [{"id": "abcdefghijk", "view_count": 5}]})
+    r = analytics.run(fake_job("https://www.youtube.com/@test"))
+    assert r["notes"][0] == note
 
 
 def test_tiktok_profile(monkeypatch, fake_job):

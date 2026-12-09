@@ -283,6 +283,8 @@ def status():
         # run.py's rule: the free AI parts don't work with this Python yet, only with local_ai_python or older
         "local_ai_too_new": bool(_quietly(python_rule.too_new, False)),
         "local_ai_python": _quietly(python_rule.ai_python, "3.14"),
+        # How "doesn't work with Python 3.15 ..." ends: "yet", or "on an Intel Mac" where support stopped
+        "local_ai_yet": _quietly(python_rule.yet, "yet"),
         "start_file": _quietly(python_rule.start_file, "the Start file"),
         "model_cached": bool(_quietly(lambda: whisper_engine.model_cached(s["whisper_model"]), False)),
         "engine": s.get("transcribe_engine"),
@@ -371,12 +373,15 @@ def check_key(body: dict):
     """Settings' "Check key" button: ask the company whether a key works, with a request that costs nothing. It
     checks the key typed in the box, or else the saved one (for Claude, also a sign-in with Anthropic's tool).
 
-    Always answers 200 with {ok, message, link, refused}, also for a refused key. ok means the key works and nothing
-    needs fixing: a limit that passes by itself counts as ok, a missing credit doesn't. refused means the company
-    turned the key itself down (for Claude without a key, the sign-in), so it won't work until it's pasted again;
-    an answer that says nothing about the key (no internet, the company in trouble) isn't. The message is a whole
-    sentence for the page to show as it is. The key is never part of the answer, nor of the log: nothing here is
-    logged, and no error's own text is passed on (a web address in one can hold the key).
+    Always answers 200 with {ok, message, link, refused, blocked, accepted}, also for a refused key. ok means the key
+    works and nothing needs fixing: a limit that passes by itself counts as ok, a missing credit doesn't. refused
+    means the company turned the key itself down (for Claude without a key, the sign-in), so it won't work until
+    it's pasted again; blocked (with refused) means Google knows the YouTube key, but the key's own restrictions keep
+    this app out, so it won't work until they're changed. An answer that says nothing about the key (no internet,
+    the company in trouble) is neither. accepted means the company took the key itself, even if something else needs
+    fixing ("The key works, but ..."): what was found out about the key before no longer counts. The message is a
+    whole sentence for the page to show as it is. The key is never part of the answer, nor of the log: nothing here
+    is logged, and no error's own text is passed on (a web address in one can hold the key).
     """
     which = body.get("which")
     if not isinstance(which, str) or which not in KEY_SETTINGS:
@@ -397,9 +402,15 @@ def check_key(body: dict):
                                "a minute.")
 
 
-def _checked(ok: bool, message: str, link: tuple[str, str] | None = None, refused: bool = False) -> dict:
+def _checked(ok: bool, message: str, link: tuple[str, str] | None = None, refused: bool = False,
+             blocked: bool = False, accepted: bool | None = None) -> dict:
     return {"ok": ok, "message": message, "link": {"text": link[0], "url": link[1]} if link else None,
-            "refused": refused}
+            "refused": refused or blocked, "blocked": blocked, "accepted": ok if accepted is None else accepted}
+
+
+def _works_but(message: str, link: tuple[str, str] | None = None) -> dict:
+    """The key itself works, but something else needs fixing first (the model name, the credit...)."""
+    return _checked(False, message, link, accepted=True)
 
 
 def _refused(which: str) -> dict:
@@ -459,11 +470,14 @@ def _check_with_requests(which: str, key: str) -> dict:
         if problem == "quota":  # counted against the key: it works
             return _checked(True, f"The key works. {youtube_api.QUOTA_USED_UP} {youtube_api.QUOTA_RESETS}")
         if problem == "off":
-            return _checked(False, f"{youtube_api.API_OFF} {youtube_api.TURN_API_ON}", YOUTUBE_API_PAGE)
+            return _works_but(f"{youtube_api.API_OFF} {youtube_api.TURN_API_ON}", YOUTUBE_API_PAGE)
+        if problem == "blocked":  # pasting it again can't help: its restrictions must change
+            return _checked(False, f"Google knows this key, but its restrictions block this app. "
+                                   f"{youtube_api.UNBLOCK}", KEY_PAGES[which], blocked=True)
         if problem == "key" or code in (400, 401, 403):
             return _refused(which)
     if which == "gemini" and code == 404:
-        return _checked(False, f"The key works, but Google has no model called \"{model}\". Check the model name.")
+        return _works_but(f"The key works, but Google has no model called \"{model}\". Check the model name.")
     if which == "gemini" and code == 400 and "location is not supported" in text:
         return _checked(False, "Google doesn't offer Gemini in your country or region.")
     if which == "openai" and code in (401, 403) and ("insufficient permissions" in text or "missing scopes" in text):
@@ -473,8 +487,8 @@ def _check_with_requests(which: str, key: str) -> dict:
     if which == "openai" and code == 403 and ("country" in text or "region" in text or "territory" in text):
         return _checked(False, "OpenAI doesn't offer its service in your country or region.")
     if which == "openai" and code == 429 and "insufficient_quota" in text:
-        return _checked(False, "The key works, but your OpenAI account has no credit left. Add some at "
-                               "platform.openai.com (Billing), then check again.")
+        return _works_but("The key works, but your OpenAI account has no credit left. Add some at "
+                          "platform.openai.com (Billing), then check again.")
     if code in (401, 403) or (which == "gemini" and code == 400 and ("api_key" in text or "api key" in text)):
         return _refused(which)
     if code == 429:
@@ -509,13 +523,13 @@ def _check_claude(key: str) -> dict:
     except anthropic.AuthenticationError:
         return _checked(False, turned_down, KEY_PAGES["claude"], refused=True)
     except (anthropic.PermissionDeniedError, anthropic.NotFoundError):
-        return _checked(False, f"The key works, but it can't use {provider.label}. Pick another Claude model.")
+        return _works_but(f"The key works, but it can't use {provider.label}. Pick another Claude model.")
     except anthropic.RateLimitError:
         return _limit(company)
     except anthropic.APIStatusError as exc:
         if exc.status_code == 402 or getattr(exc, "type", None) == "billing_error":
-            return _checked(False, "The key works, but your Anthropic account is out of credit. Add some at "
-                                   "platform.claude.com (Billing), then check again.")
+            return _works_but("The key works, but your Anthropic account is out of credit. Add some at "
+                              "platform.claude.com (Billing), then check again.")
         return _trouble(company) if exc.status_code >= 500 else _odd_answer(company, exc.status_code)
     except (anthropic.AnthropicError, TypeError):  # a sign-in that can't be read or renewed
         return _checked(False, turned_down, KEY_PAGES["claude"], refused=True)

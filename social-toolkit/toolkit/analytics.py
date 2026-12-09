@@ -306,7 +306,9 @@ def youtube_profile(job, link, opts, limit) -> dict:
         except JobCancelled:
             raise
         except ToolkitError as exc:
-            notes.append(f"The YouTube API key didn't work ({exc}), so the normal scan was used.")
+            # What went wrong first (the key itself is often fine: no internet, today's quota used up...), then
+            # how to fix it, which the error's hint says.
+            notes.append(f"{str(exc).rstrip('.')}, so the normal scan was used." + (f" {exc.hint}" if exc.hint else ""))
 
     def load(tab):
         url = youtube_channel_tab_url(link.url, tab) if link.kind == "channel" else link.url

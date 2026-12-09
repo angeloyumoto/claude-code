@@ -51,6 +51,11 @@ def js_const_block(name: str) -> str:
     return js[start:js.index(";\n", start) + 2]
 
 
+def key_notes() -> str:
+    """keyRefused and keyBlocked, with what they read the notes with (each test sets refusedKeys)."""
+    return "\n".join(map(js_function, ("refusedNote", "keyRefused", "keyBlocked")))
+
+
 def run_js(code: str, data):
     """Runs `code` in Node.js: its main(data) gets `data` and returns what is checked."""
     script = code + "\nconst data = JSON.parse(require('fs').readFileSync(0, 'utf8'));\n" \
@@ -146,13 +151,13 @@ def test_the_restart_help_names_the_start_file():
 
 
 # What transcriberState needs from app.js, besides the status and the settings
-TRANSCRIBER_CONSTS = ("ENGINE_KEYS", "ENGINE_NAMES", "tooNew", "transcribeEngine", "keyEnd")
+TRANSCRIBER_CONSTS = ("ENGINE_KEYS", "ENGINE_NAMES", "tooNew", "transcribeEngine", "keyEnd", "pyYet")
 
 
 @needs_node
 def test_the_header_warns_about_what_stops_the_app_working():
     code = "\n".join(["let STATUS = null, SETTINGS = null, refusedKeys = {};", *map(js_const, TRANSCRIBER_CONSTS),
-                      js_function("keyRefused"), js_function("transcriberState"), js_function("setupProblems"),
+                      key_notes(), js_function("transcriberState"), js_function("setupProblems"),
                       "function main(list) { return list.map(([st, s, refused]) => { STATUS = st; SETTINGS = s; "
                       "refusedKeys = refused || {}; return setupProblems(); }); }"])
     ready = {"folder_ok": True, "ffmpeg": True, "local_ai": True, "engine": "local"}
@@ -184,7 +189,7 @@ def test_the_header_warns_about_what_stops_the_app_working():
 @needs_node
 def test_why_ai_transcription_cant_run():
     code = "\n".join(["let STATUS = null, SETTINGS = null, refusedKeys = {};", *map(js_const, TRANSCRIBER_CONSTS),
-                      js_function("keyRefused"), js_function("transcriberState"),
+                      key_notes(), js_function("transcriberState"),
                       "function main(list) { return list.map(([st, s, refused]) => { STATUS = st; SETTINGS = s; "
                       "refusedKeys = refused || {}; return transcriberState(); }); }"])
     cases = [
@@ -312,7 +317,8 @@ def test_every_control_in_settings_saves_itself():
     assert controls == set(fields) | set(keys) | {"#s-download-dir", "#s-cookie-file"}
     js = read("app.js")
     assert "saveChoice('vprovider', 'describe_provider'" in js and "saveChoice('engine', 'transcribe_engine'" in js
-    assert "for (const [sel, body] of Object.entries(AUTO_SAVE)) $(sel).addEventListener('change'" in js
+    assert "for (const [sel, body] of Object.entries(AUTO_SAVE)) {" in js
+    assert "el.addEventListener('change', () => autoSave(el, body()));" in js
 
 
 def test_saves_go_one_at_a_time():
@@ -402,7 +408,8 @@ def test_the_page_names_the_keys_as_the_server_does():
 def test_check_key_answers_the_page_without_the_network(client, no_network):
     r = client.post("/api/check-key", json={"which": "groq"}, headers=H)
     assert r.status_code == 200
-    assert r.json() == {"ok": False, "message": "Paste a key first.", "link": None, "refused": False}
+    assert r.json() == {"ok": False, "message": "Paste a key first.", "link": None, "refused": False, "blocked": False,
+                        "accepted": False}
     assert client.post("/api/check-key", json={"which": "nope"}, headers=H).status_code == 400
 
 
@@ -471,7 +478,7 @@ def test_whats_set_up_says_how_to_fix_a_python_thats_too_new():
                  "href: 'https://www.python.org/downloads/', target: '_blank', rel: 'noopener noreferrer' }, "
                  "'Open python.org'",
                  "`, then close the black window and start the app again with ${startFile()}: it switches over by itself.`",
-                 "the free AI transcriber doesn't work with ${py} yet."):
+                 "the free AI transcriber doesn't work with ${py} ${pyYet()}."):
         assert text in setup, text
     assert "replaceKids($('#s-setup-list'), [...problems, ...rows]);" in setup  # problems first
     assert "ICONS = { ok: 'check', warn: 'alert', problem: 'alert', opt: 'circle', info: 'info' }" in setup
@@ -539,7 +546,7 @@ def test_the_transcripts_tab_warns_only_when_ai_transcription_cant_run():
     assert '<p class="ai-note small" id="t-ai-note"></p>' in read("index.html")
     note = js_function("tAiNote")
     for text in ("\"Videos without captions (most TikToks, Reels and Reddit videos) can't be transcribed: \"",
-                 "`the free AI transcriber doesn't work with ${py} yet. Use a free Groq key instead. `",
+                 "`the free AI transcriber doesn't work with ${py} ${pyYet()}. Use a free Groq key instead. `",
                  "noteLink('Set up Groq', setUpGroq)",
                  "\"Videos without captions can't be transcribed yet: \") + \"the free AI transcriber isn't installed. \"",
                  "noteLink('How to fix', () => goToSetting({ card: '#s-setup' }))",
@@ -555,8 +562,8 @@ def test_the_transcripts_tab_warns_only_when_ai_transcription_cant_run():
 def test_the_describe_tab_points_to_the_free_options():
     note = js_function("aiNote")
     assert ("parts = ['Claude needs a key, paid per use. ', noteLink('Add a Claude key', () => openKeySettings('claude')), "
-            "'. Want it free? ',\n          noteLink('Use Gemini', useGemini), ' (free key from Google), or pick No AI for "
-            "frames and the transcript only.'];") in note
+            "'. Want it free? ',\n          noteLink('Use Gemini', useGemini), s.gemini_api_key_set ? ' (its key is saved)' "
+            ": ' (free key from Google)',\n          ', or pick No AI for frames and the transcript only.'];") in note
     labels = js_function("providerLabels")
     assert ("`${o.dataset.label} (${aiReady(o.value) ? 'ready' : aiKeyRefused(o.value) ? 'key not accepted' "
             ": 'needs a key'})`") in labels
@@ -727,12 +734,12 @@ def setup_rows(cases: list) -> list:
     code = "\n".join([
         FAKE_DOM, js_function("h"),
         "let STATUS = null, SETTINGS = null, refusedKeys = {}, list = [], went = [];",
-        *map(js_const, ("pyVersion", "pyNeeded", "startFile", "tooNew", "transcribeEngine", "AI_KEYS", "AI_NAMES",
-                        "AI_COMPANIES", "aiKeyRefused", "KEY_INPUT", "ENGINE_KEYS", "ENGINE_NAMES",
+        *map(js_const, ("pyVersion", "pyNeeded", "pyYet", "startFile", "tooNew", "transcribeEngine", "AI_KEYS",
+                        "AI_NAMES", "AI_COMPANIES", "aiKeyRefused", "KEY_INPUT", "ENGINE_KEYS", "ENGINE_NAMES",
                         "ENGINE_KEY_SETTING", "keyEnd", "lockedOnWindows")),
         js_const_block("claudeReady"),
-        *map(js_function, ("fileSafe", "startAgain", "folderProblemText", "transcriberState", "aiReady", "keyRefused",
-                           "renderSetup")),
+        *map(js_function, ("fileSafe", "startAgain", "folderProblemText", "transcriberState", "aiReady", "refusedNote",
+                           "keyRefused", "keyBlocked", "renderSetup")),
         "const $ = sel => ({ click() {} });",
         "function replaceKids(el, kids) { list = kids; }",
         "function goToSetting(where) { went.push(where); return Promise.resolve(); }",
@@ -752,7 +759,7 @@ def setup_rows(cases: list) -> list:
                 buttons: buttons.map(b => {
                   went = [];
                   if (b.on.click) b.on.click();
-                  return [b.textContent, b.className, went[0] ?? null];
+                  return [b.textContent, b.className, went[0] ?? b.attrs.href ?? null];  // a link: where it goes
                 }),
               };
             });
@@ -834,6 +841,55 @@ def test_whats_set_up_shows_keys_their_company_turned_down():
 
 
 @needs_node
+def test_whats_set_up_says_how_to_unblock_a_youtube_key():
+    """Google knows the key, but its restrictions keep the app out: pasting it again can't help. The row says what to
+    change in Google Cloud Console, links to it, and its button checks the key again."""
+    youtube = {**CLAUDE, "youtube_api_key_set": True, "youtube_api_key_hint": "…yt12"}
+    got = setup_rows([[READY, youtube, {"youtube_api_key": {"end": "…yt12", "why": "blocked"}}],
+                      [READY, youtube, {"youtube_api_key": {"end": "…old1", "why": "blocked"}}],  # another key
+                      [READY, youtube, {"youtube_api_key": {"end": "…yt12", "why": "refused"}}]])
+    assert got[0]["Exact YouTube channel numbers"] == {
+        "kind": "warn", "name": "Exact YouTube channel numbers", "nowrap": [],
+        "state": "Google knows your YouTube key, but its restrictions block this app.",
+        "fixes": ["In Google Cloud Console (APIs & Services > Credentials), open the key, set Application restrictions "
+                  "to None, and under API restrictions allow YouTube Data API v3. Open Google Cloud Console Changes "
+                  "take a few minutes to work, then press Check key."],
+        "buttons": [["Open Google Cloud Console", "btn small", "https://console.cloud.google.com/apis/credentials"],
+                    ["Check key", "btn small", {"card": "#s-youtube", "focus": "#s-youtube-key"}]]}
+    assert got[1]["Exact YouTube channel numbers"]["state"] == "YouTube key saved."
+    assert got[2]["Exact YouTube channel numbers"]["state"] == "Google didn't accept your YouTube key. Paste it again."
+    setup = js_function("renderSetup")
+    assert "await goToSetting(youtube);\n        $('[data-check=\"youtube_api_key\"]').click();" in setup
+    assert "href: 'https://console.cloud.google.com/apis/credentials', target: '_blank', rel: 'noopener noreferrer' }" \
+        in setup
+
+
+@needs_node
+def test_on_an_intel_mac_the_page_doesnt_say_yet():
+    """Packages for the AI parts stopped at Python 3.13 on Intel Macs: waiting won't help there, so the page says
+    "doesn't work with Python 3.14 on an Intel Mac", as the status sends it, and "yet" elsewhere or from an older app."""
+    code = "\n".join(["let STATUS = null;", js_const("pyYet"),
+                      "function main(cases) { return cases.map(st => { STATUS = st; return pyYet(); }); }"])
+    assert run_js(code, [{"local_ai_yet": "on an Intel Mac"}, {"local_ai_yet": "yet"}, {}, None,
+                         {"local_ai_yet": ""}, {"local_ai_yet": 5}]) == [
+        "on an Intel Mac", "yet", "yet", "yet", "yet", "yet"]
+    intel = {**READY, "platform": "darwin", "start_file": "Start-Mac", "python": "3.14.0", "local_ai": False,
+             "local_ai_too_new": True, "local_ai_python": "3.13", "local_ai_yet": "on an Intel Mac", "ocr": False,
+             "sounds": False}
+    got = setup_rows([[intel, CLAUDE], [{**intel, "local_ai_yet": "yet", "local_ai_python": "3.14"}, CLAUDE]])
+    rows = got[0]
+    assert rows[NO_CAPTIONS]["state"].startswith(
+        "Not ready: the free AI transcriber doesn't work with Python 3.14 on an Intel Mac. YouTube captions still work")
+    assert rows[NO_CAPTIONS]["fixes"][1] == ("Or install Python 3.13 from python.org Open python.org, then close the "
+                                             "black window and start the app again with Start-Mac: it switches over "
+                                             "by itself.")
+    assert rows["On-screen text reader and sound labels"]["state"].startswith(
+        "Not installed: they don't work with Python 3.14 on an Intel Mac. Describe video still works")
+    assert "doesn't work with Python 3.14 yet." in got[1][NO_CAPTIONS]["state"]
+    assert "${pyYet()}" in js_function("renderStatusList") and "${pyYet()}" in js_function("tAiNote")
+
+
+@needs_node
 def test_whats_set_up_offers_a_claude_key_and_gemini_without_switching():
     no_claude = {**CLAUDE, "anthropic_api_key_set": False}
     got = setup_rows([[READY, no_claude], [READY, {**no_claude, "gemini_api_key_set": True}],
@@ -884,42 +940,167 @@ def test_the_start_file_name_is_kept_on_one_line():
     assert ".nowrap { white-space: nowrap; }" in read("style.css")
     js = read("app.js")
     # Everywhere the Start file is named: the setup list, the About list, errors, notes, keys, fields and toasts
-    for name in ("renderSetup", "renderStatusList", "errorBox", "noteItem", "fieldError", "toast"):
+    for name in ("renderSetup", "renderStatusList", "errorBox", "noteItem", "fieldError", "toast", "showLogin"):
         assert "fileSafe(" in js_function(name), name
     assert js.count("...fileSafe('Not ") == 3  # a key not saved, not removed, a field not saved
     # The About list's value is one span: its line is a flex row, where loose text would split apart
     assert "h('span', null, ...(typeof text === 'string' ? fileSafe(text) : [text]))" in js_function("renderStatusList")
 
 
+def test_check_login_keeps_the_start_file_whole_and_tells_the_header():
+    """The Check login line can name the Start file ("... start the app again with Start-Windows"): kept on one line.
+    A check that finds the app stopped marks the header too, not only the line."""
+    login = js_function("showLogin")
+    assert "$('#s-cookie-summary').replaceChildren(...fileSafe(summary));" in login
+    assert "$('#s-cookie-problem').replaceChildren(...fileSafe(problem));" in login
+    js = read("app.js")
+    check = js[js.index("$('#s-cookie-check').addEventListener('click'"):js.index("$('#s-cookie-upload')")]
+    assert "if (err.offline) setOnline(false);" in check
+
+
+def test_the_about_list_stacks_on_a_phone():
+    """At 390 px the label and its note side by side left the notes a narrow column: they go one under the other."""
+    css = read("style.css")
+    narrow = re.search(r"@media \(max-width: (\d+)px\) \{\s*\.status-list \{ grid-template-columns: minmax\(0, 1fr\); "
+                       r"gap: 0; \}\s*\.status-list dt \{ margin-top: 10px; \}\s*\.status-list dt:first-child "
+                       r"\{ margin-top: 0; \}\s*\.status-list dd \{ margin-top: 2px; \}\s*\}", css)
+    assert narrow and 430 <= int(narrow.group(1)) <= 640
+
+
+def refused_memory() -> str:
+    """app.js's notes about keys turned down, as they are: kept in the browser, and shared by its tabs."""
+    js = read("app.js")
+    return js[js.index("  const REFUSED_STORE = "):js.index("  // The chip next to each key's name")]
+
+
+# Two tabs of the app in one browser: each runs the notes' code on its own, with the same storage. A tab hears what
+# the other one keeps only through a 'storage' event, which the browser sends later (deliver() here).
+TWO_TABS = r"""
+const store = {};
+let throws = false;
+const localStorage = {
+  getItem: k => (k in store ? store[k] : null),
+  setItem: (k, v) => { if (throws) throw new Error('QuotaExceededError'); store[k] = v; },
+};
+function tab() {
+  let SETTINGS = null, drawn = 0, heard = null;
+  const window = { addEventListener: (type, fn) => { if (type === 'storage') heard = fn; } };
+  function drawPill() { drawn++; }
+  function statusViews() { drawn++; }
+  %s
+  return {
+    set settings(s) { SETTINGS = s; },
+    get drawn() { return drawn; },
+    keyRefused, keyBlocked, noteRefused,
+    deliver: key => heard({ key }),
+  };
+}
+"""
+
+
 @needs_node
 def test_a_key_turned_down_is_remembered_until_another_is_saved():
     code = "\n".join([
-        "let SETTINGS = null, STATUS = {}, drawn = 0;",
-        "const store = { 'social-toolkit-refused-keys': JSON.stringify({ groq_api_key: '…gq12' }) };",
-        "const localStorage = { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } };",
-        "function drawPill() { drawn++; }", "function statusViews() { drawn++; }",
-        js_const("REFUSED_STORE"), js_const_block("refusedKeys"), js_const("keyEnd"), js_function("keyRefused"),
-        js_function("noteRefused"),
+        TWO_TABS % refused_memory(),
         """function main() {
           const out = [];
-          SETTINGS = { groq_api_key_set: true, groq_api_key_hint: '…gq12' };
-          out.push(keyRefused('groq_api_key'));  // remembered from before the page was reloaded
-          SETTINGS = { gemini_api_key_set: true, gemini_api_key_hint: '…bad9' };
-          out.push(keyRefused('gemini_api_key'));
-          noteRefused('gemini_api_key', true);
-          out.push(keyRefused('gemini_api_key'), JSON.parse(store[REFUSED_STORE]).gemini_api_key, drawn);
-          SETTINGS = { gemini_api_key_set: true, gemini_api_key_hint: '…1234' };  // another key, saved elsewhere
-          out.push(keyRefused('gemini_api_key'));
-          SETTINGS = { gemini_api_key_set: true, gemini_api_key_hint: '…bad9' };
-          noteRefused('gemini_api_key', false);  // checked again and accepted, saved again, or removed
-          out.push(keyRefused('gemini_api_key'), Object.keys(JSON.parse(store[REFUSED_STORE])));
+          store['social-toolkit-refused-keys'] = JSON.stringify({ groq_api_key: '…gq12' });  // from before
+          const a = tab();
+          a.settings = { groq_api_key_set: true, groq_api_key_hint: '…gq12' };
+          out.push(a.keyRefused('groq_api_key'));  // remembered from before the page was reloaded
+          a.settings = { gemini_api_key_set: true, gemini_api_key_hint: '…bad9' };
+          out.push(a.keyRefused('gemini_api_key'));
+          a.noteRefused('gemini_api_key', true);
+          out.push(a.keyRefused('gemini_api_key'), JSON.parse(store['social-toolkit-refused-keys']).gemini_api_key, a.drawn);
+          a.settings = { gemini_api_key_set: true, gemini_api_key_hint: '…1234' };  // another key, saved elsewhere
+          out.push(a.keyRefused('gemini_api_key'));
+          a.settings = { gemini_api_key_set: true, gemini_api_key_hint: '…bad9' };
+          a.noteRefused('gemini_api_key', false);  // checked again and accepted, saved again, or removed
+          out.push(a.keyRefused('gemini_api_key'), Object.keys(JSON.parse(store['social-toolkit-refused-keys'])));
           return out;
         }""",
     ])
     assert run_js(code, None) == [True, False, True, "…bad9", 2, False, False, ["groq_api_key"]]
-    check = js_function("checkKey")
-    # Only an answer about the saved key counts, and only one that says something about the key itself
-    assert "if (!typed && (r.ok || r.refused === true)) noteRefused(key, r.refused === true);" in check
+
+
+@needs_node
+def test_the_tabs_share_what_was_found_about_the_keys():
+    """Tab A was told Google turned the Gemini key down; tab B, opened later, found it works. A's old note must
+    neither come back when A notes something else, nor stay on A's screen."""
+    code = "\n".join([
+        TWO_TABS % refused_memory(),
+        """function main() {
+          const out = [], gemini = { gemini_api_key_set: true, gemini_api_key_hint: '…4242', youtube_api_key_set: true,
+                                     youtube_api_key_hint: '…yt12' };
+          const a = tab();
+          a.settings = gemini;
+          a.noteRefused('gemini_api_key', true);
+          const b = tab();
+          b.settings = gemini;
+          out.push(b.keyRefused('gemini_api_key'));  // B starts with what A found
+          b.noteRefused('gemini_api_key', false);  // B: "Works: Google accepted this key."
+          // Before A hears of it, A notes something about another key: only that key's note changes
+          a.noteRefused('youtube_api_key', false);
+          out.push(store['social-toolkit-refused-keys']);
+          const drawn = a.drawn;
+          a.deliver('social-toolkit-refused-keys');  // the browser tells A
+          out.push(a.keyRefused('gemini_api_key'), a.drawn > drawn);
+          a.deliver('something-else');  // another app's storage: nothing to do (2 draws for each of the 3 above)
+          out.push(a.drawn);
+          // A YouTube key whose restrictions keep the app out: noted as such, and still not ready
+          a.noteRefused('youtube_api_key', true, 'blocked');
+          out.push(JSON.parse(store['social-toolkit-refused-keys']).youtube_api_key, a.keyRefused('youtube_api_key'),
+                   a.keyBlocked('youtube_api_key'), b.keyBlocked('youtube_api_key'));
+          b.deliver(null);  // the browser's storage for the page was cleared: B reads it again
+          out.push(b.keyBlocked('youtube_api_key'), b.keyBlocked('gemini_api_key'));
+          // A browser that keeps nothing: this tab still knows
+          throws = true;
+          a.noteRefused('gemini_api_key', true);
+          out.push(a.keyRefused('gemini_api_key'), a.keyBlocked('youtube_api_key'));
+          return out;
+        }""",
+    ])
+    assert run_js(code, None) == [
+        True, "{}", False, True, 6,
+        {"end": "…yt12", "why": "blocked"}, True, True, False,
+        True, False,
+        True, True]
+
+
+@needs_node
+def test_check_key_notes_what_the_answer_says_about_the_saved_key():
+    """ok, or "The key works, but ..." (accepted): any mark goes. Refused: marked. Blocked: marked as blocked. An
+    answer that says nothing about the key (no internet), or one about a key typed in the box, changes nothing."""
+    code = "\n".join([
+        "const keyChecks = {}, offlineKeys = new Set(), noted = [], KEY_CHECK = { gemini_api_key: 'gemini' };",
+        "let answer = null;",
+        "const api = { post: async () => answer };",
+        "function noteRefused(...args) { noted.push(args); }",
+        "async function useWorkingAI() { return ''; }",
+        "function checkButtons() {}", "function keyResult() {}", "const icon = () => '', h = () => '';",
+        js_function("checkKey"),
+        """async function main(cases) {
+          const out = [];
+          for (const [r, typed] of cases) {
+            answer = r; noted.length = 0;
+            await checkKey('gemini_api_key', typed);
+            out.push(noted.slice());
+          }
+          return out;
+        }""",
+    ])
+    assert run_js(code, [
+        [{"ok": True, "refused": False, "blocked": False, "accepted": True}, ""],
+        [{"ok": False, "refused": False, "blocked": False, "accepted": True}, ""],  # the key works, but ...
+        [{"ok": False, "refused": True, "blocked": False, "accepted": False}, ""],
+        [{"ok": False, "refused": True, "blocked": True, "accepted": False}, ""],
+        [{"ok": False, "refused": False, "blocked": False, "accepted": False}, ""],  # no internet
+        [{"ok": True, "refused": False}, ""],  # an older app version
+        [{"ok": False, "refused": True, "blocked": False, "accepted": False}, "AQ.typed-in-the-box"],
+    ]) == [
+        [["gemini_api_key", False, "refused"]], [["gemini_api_key", False, "refused"]],
+        [["gemini_api_key", True, "refused"]], [["gemini_api_key", True, "blocked"]], [],
+        [["gemini_api_key", False, "refused"]], []]
     assert "noteRefused(key, false);" in js_function("saveKey")  # another key: what was found no longer counts
     js = read("app.js")
     remove = js[js.index("$$('[data-clear]').forEach("):js.index("// ---- download folder")]
@@ -931,7 +1112,7 @@ def test_a_key_turned_down_isnt_ready_anywhere():
     code = "\n".join([
         "let STATUS = { claude_ready: false }, SETTINGS = null, refusedKeys = {};",
         *map(js_const, ("AI_KEYS", "aiKeyRefused", "keyEnd")), js_const_block("claudeReady"),
-        js_function("aiReady"), js_function("keyRefused"),
+        js_function("aiReady"), key_notes(),
         "function main(cases) { return cases.map(([st, s, refused]) => { STATUS = st; SETTINGS = s; "
         "refusedKeys = refused; return ['claude', 'gemini', 'openai', 'ollama', 'none'].map(p => "
         "[aiReady(p), aiKeyRefused(p)]); }); }",
@@ -946,7 +1127,8 @@ def test_a_key_turned_down_isnt_ready_anywhere():
         [[False, False], [False, False], [False, False], [True, False], [True, False]],  # a sign-in turned down
     ]
     keys_js = js_function("drawKeys")
-    assert "saved ? savedText + ' · not accepted' : 'Sign-in not accepted'" in keys_js
+    assert "const why = keyBlocked(key) ? ' · blocked for this app' : ' · not accepted';" in keys_js
+    assert "saved ? savedText + why : 'Sign-in not accepted'" in keys_js
     assert "chip.classList.toggle('bad', refused);" in keys_js
     css = read("style.css")
     assert ".key-state.bad { color: var(--critical-text); }" in css and ".key-state.bad svg { color: var(--critical); }" in css
@@ -956,25 +1138,39 @@ def test_a_key_turned_down_isnt_ready_anywhere():
     assert "`${name} didn't accept your key. Paste it again. `" in js_function("tAiNote")
 
 
+def describe_switch(*parts: str) -> str:
+    """useWorkingAI with what it reads. `stored` is what the browser keeps about the keys, shared by the app's tabs;
+    refusedKeys is this tab's copy of it."""
+    return "\n".join([
+        "let STATUS = { claude_ready: false }, SETTINGS = null, refusedKeys = {}, stored = {}, keyRowFor = null;",
+        "let saved = [], PAGE = {}, focused = null, notes = 0;",
+        *map(js_const, ("AI_KEYS", "AI_NAMES", "aiKeyRefused", "keyEnd")), js_const_block("claudeReady"),
+        js_function("aiReady"), key_notes(), js_function("useWorkingAI"),
+        "function readRefused() { return stored; }",
+        "const $ = (sel, within) => PAGE[sel] || (within ? null : {});", "const $$ = sel => [];",
+        "function describeRows() {}", "function aiNote() { notes++; }",
+        "async function saveSettings(body) { saved.push(body); SETTINGS = { ...SETTINGS, ...body }; return SETTINGS; }",
+        *parts,
+    ])
+
+
+GEMINI_SAVED = {"gemini_api_key_set": True, "gemini_api_key_hint": "…g1"}
+
+
 @needs_node
 def test_a_working_key_added_in_describe_video_switches_to_its_ai():
-    code = "\n".join([
-        "let STATUS = { claude_ready: false }, SETTINGS = null, refusedKeys = {}, keyRowFor = null, saved = [];",
-        *map(js_const, ("AI_KEYS", "AI_NAMES", "aiKeyRefused", "keyEnd")), js_const_block("claudeReady"),
-        js_function("aiReady"), js_function("keyRefused"), js_function("useWorkingAI"),
-        "const $ = sel => ({});", "const $$ = sel => [];", "function describeRows() {}",
-        "async function saveSettings(body) { saved.push(body); SETTINGS = { ...SETTINGS, ...body }; return SETTINGS; }",
+    code = describe_switch(
         """async function main(cases) {
           const out = [];
-          for (const [s, refused, provider] of cases) {
-            SETTINGS = s; refusedKeys = refused; keyRowFor = provider; saved = [];
+          for (const [s, notes, provider, here] of cases) {
+            SETTINGS = s; stored = notes; refusedKeys = here || notes; keyRowFor = provider; saved = [];
             out.push([await useWorkingAI(provider), saved, keyRowFor]);
           }
           return out;
-        }""",
-    ])
-    gemini = {"gemini_api_key_set": True, "gemini_api_key_hint": "…g1"}
+        }""")
+    gemini = GEMINI_SAVED
     claude = {"anthropic_api_key_set": True, "anthropic_api_key_hint": "…c1"}
+    openai = {"openai_api_key_set": True, "openai_api_key_hint": "…o1"}
     got = run_js(code, [
         [{"describe_provider": "claude", **gemini}, {}, "gemini"],  # Claude has no key: Gemini now
         [{"describe_provider": "claude", **claude, **gemini}, {}, "gemini"],  # Claude can run: it stays
@@ -984,6 +1180,11 @@ def test_a_working_key_added_in_describe_video_switches_to_its_ai():
         [{"describe_provider": "ollama", **gemini}, {}, "gemini"],
         [{"describe_provider": "gemini", **gemini}, {}, "gemini"],
         [{"describe_provider": "claude", **gemini}, {"gemini_api_key": "…g1"}, "gemini"],  # the new key can't run
+        # This tab still has Gemini's key as turned down, but another tab found since that it works: what the
+        # browser keeps counts, so a paid OpenAI key doesn't take over from a free key that works...
+        [{"describe_provider": "gemini", **gemini, **openai}, {}, "openai", {"gemini_api_key": "…g1"}],
+        # ...and the other way round
+        [{"describe_provider": "gemini", **gemini, **openai}, {"gemini_api_key": "…g1"}, "openai", {}],
     ])
     assert got == [
         ["Describe video will use Gemini now.", [{"describe_provider": "gemini"}], None],
@@ -991,6 +1192,8 @@ def test_a_working_key_added_in_describe_video_switches_to_its_ai():
         ["Describe video will use Gemini now.", [{"describe_provider": "gemini"}], None],
         ["Describe video will use Claude now.", [{"describe_provider": "claude"}], None],
         ["", [], "gemini"], ["", [], "gemini"], ["", [], "gemini"], ["", [], "gemini"],
+        ["", [], "openai"],
+        ["Describe video will use OpenAI now.", [{"describe_provider": "openai"}], None],
     ]
     check = js_function("checkKey")
     assert "if (!typed && r.ok && useFor) switched = await useWorkingAI(useFor);" in check
@@ -998,6 +1201,33 @@ def test_a_working_key_added_in_describe_video_switches_to_its_ai():
     # Only for a key added in Describe video's own boxes
     assert "const aiOfBox = (key, el) => (el.closest('#s-describe') && KEY_AI[key]) || null;" in read("app.js")
     assert "checkKey(key, typed, 'Checking…', aiOfBox(key, b));" in read("app.js")
+
+
+@needs_node
+def test_use_gemini_in_the_describe_note_sticks_when_its_key_is_saved():
+    """Claude has no key: "Use Gemini" in the note picks Gemini in the tab's menu and, when Gemini's key is saved,
+    saves it as the default too, so it's still picked after a reload. Without a Gemini key only the menu changes
+    (the note then says how to add one), and an AI picked on purpose in Settings is left alone."""
+    code = describe_switch(
+        js_function("useGemini"),
+        """async function main(cases) {
+          const out = [];
+          for (const s of cases) {
+            SETTINGS = s; stored = {}; refusedKeys = {}; saved = []; focused = null; notes = 0;
+            PAGE = { '#v-provider': { value: 'claude', focus() { focused = '#v-provider'; } }, '#v-ai-note': {} };
+            const said = await useGemini();
+            out.push([PAGE['#v-provider'].value, notes, focused, saved, said]);
+          }
+          return out;
+        }""")
+    assert run_js(code, [{"describe_provider": "claude", **GEMINI_SAVED}, {"describe_provider": "claude"},
+                         {"describe_provider": "none", **GEMINI_SAVED}]) == [
+        ["gemini", 1, "#v-provider", [{"describe_provider": "gemini"}], "Describe video will use Gemini now."],
+        ["gemini", 1, "#v-provider", [], ""],
+        ["gemini", 1, "#v-provider", [], ""]]
+    note = js_function("aiNote")
+    assert "noteLink('Use Gemini', useGemini), s.gemini_api_key_set ? ' (its key is saved)' : ' (free key from Google)'," \
+        in note
 
 
 def test_set_up_gemini_doesnt_change_the_default_before_its_key_works():
@@ -1064,17 +1294,152 @@ def test_a_tall_card_keeps_its_top_in_view():
     assert "center" not in go
 
 
+# The Settings page's pieces that saveWhatWaited works with, as small stand-ins. A save it starts (a box's change,
+# useFolder) works; fieldError just records what the line says (a line it leaves isn't marked "app stopped" any more).
+WAITED = r"""
+let SETTINGS = null, NOW = null, fails = false, fetched = 0, lines = [], calls = [];
+const offlineKeys = new Set(), boxes = {}, bad = {};
+const KEY_FIELDS = { gemini_api_key: ['#s-gemini-key'], openai_api_key: ['#s-openai-key', '#s-openai-key-v'] };
+function makeBox(id, type, value) {
+  const attrs = {};
+  const el = { id, type, value, stopped: null, hasAttribute: a => a in attrs, setAttribute: (a, v) => { attrs[a] = v; },
+               dispatchEvent: e => { calls.push([e.type, id]); lines = lines.filter(l => l.field !== el); } };
+  return boxes['#' + id] = el;
+}
+const folderBox = makeBox('s-download-dir', 'text', '');
+function $(sel, within) {
+  if (within) return within[sel];
+  if (sel === '#tab-settings .field-error[data-offline]') return lines[0] || null;
+  return boxes[sel];
+}
+const $$ = sel => (sel === '#tab-settings .field-error[data-offline]' ? lines.slice() : []);
+const keyFields = key => [{ '.key-result': { classList: { contains: c => c === 'bad' && !!bad[key] } } }];
+function fieldError(el, message = '') { calls.push(['line', el.id, message]); lines = lines.filter(l => l.field !== el); }
+async function fetchSettings() {
+  fetched++;
+  if (fails) throw Object.assign(new Error("The app isn't running."), { offline: true });
+  SETTINGS = NOW;
+  return SETTINGS;
+}
+function drawPill() { calls.push(['drawn']); }
+function statusViews() {}
+function useFolder() { calls.push(['useFolder', folderBox.value]); lines = lines.filter(l => l.field !== folderBox); }
+function folderButton() {}
+function saveKey(key, box) { calls.push(['saveKey', key, box.id]); }
+function keyResult(key, kind, build) { calls.push(['keyResult', key, kind, build().join('')]); }
+const icon = () => '', h = (tag, attrs, ...kids) => kids.join('');
+"""
+
+
+@needs_node
 def test_not_saved_lines_go_once_the_app_is_back():
+    """What couldn't be saved while the app was stopped is saved once it answers again, unless the box was changed
+    since, or another window saved something else meanwhile: that is kept, and the line says so."""
+    code = "\n".join([
+        WAITED, js_const("CHANGED_ELSEWHERE"), js_const("keyEnd"), js_const("stoppedSave"),
+        "let backRun = Promise.resolve();", js_function("backOnline"), js_function("saveWhatWaited"),
+        """async function main(cases) {
+          const out = [];
+          for (const c of cases) {
+            SETTINGS = null; NOW = c.now; fails = !!c.fails; calls = []; lines = []; fetched = 0;
+            offlineKeys.clear();
+            for (const [id, type, value, stopped] of c.lines || []) {
+              const el = id === 's-download-dir' ? folderBox : id ? makeBox(id, type, value) : null;
+              if (el) el.value = value;
+              const line = { field: el, stopped, remove() { calls.push(['removed']); lines = lines.filter(l => l !== line); } };
+              lines.push(line);
+            }
+            for (const [key, value, invalid, stopped, isBad] of c.keys || []) {
+              for (const sel of KEY_FIELDS[key]) makeBox(sel.slice(1), 'password', '');
+              const box = boxes[KEY_FIELDS[key][0]];
+              box.value = value;
+              box.stopped = stopped;
+              if (invalid) box.setAttribute('aria-invalid', 'true');
+              bad[key] = !!isBad;
+              offlineKeys.add(key);
+            }
+            await backOnline();
+            await backOnline(); // asked twice (the status check and a request both found the app back): once is done
+            out.push({ calls, fetched, left: lines.length, keys: [...offlineKeys] });
+          }
+          // What a save that found the app stopped leaves: the setting, what was saved then (unknown before the
+          // settings were read), and the value; nothing for any other failure
+          SETTINGS = { gemini_model: '' };
+          const stopped = Object.assign(new Error('x'), { offline: true });
+          out.push([stoppedSave(stopped, 'gemini_model', 'gemini-2.5-pro'), stoppedSave(new Error('x'), 'gemini_model', 'y')]);
+          SETTINGS = null;
+          out.push(stoppedSave(stopped, 'gemini_model', 'gemini-2.5-pro'));
+          return out;
+        }""",
+    ])
+    model = {"field": "gemini_model", "base": "", "value": "gemini-2.5-pro"}
+    folder = {"field": "download_dir", "base": "/home/me/Downloads", "value": "/home/me/Videos"}
+    key = {"base": "…old1", "value": "AIza-made-up-key-0001"}
+    gemini_now = {"gemini_api_key_set": True, "gemini_api_key_hint": "…old1"}
+    cases = [
+        {"now": {"gemini_model": ""}, "lines": [["s-gemini-model", "text", "gemini-2.5-pro", model]]},
+        {"now": {"gemini_model": "gemini-2.0-flash"}, "lines": [["s-gemini-model", "text", "gemini-2.5-pro", model]]},
+        {"now": {"gemini_model": ""}, "lines": [["s-gemini-model", "text", "gemini-2.5-p", model]]},
+        {"now": {"gemini_model": "gemini-2.5-pro"}, "lines": [["s-gemini-model", "text", "gemini-2.5-pro", model]]},
+        {"now": {"gemini_model": "gemini-2.0-flash"},  # what was saved wasn't known then: what was typed counts
+         "lines": [["s-gemini-model", "text", "gemini-2.5-pro", {"field": "gemini_model", "value": "gemini-2.5-pro"}]]},
+        {"now": {"download_dir": "/home/me/Downloads"}, "lines": [["s-download-dir", "text", "/home/me/Videos", folder]]},
+        {"now": {"download_dir": "/home/me/Downloads"}, "lines": [["s-download-dir", "text", "/home/me/Vid", folder]]},
+        {"now": {"download_dir": "/media/usb"}, "lines": [["s-download-dir", "text", "/home/me/Videos", folder]]},
+        {"now": {"cookies_browser": "chrome"},  # a menu went back to what's saved; a line whose field is gone
+         "lines": [["s-browser", "select-one", "chrome", {"field": "cookies_browser", "base": "chrome", "value": "firefox"}],
+                   [None, None, None, None]]},
+        {"now": gemini_now, "keys": [["gemini_api_key", "AIza-made-up-key-0001", True, key, True]]},
+        {"now": {"gemini_api_key_set": True, "gemini_api_key_hint": "…new2"},
+         "keys": [["gemini_api_key", "AIza-made-up-key-0001", True, key, True]]},
+        {"now": {"gemini_api_key_set": False, "gemini_api_key_hint": ""},
+         "keys": [["gemini_api_key", "AIza-made-up-key-0001", True, key, True]]},
+        {"now": gemini_now, "keys": [["gemini_api_key", "AIza-made-up-key-00012", True, key, True]]},
+        {"now": gemini_now,  # a Remove that found the app stopped: its line goes; no line, nothing to do
+         "keys": [["gemini_api_key", "", False, None, True], ["openai_api_key", "", False, None, False]]},
+        {"now": {"gemini_api_key_set": True, "gemini_api_key_hint": "…new2"},  # the saved key wasn't known then
+         "keys": [["gemini_api_key", "AIza-made-up-key-0001", True, {"value": "AIza-made-up-key-0001"}, True]]},
+        {"fails": True, "now": gemini_now,  # stopped again before the settings could be read: it all waits
+         "lines": [["s-gemini-model", "text", "gemini-2.5-pro", model]],
+         "keys": [["gemini_api_key", "AIza-made-up-key-0001", True, key, True]]},
+    ]
+    got = run_js(code, cases)
+    changed = "it was changed in another window meanwhile. Press Enter to save this instead."
+    done = lambda *calls: {"calls": [["drawn"], *calls], "fetched": 1, "left": 0, "keys": []}  # noqa: E731
+    assert got[:-2] == [
+        done(["change", "s-gemini-model"]),
+        done(["line", "s-gemini-model", changed]),
+        done(["line", "s-gemini-model", "press Enter to save it."]),
+        done(["line", "s-gemini-model", ""]),
+        done(["change", "s-gemini-model"]),
+        done(["useFolder", "/home/me/Videos"]),
+        done(["line", "s-download-dir", ""]),  # half typed since: its "Use this folder" button shows
+        done(["line", "s-download-dir", changed]),
+        done(["line", "s-browser", ""], ["removed"]),
+        done(["saveKey", "gemini_api_key", "s-gemini-key"]),
+        done(["keyResult", "gemini_api_key", "bad", "Not saved: another key was saved in another window meanwhile. "
+                                                    "Press Enter to save this one instead."]),
+        done(["keyResult", "gemini_api_key", "bad", "Not saved: the key was removed in another window meanwhile. "
+                                                    "Press Enter to save this one instead."]),
+        done(["keyResult", "gemini_api_key", "bad", "Not saved: press Enter to save it."]),
+        done(["keyResult", "gemini_api_key", "", ""]),
+        done(["saveKey", "gemini_api_key", "s-gemini-key"]),
+        {"calls": [], "fetched": 2, "left": 1, "keys": ["gemini_api_key"]},
+    ]
+    assert got[-2:] == [[{"field": "gemini_model", "base": "", "value": "gemini-2.5-pro"}, None],
+                        {"field": "gemini_model", "value": "gemini-2.5-pro"}]
     error = js_function("fieldError")
-    assert "line.toggleAttribute('data-offline', !!offline);" in error and "line.field = el;" in error
-    for name in ("autoSave", "saveChoice", "useFolder"):
-        assert "err.message, err.offline);" in js_function(name), name
-    back = js_function("backOnline")
-    assert "$$('#tab-settings .field-error[data-offline]')" in back
-    assert "if (el === folderBox && !folderUse.hidden) useFolder();" in back  # what's still typed is saved now
-    assert "el.dispatchEvent(new Event('change'))" in back and "line.remove();" in back
-    assert "if (typed) saveKey(key, typed);" in back and "keyResult(key, '', () => [])" in back
+    assert "line.toggleAttribute('data-offline', !!stopped);" in error and "line.field = el;" in error
+    assert "line.stopped = stopped || null;" in error
+    assert "fieldError(el, err.message, stoppedSave(err, field, value));" in js_function("autoSave")
+    assert "fieldError(radio, err.message, stoppedSave(err, field, radio.value));" in js_function("saveChoice")
+    assert "fieldError(folderBox, err.message, stoppedSave(err, 'download_dir', value));" in js_function("useFolder")
     assert "if (back) { loadStatus(); backOnline(); }" in js_function("setOnline")
     assert "if (wasStopped) backOnline();" in js_function("loadStatus")
     assert js_function("checkKey").count("offlineKeys.add(key)") == 1
-    assert "offlineKeys.add(key)" in js_function("saveKey")
+    save = js_function("saveKey")
+    assert "offlineKeys.add(key)" in save
+    assert "input.stopped = err.offline ? { base: SETTINGS ? keyEnd(key) : undefined, value } : null;" in save
+    # Enter saves a box that shows "Not saved" even when it wasn't changed since (no change event then)
+    assert ("if (el.type === 'text') el.addEventListener('keydown', e => { if (e.key === 'Enter' && "
+            "el.hasAttribute('aria-invalid')) autoSave(el, body()); });") in read("app.js")

@@ -373,8 +373,8 @@ def _measure_sounds(job, path: str, duration: float | None, notes: list[str]) ->
     tag = sounds.tagger_installed()
     if not tag and python_rule.too_new():  # starting again can't install it: only another Python can
         notes.append(f"Music and sound effects weren't identified: the sound labels don't work with Python "
-                     f"{python_rule.this_version()} yet. To get them, {python_rule.switch_advice()} Silences and "
-                     "sudden loud sounds were still measured.")
+                     f"{python_rule.this_version()} {python_rule.yet()}. To get them, {python_rule.switch_advice()} "
+                     "Silences and sudden loud sounds were still measured.")
     elif not tag:
         notes.append("Music and sound effects weren't identified because the local AI add-on isn't installed "
                      "(restart the app so it can finish installing). Silences and sudden loud sounds were still "
@@ -423,7 +423,7 @@ def _read_on_screen_text(job, frames: list[dict], detail: str, duration: float |
     if not ocr.available():
         if no_ai and python_rule.too_new():  # starting again can't install it: only another Python can
             notes.append(f"On-screen text wasn't read: the text reader doesn't work with Python "
-                         f"{python_rule.this_version()} yet. To get it, {python_rule.switch_advice()}")
+                         f"{python_rule.this_version()} {python_rule.yet()}. To get it, {python_rule.switch_advice()}")
         elif no_ai:
             notes.append("On-screen text wasn't read: the text reader isn't installed on this computer. Running "
                          "the Start file again tries to install it (if it can't, the Start window says why).")

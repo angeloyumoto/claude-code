@@ -17,10 +17,20 @@ import sys
 START_FILE_VERSIONS = ("3.13", "3.12", "3.14", "3.11")
 
 
+def intel_mac() -> bool:
+    return sys.platform == "darwin" and platform.machine() == "x86_64"
+
+
 def ai_python() -> str:
     """The newest Python the AI parts work with: the newest onnxruntime has packages for (December 2026).
     Intel Macs stopped at 3.13."""
-    return "3.13" if sys.platform == "darwin" and platform.machine() == "x86_64" else "3.14"
+    return "3.13" if intel_mac() else "3.14"
+
+
+def yet() -> str:
+    """How "... doesn't work with Python 3.15" ends: "yet" while packages for it may still come, but not on an Intel
+    Mac, where they stopped (see ai_python): waiting won't help there, only an older Python."""
+    return "on an Intel Mac" if intel_mac() else "yet"
 
 
 def as_tuple(version: str) -> tuple:

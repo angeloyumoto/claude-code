@@ -19,6 +19,13 @@ QUOTA_USED_UP = "Your YouTube API key has used up today's free quota."
 QUOTA_RESETS = "It resets at midnight Pacific time."
 API_OFF = "The YouTube Data API v3 isn't switched on for this key."
 TURN_API_ON = "In Google Cloud Console, enable \"YouTube Data API v3\" for the key's project."
+# Google knows the key, but its restrictions (set in Google Cloud Console, which suggests them for a new key) keep
+# this app out: only some websites, IP addresses, phone apps or other APIs may use it. Pasting it again can't help.
+KEY_BLOCKED = "Your YouTube API key's restrictions block this app."
+UNBLOCK = ("In Google Cloud Console (APIs & Services > Credentials), open the key, set Application restrictions to "
+           "None, and under API restrictions allow YouTube Data API v3. Changes take a few minutes to work.")
+BLOCKED_REASONS = ("API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED", "API_KEY_ANDROID_APP_BLOCKED",
+                   "API_KEY_IOS_APP_BLOCKED", "API_KEY_SERVICE_BLOCKED")
 NO_ANSWER = "The YouTube API didn't answer in time."
 UNREACHABLE = "Couldn't reach the YouTube API."
 
@@ -65,20 +72,28 @@ def _get(endpoint: str, params: dict, key: str) -> dict:
     if r.status_code == 200:
         return r.json()
     problem, message = error_kind(r)
+    # Each message says what went wrong (Analytics puts it before ", so the normal scan was used.") and its hint
+    # says how to fix it.
     if problem == "quota":
-        raise ToolkitError(QUOTA_USED_UP, QUOTA_RESETS + " Until then the normal scan is used.")
+        raise ToolkitError(QUOTA_USED_UP, QUOTA_RESETS)
     if problem == "key":
         raise ToolkitError("The YouTube API key isn't valid.", "Check it in Settings > YouTube API key.")
     if problem == "off":
         raise ToolkitError(API_OFF, TURN_API_ON)
+    if problem == "blocked":
+        raise ToolkitError(KEY_BLOCKED, UNBLOCK)
     if r.status_code == 404:
         raise ApiNotFound(f"YouTube API: not found ({message})")
-    raise ToolkitError(f"YouTube API error: {message}")
+    if r.status_code >= 500:
+        raise ToolkitError("The YouTube API is having trouble right now.", "Try again in a few minutes.")
+    # Anything else: Google's own words, in a sentence ("..., so the normal scan was used.")
+    raise ToolkitError(f"The YouTube API answered with an error ({message.rstrip('.')}).")
 
 
 def error_kind(r: requests.Response) -> tuple[str, str]:
     """What an error answer means: "quota" (used up for today), "key" (not valid), "off" (the API isn't switched on
-    for the key's project) or "" (something else), with Google's own message."""
+    for the key's project), "blocked" (the key's restrictions keep this app out) or "" (something else), with
+    Google's own message."""
     try:
         err = r.json().get("error") or {}
     except (ValueError, AttributeError):
@@ -88,13 +103,20 @@ def error_kind(r: requests.Response) -> tuple[str, str]:
     errors = err.get("errors")
     first = errors[0] if isinstance(errors, list) and errors else {}
     reason = first.get("reason", "") if isinstance(first, dict) else ""
+    details = err.get("details")
+    detail_reasons = [d.get("reason") for d in details if isinstance(d, dict)] if isinstance(details, list) else []
     message = str(err.get("message") or f"status {r.status_code}")
     if reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"):
         return "quota", message
-    if reason == "keyInvalid" or "API key not valid" in message:
-        return "key", message
-    if reason in ("accessNotConfigured", "SERVICE_DISABLED") or "has not been used" in message:
+    if reason == "keyInvalid" or "API_KEY_INVALID" in detail_reasons or "API key not valid" in message:
+        return "key", message  # an expired key too ("API key expired. Please renew the API key.")
+    if reason in ("accessNotConfigured", "SERVICE_DISABLED") or "SERVICE_DISABLED" in detail_reasons \
+            or "has not been used" in message:
         return "off", message
+    # "Requests from referer <empty> are blocked.", "... violates this restriction." (an IP address restriction)
+    if any(why in BLOCKED_REASONS for why in detail_reasons) or message.rstrip().endswith("are blocked.") \
+            or "violates this restriction" in message:
+        return "blocked", message
     return "", message
 
 

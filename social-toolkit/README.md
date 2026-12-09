@@ -296,11 +296,13 @@ To start completely fresh, delete the `data` folder (this removes your settings,
   app's `.venv` runs a Python too new for onnxruntime (which the free AI transcriber, the text reader and the
   sound labels need, so they aren't installed), and the Start file would now find one that works (the same
   search: `py -3.13`, `-3.12`, `-3.14`, `-3.11` on Windows, `python3.13`, `python3.12`, `python3.14`,
-  `python3.11` elsewhere), `run.py` ends with exit code 75. The Start file then renames the `.venv` to
-  `.venv-old`, deletes that and makes the `.venv` again. If the rename fails (another window still runs the app
-  from it), nothing is deleted, the app starts as before and the next start tries again.
-  `data/python-switch.json` notes the switch and the `.venv` it came from, so it happens only once for the same
-  too-new Python. `--skip-install` skips it.
+  `python3.11` elsewhere; there only one that can also make the environment, as `import venv, ensurepip`
+  shows: on Debian and Ubuntu that takes the `python3.X-venv` package), `run.py` ends with exit code 75. The Start
+  file then renames the `.venv` to `.venv-old` (or another free name, when an old copy from before couldn't be
+  deleted) and makes the `.venv` again. The old copy is deleted once the new one is made, or put back if making
+  it fails. If the rename fails (a program still uses a file in it), nothing is deleted. Either way the app then
+  starts as before and the next start tries again. `data/python-switch.json` notes the switch and the `.venv` it
+  came from, so it happens only once for the same too-new Python. `--skip-install` skips it.
 - **Check key** asks for something free: Gemini's model, the model lists of OpenAI and Groq, Claude's model
   (a sign-in with `ant auth login` counts too), and YouTube's list of languages (1 unit of the daily quota).
 - The download engine (yt-dlp) is updated from its nightly builds, as yt-dlp recommends, about once a day and

@@ -96,7 +96,7 @@ def _transcribe(path: str, job, translate: bool, progress_range) -> dict:
     if not local_available():
         if python_rule.too_new():  # starting again can't help: it needs an older Python (run.py's rule)
             raise ToolkitError(
-                f"The free AI transcriber doesn't work with Python {python_rule.this_version()} yet.",
+                f"The free AI transcriber doesn't work with Python {python_rule.this_version()} {python_rule.yet()}.",
                 "Quickest fix: use a free Groq key (Settings > AI transcription). Or " + python_rule.switch_advice())
         raise ToolkitError(
             "The free on-computer AI transcriber isn't installed.",

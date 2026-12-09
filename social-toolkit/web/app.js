@@ -517,6 +517,8 @@
   const pyNeeded = () => (STATUS && typeof STATUS.local_ai_python === 'string' && STATUS.local_ai_python) || '3.14';
   const startFile = () => (STATUS && typeof STATUS.start_file === 'string' && STATUS.start_file) || 'the Start file';
   const tooNew = () => !!(STATUS && STATUS.local_ai_too_new);
+  // After "doesn't work with Python 3.15": "yet", or "on an Intel Mac", where they stopped at an older Python.
+  const pyYet = () => (STATUS && typeof STATUS.local_ai_yet === 'string' && STATUS.local_ai_yet) || 'yet';
   function stoppedHelp() {
     const file = startFile();
     const how = file === 'the Start file' ? 'Start it again with the Start file' : file.endsWith('.sh') ? `Run ${file} to start it again` : `Double-click ${file} to start it again`;
@@ -658,7 +660,7 @@
     let text;
     if (st.why === 'too_new') {
       text = (lead || "Videos without captions (most TikToks, Reels and Reddit videos) can't be transcribed: ")
-        + `the free AI transcriber doesn't work with ${py} yet. Use a free Groq key instead. `;
+        + `the free AI transcriber doesn't work with ${py} ${pyYet()}. Use a free Groq key instead. `;
     } else if (st.why === 'not_installed') {
       text = (lead || "Videos without captions can't be transcribed yet: ") + "the free AI transcriber isn't installed. ";
     } else if (st.why === 'refused') {
@@ -983,7 +985,8 @@
       if (!claudeReady()) {
         note.classList.add('warn');
         parts = ['Claude needs a key, paid per use. ', noteLink('Add a Claude key', () => openKeySettings('claude')), '. Want it free? ',
-          noteLink('Use Gemini', useGemini), ' (free key from Google), or pick No AI for frames and the transcript only.'];
+          noteLink('Use Gemini', useGemini), s.gemini_api_key_set ? ' (its key is saved)' : ' (free key from Google)',
+          ', or pick No AI for frames and the transcript only.'];
       } else {
         const share = CLAUDE_PRICE_SHARE[model] ?? 1;
         parts = [`${CLAUDE_NAMES[model] || model}. Rough cost at Standard detail: about ${money(0.3 * share)} for a 1-minute Short and ${money(1 * share)} for a 10-minute video. `
@@ -1006,11 +1009,14 @@
     }
     replaceKids(note, parts);
   }
-  // "Use Gemini" in the note changes this tab's menu (not the saved default); the note then follows it.
+  /* "Use Gemini" in the note changes this tab's menu, and the note follows it. When Gemini's key is saved and the
+     AI saved for Describe video can't run, Gemini is saved as the default too, as after a key that works (see
+     useWorkingAI), so it is still picked after a reload. */
   function useGemini() {
     $('#v-provider').value = 'gemini';
     aiNote();
     ($('a', $('#v-ai-note')) || $('#v-provider')).focus(); // the link that was clicked is gone
+    return useWorkingAI('gemini');
   }
   // The AI menu says which AIs are ready to use. Only the words change: the values stay the same.
   function providerLabels() {
@@ -1727,8 +1733,9 @@
   }
 
   /* "Not saved: …" in red under a field (under its row, or under the list for a choice); no message removes it. A
-     text box keeps what was typed, so it can be fixed. offline: the app had stopped (see backOnline). */
-  function fieldError(el, message = '', offline = false) {
+     text box keeps what was typed, so it can be fixed. stopped: the app had stopped (see backOnline), as { field,
+     base, value }: the setting, what was saved before, and what couldn't be saved. */
+  function fieldError(el, message = '', stopped = null) {
     const anchor = el.closest('.radio-cards, .sub-option, .row') || el;
     let line = anchor.nextElementSibling;
     if (line && !line.classList.contains('field-error')) line = null;
@@ -1736,25 +1743,58 @@
     if (!message) { if (line) line.remove(); return; }
     if (!line) { line = h('p', { class: 'field-error', role: 'alert' }); anchor.after(line); }
     line.field = el;
-    line.toggleAttribute('data-offline', !!offline);
+    line.stopped = stopped || null;
+    line.toggleAttribute('data-offline', !!stopped);
     line.replaceChildren(icon('alert'), h('span', null, ...fileSafe('Not saved: ' + message)));
   }
+  // What a save that found the app stopped leaves for backOnline: the setting, what was saved then, and the value.
+  const stoppedSave = (err, field, value) => (err.offline ? { field, base: SETTINGS ? SETTINGS[field] : undefined, value } : null);
+  const CHANGED_ELSEWHERE = 'it was changed in another window meanwhile. Press Enter to save this instead.';
 
-  /* The app answers again after it had stopped. What couldn't be saved meanwhile and is still typed in its box is
-     saved now; under a menu or a choice (they went back to what's saved) and under a key, the "app has stopped" line
-     goes. */
+  /* The app answers again after it had stopped. What couldn't be saved meanwhile is saved now, if its box still
+     holds what couldn't be saved and the setting is still as it was then: another window (the one the Start file
+     opened, say) may have saved something newer meanwhile, which is kept, and the line says so. A box that was
+     changed since (a download folder half typed, say) is left for the user to save. Under a menu or a choice (they
+     went back to what's saved) and under a key that wasn't typed, the "app has stopped" line goes. One at a time,
+     after reading what's saved now. */
+  let backRun = Promise.resolve();
   function backOnline() {
+    backRun = backRun.then(saveWhatWaited).catch(() => {});
+    return backRun;
+  }
+  async function saveWhatWaited() {
+    if (!$('#tab-settings .field-error[data-offline]') && !offlineKeys.size) return;
+    await fetchSettings(); // if the app has stopped again, everything waits for the next time it answers
+    drawPill();
+    statusViews();
     for (const line of $$('#tab-settings .field-error[data-offline]')) {
-      const el = line.field;
-      if (el === folderBox && !folderUse.hidden) useFolder();
-      else if (el !== folderBox && el && el.type === 'text' && el.hasAttribute('aria-invalid')) el.dispatchEvent(new Event('change'));
-      else { line.remove(); if (el && el.type === 'text') el.removeAttribute('aria-invalid'); }
+      const el = line.field, was = line.stopped || {};
+      if (!el || el.type !== 'text') { if (el) fieldError(el); else line.remove(); continue; }
+      const value = el.value.trim();
+      const saved = SETTINGS && was.field ? SETTINGS[was.field] : undefined;
+      if (saved !== undefined && value === saved) fieldError(el); // saved already (in another window, say)
+      else if (value !== was.value) {
+        // Changed since: saved when the user says so (for the folder, "Use this folder" still shows)
+        if (el === folderBox) fieldError(el); else fieldError(el, 'press Enter to save it.');
+      } else if (was.base !== undefined && saved !== was.base) fieldError(el, CHANGED_ELSEWHERE);
+      else if (el === folderBox) useFolder();
+      else el.dispatchEvent(new Event('change'));
+      if (el === folderBox) folderButton();
     }
     for (const key of [...offlineKeys]) {
       offlineKeys.delete(key);
-      const typed = KEY_FIELDS[key].map(sel => $(sel)).find(box => box.value.trim() && box.hasAttribute('aria-invalid'));
-      if (typed) saveKey(key, typed);
-      else if ($('.key-result', keyFields(key)[0]).classList.contains('bad')) keyResult(key, '', () => []);
+      const box = KEY_FIELDS[key].map(sel => $(sel)).find(b => b.value.trim() && b.hasAttribute('aria-invalid'));
+      if (!box) {
+        if ($('.key-result', keyFields(key)[0]).classList.contains('bad')) keyResult(key, '', () => []);
+        continue;
+      }
+      const was = box.stopped || {};
+      const message = box.value.trim() !== was.value ? 'Not saved: press Enter to save it.'
+        : was.base === undefined || keyEnd(key) === was.base ? ''
+          : SETTINGS[key + '_set'] ? 'Not saved: another key was saved in another window meanwhile. Press Enter to save this one instead.'
+            : 'Not saved: the key was removed in another window meanwhile. Press Enter to save this one instead.';
+      if (message) keyResult(key, 'bad', () => [icon('alert'), h('span', null, message)]);
+      else saveKey(key, box);
     }
   }
 
@@ -1773,12 +1813,19 @@
     '#s-lang': () => ({ transcript_language: $('#s-lang').value }),
     '#s-proxy': () => ({ proxy: $('#s-proxy').value.trim() }),
   };
-  for (const [sel, body] of Object.entries(AUTO_SAVE)) $(sel).addEventListener('change', e => autoSave(e.target, body()));
+  for (const [sel, body] of Object.entries(AUTO_SAVE)) {
+    const el = $(sel);
+    el.addEventListener('change', () => autoSave(el, body()));
+    // Enter saves a box showing "Not saved" even when its text wasn't changed since (no "change" then)
+    if (el.type === 'text') el.addEventListener('keydown', e => { if (e.key === 'Enter' && el.hasAttribute('aria-invalid')) autoSave(el, body()); });
+  }
 
   async function autoSave(el, body) {
     const [field, value] = Object.entries(body)[0];
     const typed = el.type === 'text';
     if (SETTINGS && SETTINGS[field] === value && !el.hasAttribute('aria-invalid')) return; // back to what's saved
+    if (el.saving === value) return; // on its way already (Enter, then leaving the box)
+    el.saving = value;
     try {
       const s = await saveSettings(body, el.closest('.card'));
       fieldError(el);
@@ -1786,14 +1833,14 @@
       if (typed && el.value.trim() === value) el.value = s[field] ?? '';
       if (el.id === 's-ollama-url') loadOllamaModels();
     } catch (err) {
-      fieldError(el, err.message, err.offline);
+      fieldError(el, err.message, stoppedSave(err, field, value));
       // A menu or tick box goes back to what's saved (say Chrome on Windows); a text box keeps what was typed.
       if (!typed && SETTINGS) {
         if (el.type === 'checkbox') el.checked = SETTINGS[field] !== false;
         else el.value = SETTINGS[field] ?? '';
       }
       if (el.id === 's-browser') browserNotes();
-    }
+    } finally { el.saving = undefined; }
   }
 
   /* The AI choices: the settings of the one picked show right under it, and the choice saves at once. If it can't
@@ -1807,7 +1854,7 @@
           await saveSettings({ [field]: radio.value }, radio.closest('.card'));
           fieldError(radio);
         } catch (err) {
-          fieldError(radio, err.message, err.offline);
+          fieldError(radio, err.message, stoppedSave(err, field, radio.value));
           if (SETTINGS) for (const r of $$(`input[name="${name}"]`)) r.checked = r.value === SETTINGS[field];
           redraw();
         }
@@ -1834,21 +1881,51 @@
 
   // ---- keys
   /* Saved keys their company turned down the last time they were checked, each noted with the end of the key it
-     was (for Claude without a key, the sign-in: no end). Such a key is saved but not ready, until it is checked
-     again or another key is saved. Kept in this browser, so a reload still knows. Checks that say nothing about the
-     key (no internet, the company in trouble) change nothing. */
+     was (for Claude without a key, the sign-in: no end). A YouTube key that Google knows but whose own restrictions
+     keep the app out is noted as { end, why: 'blocked' }: pasting it again can't help. Such a key is saved but not
+     ready, until it is checked again or another key is saved. Kept in this browser, so a reload still knows, and
+     shared by its tabs: a note changes only its own key in what is kept now (another tab may have changed the
+     rest), and what another tab notes shows here at once. Checks that say nothing about the key (no internet, the
+     company in trouble) change nothing. */
   const REFUSED_STORE = 'social-toolkit-refused-keys';
-  const refusedKeys = (() => {
+  let refusedHere = null; // this page's own copy, once the browser wouldn't keep the notes
+  function readRefused() {
+    if (refusedHere) return refusedHere;
     try { const v = JSON.parse(localStorage.getItem(REFUSED_STORE) || '{}'); return v && typeof v === 'object' ? v : {}; }
     catch { return {}; }
-  })();
-  const keyEnd = key => String((SETTINGS && SETTINGS[key + '_hint']) || '');
-  function keyRefused(key) {
-    return !!SETTINGS && typeof refusedKeys[key] === 'string' && refusedKeys[key] === keyEnd(key);
   }
-  function noteRefused(key, refused) {
-    if (refused) refusedKeys[key] = keyEnd(key); else delete refusedKeys[key];
-    try { localStorage.setItem(REFUSED_STORE, JSON.stringify(refusedKeys)); } catch { /* not kept: this page knows */ }
+  let refusedKeys = readRefused();
+  window.addEventListener('storage', e => {
+    if (e.key !== REFUSED_STORE && e.key !== null) return; // null: the browser's storage for the page was cleared
+    refusedKeys = readRefused();
+    drawPill();
+    statusViews();
+  });
+  const keyEnd = key => String((SETTINGS && SETTINGS[key + '_hint']) || '');
+  // The note about a saved key, if it is about the key saved now: { end, why }, why being 'refused' or 'blocked'.
+  // (Nothing is known before the settings are read.)
+  function refusedNote(key) {
+    if (!SETTINGS) return null;
+    const v = refusedKeys[key];
+    const note = typeof v === 'string' ? { end: v, why: 'refused' }
+      : v && typeof v === 'object' && typeof v.end === 'string' ? { end: v.end, why: v.why === 'blocked' ? 'blocked' : 'refused' } : null;
+    return note && note.end === keyEnd(key) ? note : null;
+  }
+  function keyRefused(key) {
+    return !!refusedNote(key);
+  }
+  function keyBlocked(key) {
+    const note = refusedNote(key);
+    return !!note && note.why === 'blocked';
+  }
+  function noteRefused(key, refused, why = 'refused') {
+    refusedKeys = { ...readRefused() };
+    if (refused) refusedKeys[key] = why === 'blocked' ? { end: keyEnd(key), why } : keyEnd(key);
+    else delete refusedKeys[key];
+    try {
+      localStorage.setItem(REFUSED_STORE, JSON.stringify(refusedKeys));
+      refusedHere = null;
+    } catch { refusedHere = refusedKeys; /* not kept: this page knows */ }
     drawPill();
     statusViews();
   }
@@ -1864,11 +1941,12 @@
       const signedIn = !saved && key === 'anthropic_api_key' && !!(STATUS && STATUS.claude_ready);
       const refused = (saved || signedIn) && keyRefused(key);
       const savedText = tail && tail !== 'saved' ? 'Saved · ends in ' + tail : 'Saved';
+      const why = keyBlocked(key) ? ' · blocked for this app' : ' · not accepted';
       for (const field of keyFields(key)) {
         const chip = $('.key-state', field);
         chip.classList.toggle('good', (saved || signedIn) && !refused);
         chip.classList.toggle('bad', refused);
-        replaceKids(chip, refused ? [icon('alert'), saved ? savedText + ' · not accepted' : 'Sign-in not accepted']
+        replaceKids(chip, refused ? [icon('alert'), saved ? savedText + why : 'Sign-in not accepted']
           : saved ? [icon('check'), savedText]
             : signedIn ? [icon('check'), "Signed in with Anthropic's tool, no key needed"] : ['No key saved yet']);
         $('[data-clear]', field).hidden = !saved;
@@ -1906,7 +1984,10 @@
     try {
       r = await api.post('/api/check-key', typed ? { which: KEY_CHECK[key], key: typed } : { which: KEY_CHECK[key] });
       if (ask !== keyChecks[key]) return null; // a newer check (or a removal) came after this one
-      if (!typed && (r.ok || r.refused === true)) noteRefused(key, r.refused === true);
+      // accepted: the key itself works, though something else needs fixing ("The key works, but ...")
+      if (!typed && (r.ok || r.accepted === true || r.refused === true)) {
+        noteRefused(key, r.refused === true, r.blocked === true ? 'blocked' : 'refused');
+      }
       if (!typed && r.ok && useFor) switched = await useWorkingAI(useFor);
       const link = r.link && typeof r.link.url === 'string' && /^https:\/\//.test(r.link.url) ? r.link : null;
       kind = r.ok ? 'ok' : 'bad';
@@ -1928,6 +2009,7 @@
      has no key, or one that was turned down), Describe video switches to this one, and the result line says so.
      No AI and Ollama are left alone: they were picked on purpose and need no key. */
   async function useWorkingAI(provider) {
+    refusedKeys = readRefused(); // what another tab found out about the keys counts too
     const saved = SETTINGS && SETTINGS.describe_provider;
     if (!saved || saved === provider || !(saved in AI_KEYS) || aiReady(saved) || !aiReady(provider)) return '';
     try {
@@ -1964,7 +2046,9 @@
       checkButtons(key, false);
       input.setAttribute('aria-invalid', 'true');
       keyResult(key, 'bad', () => [icon('alert'), h('span', null, ...fileSafe('Not saved: ' + err.message))]);
-      if (err.offline) offlineKeys.add(key); // saved by itself once the app is back (see backOnline)
+      // Saved by itself once the app is back, unless the box or the saved key changed meanwhile (see backOnline)
+      input.stopped = err.offline ? { base: SETTINGS ? keyEnd(key) : undefined, value } : null;
+      if (err.offline) offlineKeys.add(key);
     } finally { delete keySaving[key]; }
   }
   for (const [key, sels] of Object.entries(KEY_FIELDS)) {
@@ -2025,7 +2109,7 @@
       const s = await saveSettings({ download_dir: value }, $('#s-folder'));
       fieldError(folderBox);
       if (folderBox.value.trim() === value) folderBox.value = s.download_dir || ''; // as saved: quotes dropped, ~ filled in
-    } catch (err) { fieldError(folderBox, err.message, err.offline); }
+    } catch (err) { fieldError(folderBox, err.message, stoppedSave(err, 'download_dir', value)); }
     folderButton();
     if (folderUse.hidden && [folderUse, document.body].includes(document.activeElement)) folderBox.focus(); // the button is gone
   }
@@ -2077,9 +2161,10 @@
   function showLogin(report, error = '') {
     const summary = report && typeof report.summary === 'string' ? report.summary : '';
     const problem = error || (report && typeof report.problem === 'string' ? report.problem : '');
-    $('#s-cookie-summary').textContent = summary;
+    // The Start file's name is kept on one line (see fileSafe)
+    $('#s-cookie-summary').replaceChildren(...fileSafe(summary));
     $('#s-cookie-summary').hidden = !summary;
-    $('#s-cookie-problem').textContent = problem;
+    $('#s-cookie-problem').replaceChildren(...fileSafe(problem));
     $('#s-cookie-problem').hidden = !problem;
     $('#s-cookie-result').hidden = !summary && !problem;
   }
@@ -2098,6 +2183,7 @@
       showLogin(await api.post('/api/cookies/check'));
     } catch (err) {
       showLogin(null, /^not found$/i.test(err.message) ? "Couldn't check the login. " + OLD_SERVER : err.message);
+      if (err.offline) setOnline(false); // the header says so too
     } finally { checkingLogin = false; button.removeAttribute('aria-disabled'); }
   });
   $('#s-cookie-upload').addEventListener('click', () => $('#s-cookie-file').click());
@@ -2285,7 +2371,7 @@
       problems.push(row('problem', NO_CAPTIONS, `Not ready: ${ENGINE_NAMES[t.engine]} didn't accept your key. Paste it again.`,
         go('Change key', ENGINE_KEY_SETTING[t.engine])));
     } else if (t.why === 'too_new') {
-      problems.push(row('problem', NO_CAPTIONS, `Not ready: the free AI transcriber doesn't work with ${py} yet. YouTube captions `
+      problems.push(row('problem', NO_CAPTIONS, `Not ready: the free AI transcriber doesn't work with ${py} ${pyYet()}. YouTube captions `
         + "still work, but videos without captions (most TikToks, Reels and Reddit videos) can't be transcribed.", null, [
         groq("Quickest fix: use Groq for transcripts. It's free and fast. "),
         [`Or install Python ${pyNeeded()} from python.org `,
@@ -2337,7 +2423,19 @@
 
     const YOUTUBE = 'Exact YouTube channel numbers';
     const youtube = { card: '#s-youtube', focus: '#s-youtube-key' };
-    if (s.youtube_api_key_set && keyRefused('youtube_api_key')) rows.push(row('warn', YOUTUBE, "Google didn't accept your YouTube key. Paste it again.", go('Change key', youtube)));
+    if (s.youtube_api_key_set && keyBlocked('youtube_api_key')) {
+      // Pasting it again can't help: the key's restrictions in Google Cloud Console must change
+      const checkAgain = btn('Check key', async () => {
+        await goToSetting(youtube);
+        $('[data-check="youtube_api_key"]').click();
+      }, 'btn small');
+      rows.push(row('warn', YOUTUBE, 'Google knows your YouTube key, but its restrictions block this app.', checkAgain, [[
+        'In Google Cloud Console (APIs & Services > Credentials), open the key, set Application restrictions to None, '
+          + 'and under API restrictions allow YouTube Data API v3. ',
+        h('a', { class: 'btn small', href: 'https://console.cloud.google.com/apis/credentials', target: '_blank', rel: 'noopener noreferrer' },
+          'Open Google Cloud Console', icon('external')),
+        ' Changes take a few minutes to work, then press Check key.']]));
+    } else if (s.youtube_api_key_set && keyRefused('youtube_api_key')) rows.push(row('warn', YOUTUBE, "Google didn't accept your YouTube key. Paste it again.", go('Change key', youtube)));
     else if (s.youtube_api_key_set) rows.push(row('ok', YOUTUBE, 'YouTube key saved.', change(youtube)));
     else rows.push(row('opt', YOUTUBE, 'Optional: a free YouTube key makes channel stats exact and fast.', go('Add a key', youtube)));
 
@@ -2349,7 +2447,7 @@
       const still = noOcr && noSounds ? "Describe video still works: the AI reads on-screen text by itself, but sounds aren't labelled."
         : noOcr ? 'Describe video still works: the AI reads on-screen text by itself.' : "Describe video still works, but sounds aren't labelled.";
       rows.push(row('info', name, tooNew()
-        ? `Not installed: ${they} ${noSounds ? "don't" : "doesn't"} work with ${py} yet. ${still}`
+        ? `Not installed: ${they} ${noSounds ? "don't" : "doesn't"} work with ${py} ${pyYet()}. ${still}`
         : `Not installed. ${still} To install ${noSounds ? 'them' : 'it'}, ${startAgain()}.`));
     }
     replaceKids($('#s-setup-list'), [...problems, ...rows]);
@@ -2361,7 +2459,7 @@
     // The text is one span (the line is a flex row), with the Start file's name kept on one line (see fileSafe).
     const row = (label, ok, text) => [h('dt', { text: label }), h('dd', { class: ok === true ? 'badge-ok' : ok === false ? 'badge-warn' : null },
       ok === true ? icon('check') : ok === false ? icon('alert') : null, h('span', null, ...(typeof text === 'string' ? fileSafe(text) : [text])))];
-    const notYet = `it doesn't work with ${pyVersion() ? 'Python ' + pyVersion() : 'this Python'} yet`;
+    const notYet = `it doesn't work with ${pyVersion() ? 'Python ' + pyVersion() : 'this Python'} ${pyYet()}`;
     replaceKids($('#s-status'), [
       row('App version', null, STATUS.version),
       STATUS.folder_ok === false ? row('Download folder', false, folderProblemText('above')) : [],

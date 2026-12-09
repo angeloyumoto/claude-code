@@ -331,7 +331,9 @@ def test_start_sh_rebuilds_a_venv_made_by_a_too_old_python(tmp_path):
     result = subprocess.run([bash, str(app / "start.sh")], stdin=subprocess.DEVNULL, capture_output=True,
                             text=True, timeout=300)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "First-time setup" in result.stdout and "RUNPY" in result.stdout
+    # Not the first time: the one there didn't do any more
+    assert "Setting up again: creating a new private Python environment..." in result.stdout
+    assert "First-time setup" not in result.stdout and "RUNPY" in result.stdout
     assert fake.is_symlink()  # replaced by a real environment
 
 

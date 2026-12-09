@@ -146,7 +146,8 @@ def ensure_installed() -> bool:
         state = this_python()
     core = file_hash(ROOT / "requirements.txt")
     if state.get("core") != core:
-        say("Installing the app's components. This needs internet and only happens once...")
+        # Not "only once": after an update of the app or a switch to another Python it happens again
+        say("Installing the app's components. This needs internet and takes a few minutes...")
         say()
         pip_install(["--upgrade", "pip"], quiet=True)
         if not pip_install(["-r", str(ROOT / "requirements.txt")]):
@@ -188,16 +189,24 @@ def ensure_installed() -> bool:
 
 def say_python_too_new(parts: list[str]) -> None:
     """Starting again can't fix these, only another Python: say which one. The app's transcript error says the same
-    (toolkit/whisper_engine.py)."""
+    (toolkit/whisper_engine.py). Right after a switch to that Python failed (see switch_pending), it is installed
+    already, so it isn't asked for again."""
     rule = python_rule()
     names = " and ".join(parts)
     text = (f"{names[0].upper() + names[1:]} {'don' if len(parts) > 1 else 'doesn'}'t work with Python "
-            f"{rule.this_version()} yet. ")
-    if NEEDS_ONNXRUNTIME["ai"] in parts:  # transcripts have a quicker way out
-        text += "Quickest fix: use a free Groq key (Settings > AI transcription). Or "
+            f"{rule.this_version()} {rule.yet()}. ")
+    groq = NEEDS_ONNXRUNTIME["ai"] in parts  # transcripts have a quicker way out
+    pending = switch_pending()
+    if pending:
+        text += (f"Python {pending} is installed, but the app couldn't switch over to it just now, as the lines "
+                 "above say. It tries again the next time the app starts.")
+        if groq:
+            text += " Meanwhile you can use a free Groq key (Settings > AI transcription)."
+    elif groq:
+        text += "Quickest fix: use a free Groq key (Settings > AI transcription). Or " + rule.switch_advice(ai_python())
     else:
-        text += f"To get {'them' if len(parts) > 1 else 'it'}, "
-    for number, line in enumerate(textwrap.wrap(f"({text}{rule.switch_advice(ai_python())})", 104)):
+        text += f"To get {'them' if len(parts) > 1 else 'it'}, " + rule.switch_advice(ai_python())
+    for number, line in enumerate(textwrap.wrap(f"({text})", 104)):
         say(line if number == 0 else " " + line)
 
 
@@ -455,7 +464,10 @@ def start_file_python(windows: bool = os.name == "nt") -> str | None:
             found = shutil.which(f"python{version}")
             if not found:
                 continue
-            command = [found, "-c", show + "; sys.exit(0 if sys.version_info >= (3, 11) else 1)"]
+            # start.sh's first choice: one that can also make the app's environment (on Debian and Ubuntu that
+            # takes a package of its own, python3.X-venv). Asking for one that can't would lose the .venv for nothing.
+            command = [found, "-c",
+                       show + "; import venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 11) else 1)"]
         try:
             done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   env={**os.environ, "PYTHON_MANAGER_AUTOMATIC_INSTALL": "false"}, timeout=60)
@@ -484,6 +496,20 @@ def _switch_note() -> dict:
     return note if isinstance(note, dict) else {}
 
 
+def switch_pending() -> str | None:
+    """The Python this same .venv asked to be switched over to just now (as "3.14"), when the switch didn't happen:
+    the Start file couldn't move the .venv (a program still used a file in it, say) or make the new one, said why,
+    and started run.py again in the same window, without the variable (see python_to_switch_to). None otherwise:
+    when the Start file starts run.py with the variable, run.py asks again instead."""
+    if os.environ.get(CAN_REBUILD) == "1":
+        return None
+    note, stamp = _switch_note(), venv_stamp()
+    to = note.get("to")
+    if stamp and note.get("venv") == stamp and note.get("from") == python_rule().this_version() and isinstance(to, str):
+        return to
+    return None
+
+
 def forget_switch() -> None:
     """This Python suits the AI parts (after a switch, say), so a .venv made later with a too-new one may switch."""
     try:
@@ -502,8 +528,8 @@ def python_to_switch_to() -> str | None:
     given; the Start file would now find a Python they work with; and the app hasn't switched away from this same
     Python before. The switch is noted in data/ before asking, so one that ends on the same Python again can never
     go round in circles; without the note, nothing is asked. The note names the .venv that asked: while that same
-    .venv is still here, the Start file couldn't delete it (another window still ran the app from it, say), so the
-    switch never happened and the next start asks again.
+    .venv is still here, the Start file couldn't move it (a program still used a file in it, say) or make the new
+    one and put it back, so the switch never happened and the next start asks again.
     """
     rule = python_rule()
     if not local_ai_unsupported():
