@@ -195,3 +195,17 @@ def test_ollama_404_without_a_model_message_points_at_the_address(monkeypatch):
                         lambda work, job: Resp(404, {"error": "model 'qwen3-vl' not found"}))
     with pytest.raises(ToolkitError, match="doesn't have the model"):
         vision.OllamaProvider("qwen3-vl", "http://127.0.0.1:11434").generate("s", [("text", "x")], {}, 10)
+
+
+def test_googles_error_for_some_new_aq_keys_says_what_to_do():
+    body = ('{"error": {"code": 401, "message": "API keys are not supported by this API. Expected OAuth2 access '
+            'token or other authentication credentials that assert a principal.", "status": "UNAUTHENTICATED", '
+            '"details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", '
+            '"reason": "ACCESS_TOKEN_TYPE_UNSUPPORTED"}]}}')
+    r = Resp(401, {"error": {"message": "API keys are not supported by this API."}}, body)
+    with pytest.raises(ToolkitError, match="ACCESS_TOKEN_TYPE_UNSUPPORTED") as err:
+        vision._raise_for(r, "Gemini", "gemini-3.8-flash", "key hint")
+    assert "AQ." in err.value.hint and "aistudio.google.com/apikey" in err.value.hint
+    # Other providers' 401s keep the usual message
+    with pytest.raises(ToolkitError, match="rejected the API key"):
+        vision._raise_for(Resp(401, {"error": {"message": "bad key"}}), "OpenAI", "gpt-5.4", "key hint")

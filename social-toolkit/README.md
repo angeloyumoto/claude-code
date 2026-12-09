@@ -177,7 +177,7 @@ the video you're describing are sent, and only to the AI you pick.
 | AI | Cost | Setup |
 |---|---|---|
 | **Claude** (recommended) | Paid per use. With Claude Opus 5.5 at *Standard* detail, roughly $0.30 for a 1-minute Short and about $1 for a 10-minute video. *Sonnet* costs about half, *Haiku* much less. The exact cost is shown after each video. | Sign in once with Anthropic's `ant auth login` tool, or paste an API key from [platform.claude.com](https://platform.claude.com/settings/keys) (this needs a Console account with credit; it's separate from a claude.ai subscription). |
-| **Gemini** | Free tier with a limit per minute (the app waits and carries on when asked to slow down), or paid. The only one that also hears the sound (*Let Gemini listen to the sound too* in Settings). | Free key from [aistudio.google.com](https://aistudio.google.com/apikey). |
+| **Gemini** | Free tier with a limit per minute (the app waits and carries on when asked to slow down), or paid. The only one that also hears the sound (*Let Gemini listen to the sound too* in Settings). | Free key from [aistudio.google.com](https://aistudio.google.com/apikey) (new keys start with `AQ.`, older ones with `AIza`; both work). |
 | **OpenAI** | Paid per use. | The same OpenAI key as for transcription. |
 | **Ollama** | Free and private: runs on your computer. Slow without a strong graphics card, and less detailed. | Install [Ollama](https://ollama.com), then run `ollama pull qwen3-vl` once. |
 | **No AI** | Free. | Nothing to set up. |
@@ -266,8 +266,9 @@ To start completely fresh, delete the `data` folder (this removes your settings,
   FastAPI, the official `anthropic` SDK) and a plain HTML/JavaScript page. The server only listens on `127.0.0.1`, so nothing on your network
   or the internet can reach it.
 - Run it yourself: `python run.py` (options: `--no-browser`, `--skip-install`, `--stable-engine`). Started from a
-  Python installed for the whole computer rather than a virtual environment, it hands over to the Start file,
-  which makes the app's own `.venv` (unless you pass `--skip-install`). Only one copy runs from a folder at a
+  Python installed for the whole computer rather than a virtual or conda environment, it hands over to the
+  Start file, which makes the app's own `.venv` (unless you pass `--skip-install`; on a Mac or Linux only in a
+  terminal, and not from IDLE). Only one copy runs from a folder at a
   time: starting it again opens the copy that's already running.
 - The download engine (yt-dlp) is updated from its nightly builds, as yt-dlp recommends, about once a day and
   at the next start after a site's page couldn't be read. To stay on its stable releases, start with

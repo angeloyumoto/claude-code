@@ -4,9 +4,12 @@ Start file, which builds the app's own .venv from the best Python on the compute
 from __future__ import annotations
 
 import os
+import select
 import shutil
 import subprocess
 import sys
+import time
+import types
 from pathlib import Path
 
 import pytest
@@ -23,61 +26,103 @@ def app(tmp_path, monkeypatch):
     folder = tmp_path / "My Apps & Co" / "social-toolkit"
     folder.mkdir(parents=True)
     monkeypatch.setattr(run, "ROOT", folder)
+    monkeypatch.setattr(run, "HERE", folder)
     monkeypatch.delenv(run.HANDED_OVER, raising=False)
     return folder
 
 
 @pytest.fixture
-def no_side_effects(monkeypatch):
-    """main() changes the folder and sys.path; put both back afterwards."""
-    monkeypatch.chdir(ROOT)
-    monkeypatch.setattr(sys, "path", list(sys.path))
+def system_wide(monkeypatch):
+    """Looks like a double-clicked run.py: a system-wide Python, in a terminal, outside IDLE."""
+    monkeypatch.delenv(run.HANDED_OVER, raising=False)
+    monkeypatch.setattr(run.sys, "argv", ["run.py"])
+    monkeypatch.setattr(run, "system_wide_python", lambda: True)
+    monkeypatch.setattr(run.os, "isatty", lambda fd: True)
+    monkeypatch.delitem(sys.modules, "idlelib", raising=False)
 
 
 def test_a_virtual_environment_is_not_system_wide():
     assert run.system_wide_python() is (sys.prefix == sys.base_prefix)
 
 
-@pytest.mark.parametrize("argv, handed_over, expected", [
-    (["run.py"], False, True),
-    (["run.py", "--no-browser"], False, True),
-    (["run.py", "--skip-install"], False, False),  # the developer looks after the parts
-    (["run.py"], True, False),  # the Start file's own run never hands over again
-])
-def test_only_a_system_wide_python_hands_over(monkeypatch, argv, handed_over, expected):
-    monkeypatch.delenv(run.HANDED_OVER, raising=False)
-    if handed_over:
-        monkeypatch.setenv(run.HANDED_OVER, "1")
-    monkeypatch.setattr(run.sys, "argv", argv)
-    monkeypatch.setattr(run, "system_wide_python", lambda: True)
-    assert run.should_hand_over() is expected
+def test_a_conda_environment_is_not_system_wide(tmp_path, monkeypatch):
+    (tmp_path / "conda-meta").mkdir()
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(sys, "base_prefix", str(tmp_path))
+    assert run.system_wide_python() is False
+    (tmp_path / "conda-meta").rmdir()
+    assert run.system_wide_python() is True
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_double_clicked_run_py_hands_over(system_wide, windows):
+    assert run.should_hand_over(windows=windows) is True
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_skip_install_a_hand_over_already_made_or_a_virtual_environment_run_in_place(system_wide, monkeypatch,
+                                                                                      windows):
+    monkeypatch.setattr(run.sys, "argv", ["run.py", "--skip-install"])  # the developer looks after the parts
+    assert run.should_hand_over(windows=windows) is False
+    monkeypatch.setattr(run.sys, "argv", ["run.py"])
+    monkeypatch.setenv(run.HANDED_OVER, "1")  # the Start file's own run never hands over again
+    assert run.should_hand_over(windows=windows) is False
+    monkeypatch.delenv(run.HANDED_OVER)
     monkeypatch.setattr(run, "system_wide_python", lambda: False)
-    assert run.should_hand_over() is False
+    assert run.should_hand_over(windows=windows) is False
+
+
+def test_mac_and_linux_hand_over_only_in_a_terminal_and_not_from_idle(system_wide, monkeypatch):
+    monkeypatch.setattr(run.os, "isatty", lambda fd: False)  # output piped or sent to a file, or no window
+    assert run.should_hand_over(windows=False) is False
+    monkeypatch.setattr(run.os, "isatty", lambda fd: True)
+    monkeypatch.setitem(sys.modules, "idlelib", types.ModuleType("idlelib"))  # IDLE's Run Module
+    assert run.should_hand_over(windows=False) is False
+    # On Windows the Start file gets a window of its own when there's none, so it still hands over
+    assert run.should_hand_over(windows=True) is True
 
 
 def test_windows_runs_the_bat_in_this_window_with_its_path_quoted(app, monkeypatch):
     bat = app / "Start-Windows.bat"
     bat.write_text("@echo off\r\n")
     monkeypatch.setattr(run.sys, "argv", ["run.py", "--no-browser", r"C:\a file.txt", "--stable-engine"])
+    monkeypatch.setattr(run.sys, "executable", r"C:\Python315\python.exe")
     monkeypatch.setenv("ComSpec", r"C:\Windows\system32\cmd.exe")
     seen = {}
 
-    def call(line, env):
-        seen.update(line=line, env=env)
+    def call(line, env, cwd):
+        seen.update(line=line, env=env, cwd=cwd)
         return 3
 
     monkeypatch.setattr(run.subprocess, "call", call)
     assert run.hand_over_to_start_file(windows=True) == 3
     # cmd /c drops the outer quotes only: the folder name's spaces and & stay inside the inner ones
     assert seen["line"] == f'"C:\\Windows\\system32\\cmd.exe" /c ""{bat}" --no-browser --stable-engine"'
+    assert seen["cwd"] == str(app)  # the folder as opened, which cmd can work in
     assert seen["env"][run.HANDED_OVER] == "1"
-    assert run.HANDED_OVER not in os.environ  # only the Start file gets it
+    assert seen["env"][run.OPENED_WITH] == r"C:\Python315\python.exe"
+    assert run.HANDED_OVER not in os.environ and run.OPENED_WITH not in os.environ  # only the Start file gets them
+
+
+def test_a_mapped_drive_keeps_its_letter_for_the_bat(monkeypatch):
+    # resolve() turns Z:\ into \\server\share\ on Windows; HERE is the folder as it was opened
+    assert run.HERE == Path(os.path.abspath(run.__file__)).parent
+    assert run.ROOT == Path(run.__file__).resolve().parent
+
+
+def test_pythonw_hands_the_start_file_python_exe(tmp_path, monkeypatch):
+    (tmp_path / "pythonw.exe").write_text("")
+    (tmp_path / "python.exe").write_text("")
+    monkeypatch.setattr(run.sys, "executable", str(tmp_path / "pythonw.exe"))
+    assert run.opened_with() == str(tmp_path / "python.exe")
+    monkeypatch.setattr(run.sys, "executable", "")
+    assert run.opened_with() is None
 
 
 def test_ctrl_c_while_the_bat_runs_ends_quietly(app, monkeypatch):
     (app / "Start-Windows.bat").write_text("@echo off\r\n")
 
-    def call(line, env):
+    def call(line, env, cwd):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(run.subprocess, "call", call)
@@ -93,7 +138,7 @@ def test_mac_and_linux_hand_over_to_start_sh_in_this_process(app, monkeypatch):
     assert run.hand_over_to_start_file(windows=False) == 0
     assert seen["path"] == "/usr/bin/bash"
     assert seen["args"] == ["/usr/bin/bash", str(app / "start.sh"), "--no-browser"]
-    assert seen["env"][run.HANDED_OVER] == "1"
+    assert seen["env"][run.HANDED_OVER] == "1" and seen["env"][run.OPENED_WITH] == sys.executable
 
 
 @pytest.mark.parametrize("windows", [True, False])
@@ -110,19 +155,59 @@ def test_without_bash_it_goes_on_as_before(app, monkeypatch):
     assert run.hand_over_to_start_file(windows=False) is None
 
 
-def test_main_hands_over_before_taking_the_lock(monkeypatch, no_side_effects):
+def test_launch_hands_over_instead_of_starting_here(monkeypatch):
     monkeypatch.setattr(run, "should_hand_over", lambda: True)
     monkeypatch.setattr(run, "hand_over_to_start_file", lambda: 5)
-    monkeypatch.setattr(run, "take_lock", lambda: pytest.fail("the Start file's copy takes the lock"))
-    assert run.main() == 5
+    monkeypatch.setattr(run, "main", lambda: pytest.fail("the Start file's copy starts the app"))
+    assert run.launch() == 5
 
 
-def test_main_goes_on_when_there_is_nothing_to_hand_over_to(monkeypatch, no_side_effects):
+def test_launch_starts_here_when_there_is_nothing_to_hand_over_to(monkeypatch):
     monkeypatch.setattr(run, "should_hand_over", lambda: True)
     monkeypatch.setattr(run, "hand_over_to_start_file", lambda: None)
+    monkeypatch.setattr(run, "main", lambda: 9)
+    assert run.launch() == 9
+    monkeypatch.setattr(run, "should_hand_over", lambda: False)
+    monkeypatch.setattr(run, "hand_over_to_start_file", lambda: pytest.fail("no hand-over needed"))
+    assert run.launch() == 9
+
+
+def test_main_itself_never_hands_over(monkeypatch):
+    """Code (and tests) that call main() must never run a real Start file, whatever Python runs them."""
+    monkeypatch.chdir(ROOT)  # main() changes the folder and sys.path: put both back afterwards
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(run, "should_hand_over", lambda *a, **k: pytest.fail("main() must not hand over"))
+    monkeypatch.setattr(run, "hand_over_to_start_file", lambda *a, **k: pytest.fail("main() must not hand over"))
     monkeypatch.setattr(run, "take_lock", lambda: False)
-    monkeypatch.setattr(run, "wait_for_other", lambda no_browser: 9)
-    assert run.main() == 9
+    monkeypatch.setattr(run, "wait_for_other", lambda no_browser: 4)
+    assert run.main() == 4
+
+
+def _run_in_a_terminal(args, env, timeout=120):
+    """Run args with a pseudo-terminal as their output, as a Terminal window would; return (code, output)."""
+    import pty
+
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave, env=env)
+    os.close(slave)
+    out = b""
+    deadline = time.time() + timeout
+    try:
+        while time.time() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.5)
+            if ready:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:  # the terminal closed: the program ended
+                    break
+                if not chunk:
+                    break
+                out += chunk
+            elif proc.poll() is not None:
+                break
+    finally:
+        os.close(master)
+    return proc.wait(timeout=30), out.decode(errors="replace")
 
 
 @pytest.mark.skipif(os.name == "nt" or not bash or not base_python or base_python == sys.executable,
@@ -135,13 +220,13 @@ def test_run_py_from_a_system_wide_python_really_hands_over(tmp_path):
     app = tmp_path / "app"
     app.mkdir()
     shutil.copy(ROOT / "run.py", app / "run.py")
-    (app / "start.sh").write_text('echo "START.SH $* FROM=$SOCIAL_TOOLKIT_FROM_START_FILE"\n')
-    env = {k: v for k, v in os.environ.items() if k != run.HANDED_OVER}
-    result = subprocess.run([base_python, "-I", str(app / "run.py"), "--no-browser"], stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, timeout=120, env=env)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "Starting through start.sh" in result.stdout
-    assert "START.SH --no-browser FROM=1" in result.stdout
+    (app / "start.sh").write_text('echo "START.SH $* FROM=$SOCIAL_TOOLKIT_FROM_START_FILE PY=$SOCIAL_TOOLKIT_PYTHON"\n')
+    env = {k: v for k, v in os.environ.items() if k not in (run.HANDED_OVER, run.OPENED_WITH)}
+    env["PIP_NO_INDEX"] = "1"  # if it ever went on here instead, it must not install anything into that Python
+    code, out = _run_in_a_terminal([base_python, "-I", str(app / "run.py"), "--no-browser"], env)
+    assert code == 0, out
+    assert "Starting through start.sh" in out
+    assert f"START.SH --no-browser FROM=1 PY={base_python}" in out
     assert not (app / "data").exists()  # nothing installed or locked by the system-wide Python
 
 
@@ -150,6 +235,19 @@ def test_start_files_say_which_python_the_first_setup_uses():
     assert bat.index("First-time setup") < bat.index("print('  Using Python'") < bat.index("-m venv")
     sh = (ROOT / "start.sh").read_text()
     assert sh.index("First-time setup") < sh.index('print("  Using Python"') < sh.index("-m venv --clear")
+
+
+def test_the_bat_works_from_a_network_folder_and_falls_back_on_the_opening_python():
+    bat = (ROOT / "Start-Windows.bat").read_text().replace("\r\n", "\n")
+    # cmd can't work in a \\server\share folder: the cd may fail, so nothing below may rely on the current folder
+    assert 'cd /d "%~dp0" 2>nul\n' in bat
+    assert '"%VPY%" "%~dp0run.py" %*' in bat and '"%VPY%" run.py' not in bat
+    # The Python run.py was opened with comes last, after every usual way of finding one
+    order = [bat.index('set "PYCMD=python"'), bat.index("if not defined SOCIAL_TOOLKIT_PYTHON goto no_python"),
+             bat.index('set PYCMD="%SOCIAL_TOOLKIT_PYTHON%"'), bat.index(":make_venv")]
+    assert order == sorted(order)
+    sh = (ROOT / "start.sh").read_text()
+    assert 'python3.11 python3 "${SOCIAL_TOOLKIT_PYTHON:-}"; do' in sh
 
 
 python3 = next((p for p in (shutil.which(f"python3.{v}") for v in (13, 12, 14, 11)) if p), None)
@@ -165,3 +263,25 @@ def test_start_sh_shows_the_python_it_sets_up_with(tmp_path):
                             text=True, timeout=300)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "  Using Python 3." in result.stdout and "RUNPY" in result.stdout
+
+
+@pytest.mark.skipif(os.name == "nt" or not bash, reason="needs bash")
+def test_start_sh_falls_back_on_the_python_run_py_was_opened_with(tmp_path):
+    app = tmp_path / "app"
+    app.mkdir()
+    shutil.copy(ROOT / "start.sh", app / "start.sh")
+    (app / "run.py").write_text("import sys\nprint('RUNPY', sys.version_info >= (3, 11))\n")
+    tools = tmp_path / "bin"  # a PATH with no Python on it at all
+    tools.mkdir()
+    for tool in ("dirname", "uname"):
+        if shutil.which(tool):
+            (tools / tool).symlink_to(shutil.which(tool))
+    env = {"PATH": str(tools), "HOME": str(tmp_path)}
+    found = subprocess.run([bash, str(app / "start.sh")], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=300, env={**env, run.OPENED_WITH: sys.executable})
+    assert found.returncode == 0, found.stdout + found.stderr
+    assert "Using Python 3." in found.stdout and "RUNPY True" in found.stdout
+    shutil.rmtree(app / ".venv")
+    missing = subprocess.run([bash, str(app / "start.sh")], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             timeout=300, env=env)
+    assert missing.returncode != 0 and "Python 3.11 or newer is needed" in missing.stdout

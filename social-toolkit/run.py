@@ -27,6 +27,9 @@ import webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+# The same folder as it was opened. resolve() turns a mapped network drive (Z:\...) into \\server\share\...,
+# which cmd.exe can't work in; the Start file is run from this one instead.
+HERE = Path(os.path.abspath(__file__)).parent
 DATA = ROOT / "data"
 STATE_FILE = DATA / "install-state.json"
 LOCK_FILE = DATA / "app.lock"  # held while this copy of the app runs (see take_lock)
@@ -390,44 +393,77 @@ def quick_edit_off() -> None:
         pass
 
 
-# Given to the Start file that run.py hands over to, so that run.py never hands over twice
+# Given to the Start file when run.py hands over to it (see launch): the first so that run.py never hands over
+# twice, the second so the Start file can fall back on the Python run.py was opened with when it finds no other
 HANDED_OVER = "SOCIAL_TOOLKIT_FROM_START_FILE"
+OPENED_WITH = "SOCIAL_TOOLKIT_PYTHON"
 
 
 def system_wide_python() -> bool:
-    """A Python installed for the whole computer, not a virtual environment such as the Start file's .venv
-    (or one a developer made on purpose)."""
+    """A Python installed for the whole computer: not a virtual environment such as the Start file's .venv, nor
+    a conda environment (both made on purpose)."""
+    if (Path(sys.prefix) / "conda-meta").is_dir():
+        return False
     return sys.prefix == getattr(sys, "base_prefix", sys.prefix)
 
 
-def should_hand_over() -> bool:
+def should_hand_over(windows: bool = os.name == "nt") -> bool:
     """run.py was opened with a system-wide Python: double-clicked, say, as "run" on a Windows that hides the
     .py. Going on would install the app's parts into that Python, whatever its version, rather than into the
     app's own .venv, which the Start file makes from the best Python on this computer."""
-    return system_wide_python() and "--skip-install" not in sys.argv and not os.environ.get(HANDED_OVER)
+    if not system_wide_python() or "--skip-install" in sys.argv or os.environ.get(HANDED_OVER):
+        return False
+    if windows:
+        return True  # the Start file runs in this window, or in a window of its own when there is none
+    # On a Mac or Linux this process turns into start.sh: only in a terminal, where its messages can be read, and
+    # not under IDLE (Run Module), which ends a run whose process turns into another program
+    return os.isatty(1) and "idlelib" not in sys.modules
+
+
+def opened_with() -> str | None:
+    """The Python running run.py, for the Start file's last resort: python.exe rather than pythonw.exe, which has
+    no window for the setup's messages."""
+    if not sys.executable:
+        return None
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe" and (exe.parent / "python.exe").is_file():
+        return str(exe.parent / "python.exe")
+    return str(exe)
 
 
 def hand_over_to_start_file(windows: bool = os.name == "nt") -> int | None:
     """Run this system's Start file in this window instead. None when there's no Start file to run."""
-    start = ROOT / ("Start-Windows.bat" if windows else "start.sh")
+    start = HERE / ("Start-Windows.bat" if windows else "start.sh")
     bash = None if windows else shutil.which("bash")
     if not start.is_file() or not (windows or bash):
         return None
     flags = [arg for arg in sys.argv[1:] if re.fullmatch(r"--[a-z][a-z-]*", arg)]  # the app's own options
     env = {**os.environ, HANDED_OVER: "1"}
+    if opened_with():
+        env[OPENED_WITH] = opened_with()
     say(f"Starting through {start.name}, which gives the app its own copy of the best Python on this computer...")
     say()
     if windows:
         # cmd /c drops the outer pair of quotes and keeps the ones around the path, so a folder name with
-        # spaces or & in it stays whole
+        # spaces or & in it stays whole. The folder as opened: a mapped drive's letter, which cmd can work in.
         comspec = os.environ.get("ComSpec") or "cmd.exe"
         extra = "".join(f" {flag}" for flag in flags)
         try:
-            return subprocess.call(f'"{comspec}" /c ""{start}"{extra}"', env=env)
+            return subprocess.call(f'"{comspec}" /c ""{start}"{extra}"', env=env, cwd=str(HERE))
         except KeyboardInterrupt:  # Ctrl+C also reaches the app in this window, which stops
             return 0
     os.execve(bash, [bash, str(start), *flags], env)
     return 0  # not reached: the Start file takes over this process
+
+
+def launch() -> int:
+    """What running run.py does: hand over to the Start file when that's needed (see should_hand_over), or else
+    start the app here. Separate from main(), so code that calls main() never runs a Start file."""
+    if should_hand_over():
+        handed = hand_over_to_start_file()
+        if handed is not None:
+            return handed
+    return main()
 
 
 def main() -> int:
@@ -435,10 +471,6 @@ def main() -> int:
     sys.path.insert(0, str(ROOT))
     no_browser = "--no-browser" in sys.argv
     quick_edit_off()
-    if should_hand_over():
-        handed = hand_over_to_start_file()
-        if handed is not None:
-            return handed
 
     if not take_lock():
         return wait_for_other(no_browser)
@@ -473,4 +505,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(launch())

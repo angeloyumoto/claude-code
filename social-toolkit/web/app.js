@@ -1453,7 +1453,7 @@
   };
   const KEY_PLACEHOLDERS = {
     groq_api_key: 'Groq API key (gsk_…)', openai_api_key: 'OpenAI API key (sk-…)', youtube_api_key: 'YouTube Data API key (AIza…)',
-    anthropic_api_key: 'Claude API key (sk-ant-…)', gemini_api_key: 'Gemini API key (AIza…)',
+    anthropic_api_key: 'Claude API key (sk-ant-…)', gemini_api_key: 'Gemini API key (AQ.… or AIza…)',
   };
 
   let settingsDirty = false; // the form has edits that aren't saved yet

@@ -447,6 +447,10 @@ def _raise_for(r: requests.Response, label: str, model: str, key_hint: str) -> N
         return
     msg = _error_text(r)
     low = msg.lower()
+    if label == "Gemini" and "ACCESS_TOKEN_TYPE_UNSUPPORTED" in (r.text or ""):
+        raise ToolkitError("Google didn't accept this Gemini key (ACCESS_TOKEN_TYPE_UNSUPPORTED).",
+                           "Google gives this error for some of its newer keys, the ones that start with AQ. "
+                           "Create another key at aistudio.google.com/apikey and paste it in " + SETTINGS_HINT)
     if r.status_code == 401 or "api key not valid" in low or "invalid api key" in low or "incorrect api key" in low:
         raise ToolkitError(f"{label} rejected the API key.", key_hint)
     if r.status_code == 404 or "not found" in low and "model" in low:

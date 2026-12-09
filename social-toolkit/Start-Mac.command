@@ -22,7 +22,8 @@ fi
 # One made by a too-old Python is rebuilt too, with a newer one if there is one.
 if ! .venv/bin/python -c 'import pip, sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
   PY=""
-  for candidate in python3.13 python3.12 python3.14 python3.11 python3; do
+  # Last, the Python that run.py was opened with, when run.py handed over to this file
+  for candidate in python3.13 python3.12 python3.14 python3.11 python3 "${SOCIAL_TOOLKIT_PYTHON:-}"; do
     if command -v "$candidate" >/dev/null 2>&1 && \
        "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
       PY="$candidate"

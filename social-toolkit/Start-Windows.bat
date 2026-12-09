@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 title Social Toolkit
-cd /d "%~dp0"
+cd /d "%~dp0" 2>nul
 echo.
 echo   ===========================================
 echo     Social Toolkit
@@ -26,7 +26,12 @@ if not errorlevel 1 set "PYCMD=py -3"
 if defined PYCMD goto make_venv
 python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" <nul >nul 2>&1
 if not errorlevel 1 set "PYCMD=python"
-if not defined PYCMD goto no_python
+if defined PYCMD goto make_venv
+rem Last, the Python that run.py was opened with, when run.py handed over to this file
+if not defined SOCIAL_TOOLKIT_PYTHON goto no_python
+"%SOCIAL_TOOLKIT_PYTHON%" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" <nul >nul 2>&1
+if errorlevel 1 goto no_python
+set PYCMD="%SOCIAL_TOOLKIT_PYTHON%"
 
 :make_venv
 echo   First-time setup: creating a private Python environment...
@@ -35,7 +40,7 @@ echo   First-time setup: creating a private Python environment...
 if errorlevel 1 goto venv_failed
 
 :run
-"%VPY%" run.py %*
+"%VPY%" "%~dp0run.py" %*
 if errorlevel 1 goto failed
 exit /b 0
 

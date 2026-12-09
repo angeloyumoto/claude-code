@@ -44,6 +44,12 @@ class FakeJob:
 
 
 @pytest.fixture(autouse=True)
+def never_hand_over(monkeypatch):
+    """Nothing in a test may run the real Start file, whatever Python runs the tests (see run.launch)."""
+    monkeypatch.setenv("SOCIAL_TOOLKIT_FROM_START_FILE", "1")
+
+
+@pytest.fixture(autouse=True)
 def isolated_data(tmp_path, monkeypatch):
     data = tmp_path / "data"
     downloads = tmp_path / "downloads"
