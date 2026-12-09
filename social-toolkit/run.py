@@ -28,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 # The same folder as it was opened. resolve() turns a mapped network drive (Z:\...) into \\server\share\...,
-# which cmd.exe can't work in; the Start file is run from this one instead.
+# which cmd.exe can't work in; the Start file is run from this one instead (see hand_over_to_start_file).
 HERE = Path(os.path.abspath(__file__)).parent
 DATA = ROOT / "data"
 STATE_FILE = DATA / "install-state.json"
@@ -401,8 +401,11 @@ OPENED_WITH = "SOCIAL_TOOLKIT_PYTHON"
 
 def system_wide_python() -> bool:
     """A Python installed for the whole computer: not a virtual environment such as the Start file's .venv, nor
-    a conda environment (both made on purpose)."""
-    if (Path(sys.prefix) / "conda-meta").is_dir():
+    a conda environment made for a project (both made on purpose). Conda's base environment counts as installed
+    for the whole computer: conda itself runs from it (its condabin folder), and the app's parts don't belong in
+    it."""
+    prefix = Path(sys.prefix)
+    if (prefix / "conda-meta").is_dir() and not (prefix / "condabin").is_dir():
         return False
     return sys.prefix == getattr(sys, "base_prefix", sys.prefix)
 
@@ -433,9 +436,11 @@ def opened_with() -> str | None:
 
 def hand_over_to_start_file(windows: bool = os.name == "nt") -> int | None:
     """Run this system's Start file in this window instead. None when there's no Start file to run."""
-    start = HERE / ("Start-Windows.bat" if windows else "start.sh")
+    name = "Start-Windows.bat" if windows else "start.sh"
+    # The folder as opened first (see HERE), then the real one: a run.py linked from another folder
+    start = next((folder / name for folder in (HERE, ROOT) if (folder / name).is_file()), None)
     bash = None if windows else shutil.which("bash")
-    if not start.is_file() or not (windows or bash):
+    if start is None or not (windows or bash):
         return None
     flags = [arg for arg in sys.argv[1:] if re.fullmatch(r"--[a-z][a-z-]*", arg)]  # the app's own options
     env = {**os.environ, HANDED_OVER: "1"}
@@ -449,7 +454,7 @@ def hand_over_to_start_file(windows: bool = os.name == "nt") -> int | None:
         comspec = os.environ.get("ComSpec") or "cmd.exe"
         extra = "".join(f" {flag}" for flag in flags)
         try:
-            return subprocess.call(f'"{comspec}" /c ""{start}"{extra}"', env=env, cwd=str(HERE))
+            return subprocess.call(f'"{comspec}" /c ""{start}"{extra}"', env=env, cwd=str(start.parent))
         except KeyboardInterrupt:  # Ctrl+C also reaches the app in this window, which stops
             return 0
     os.execve(bash, [bash, str(start), *flags], env)

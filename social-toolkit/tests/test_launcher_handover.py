@@ -41,16 +41,33 @@ def system_wide(monkeypatch):
     monkeypatch.delitem(sys.modules, "idlelib", raising=False)
 
 
+# The rule of run.system_wide_python(), for a Python run in another process
+SYSTEM_WIDE_PROBE = ("import sys, pathlib; p = pathlib.Path(sys.prefix); "
+                     "print(sys.prefix == sys.base_prefix and ((p / 'condabin').is_dir() "
+                     "or not (p / 'conda-meta').is_dir()))")
+
+
 def test_a_virtual_environment_is_not_system_wide():
-    assert run.system_wide_python() is (sys.prefix == sys.base_prefix)
+    prefix = Path(sys.prefix)
+    project_conda = (prefix / "conda-meta").is_dir() and not (prefix / "condabin").is_dir()
+    assert run.system_wide_python() is (sys.prefix == sys.base_prefix and not project_conda)
 
 
-def test_a_conda_environment_is_not_system_wide(tmp_path, monkeypatch):
+def test_a_conda_environment_made_for_a_project_is_not_system_wide(tmp_path, monkeypatch):
     (tmp_path / "conda-meta").mkdir()
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
     monkeypatch.setattr(sys, "base_prefix", str(tmp_path))
     assert run.system_wide_python() is False
     (tmp_path / "conda-meta").rmdir()
+    assert run.system_wide_python() is True
+
+
+def test_conda_base_is_system_wide_so_the_app_isnt_installed_into_it(tmp_path, monkeypatch):
+    # conda runs from its base environment (condabin holds conda itself): the app's parts don't belong there
+    (tmp_path / "conda-meta").mkdir()
+    (tmp_path / "condabin").mkdir()
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(sys, "base_prefix", str(tmp_path))
     assert run.system_wide_python() is True
 
 
@@ -108,6 +125,28 @@ def test_a_mapped_drive_keeps_its_letter_for_the_bat(monkeypatch):
     # resolve() turns Z:\ into \\server\share\ on Windows; HERE is the folder as it was opened
     assert run.HERE == Path(os.path.abspath(run.__file__)).parent
     assert run.ROOT == Path(run.__file__).resolve().parent
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_run_py_linked_from_another_folder_finds_the_start_file_in_its_real_folder(tmp_path, monkeypatch,
+                                                                                     windows):
+    real, link_folder = tmp_path / "Apps" / "social-toolkit", tmp_path / "bin"
+    real.mkdir(parents=True)
+    link_folder.mkdir()
+    name = "Start-Windows.bat" if windows else "start.sh"
+    (real / name).write_text("")
+    monkeypatch.setattr(run, "ROOT", real)  # resolve() follows the link
+    monkeypatch.setattr(run, "HERE", link_folder)  # abspath() doesn't
+    monkeypatch.delenv(run.HANDED_OVER, raising=False)
+    monkeypatch.setattr(run.shutil, "which", lambda tool: "/usr/bin/bash" if tool == "bash" else None)
+    seen = {}
+    monkeypatch.setattr(run.subprocess, "call", lambda line, env, cwd: seen.update(line=line, cwd=cwd) or 0)
+    monkeypatch.setattr(run.os, "execve", lambda path, args, env: seen.update(args=args))
+    assert run.hand_over_to_start_file(windows=windows) == 0
+    if windows:
+        assert f'""{real / name}"' in seen["line"] and seen["cwd"] == str(real)
+    else:
+        assert seen["args"][1] == str(real / name)
 
 
 def test_pythonw_hands_the_start_file_python_exe(tmp_path, monkeypatch):
@@ -212,18 +251,24 @@ def _run_in_a_terminal(args, env, timeout=120):
 
 @pytest.mark.skipif(os.name == "nt" or not bash or not base_python or base_python == sys.executable,
                     reason="needs bash and the Python this virtual environment was made from")
-def test_run_py_from_a_system_wide_python_really_hands_over(tmp_path):
-    system_wide = subprocess.run([base_python, "-I", "-c", "import sys; print(sys.prefix == sys.base_prefix)"],
+@pytest.mark.parametrize("linked", [False, True], ids=["in-its-folder", "linked-from-another-folder"])
+def test_run_py_from_a_system_wide_python_really_hands_over(tmp_path, linked):
+    system_wide = subprocess.run([base_python, "-I", "-c", SYSTEM_WIDE_PROBE],
                                  capture_output=True, text=True, timeout=60).stdout.strip()
     if system_wide != "True":
-        pytest.skip("the base Python is itself a virtual environment")
+        pytest.skip("the base Python is itself a virtual environment, or a conda environment made for a project")
     app = tmp_path / "app"
     app.mkdir()
     shutil.copy(ROOT / "run.py", app / "run.py")
     (app / "start.sh").write_text('echo "START.SH $* FROM=$SOCIAL_TOOLKIT_FROM_START_FILE PY=$SOCIAL_TOOLKIT_PYTHON"\n')
+    script = app / "run.py"
+    if linked:  # say, ~/.local/bin/social-toolkit -> ~/Apps/social-toolkit/run.py
+        (tmp_path / "bin").mkdir()
+        script = tmp_path / "bin" / "social-toolkit"
+        script.symlink_to(app / "run.py")
     env = {k: v for k, v in os.environ.items() if k not in (run.HANDED_OVER, run.OPENED_WITH)}
     env["PIP_NO_INDEX"] = "1"  # if it ever went on here instead, it must not install anything into that Python
-    code, out = _run_in_a_terminal([base_python, "-I", str(app / "run.py"), "--no-browser"], env)
+    code, out = _run_in_a_terminal([base_python, "-I", str(script), "--no-browser"], env)
     assert code == 0, out
     assert "Starting through start.sh" in out
     assert f"START.SH --no-browser FROM=1 PY={base_python}" in out
@@ -248,6 +293,26 @@ def test_the_bat_works_from_a_network_folder_and_falls_back_on_the_opening_pytho
     assert order == sorted(order)
     sh = (ROOT / "start.sh").read_text()
     assert 'python3.11 python3 "${SOCIAL_TOOLKIT_PYTHON:-}"; do' in sh
+
+
+def test_the_bat_takes_only_an_exit_code_of_0_for_success():
+    """"if errorlevel 1" means "1 or more". The Python install manager says a version is missing with a negative
+    exit code (0xA0000006), and a crash ends with a negative one too: "if errorlevel 1" takes both for success."""
+    bat = (ROOT / "Start-Windows.bat").read_text().replace("\r\n", "\n")
+    code = [line.strip() for line in bat.splitlines() if not line.strip().lower().startswith("rem ")]
+    assert not [line for line in code if "errorlevel " in line.lower()]
+    for probe in ("py -%%V -c", "py -3 -c", "python -c"):
+        line = next(line for line in code if line.startswith(probe))
+        assert ' <nul >nul 2>&1 && set "PYCMD=' in line, line
+    assert next(line for line in code if line.startswith('"%SOCIAL_TOOLKIT_PYTHON%" -c')).endswith(
+        " <nul >nul 2>&1 || goto no_python")
+    assert next(line for line in code if " -m venv " in line).endswith(" || goto venv_failed")
+    after_run = code[code.index('"%VPY%" "%~dp0run.py" %*') + 1:][:3]
+    assert after_run == ['if "%ERRORLEVEL%"=="0" exit /b 0', 'if "%ERRORLEVEL%"=="-1073741510" exit /b 0',
+                         "goto failed"]  # -1073741510 is Ctrl+C
+    # A half-made environment is removed, or the next start would use it as if it were whole
+    failed = code[code.index(":venv_failed"):]
+    assert failed[1] == 'if exist "%~dp0.venv" rmdir /s /q "%~dp0.venv" 2>nul'
 
 
 python3 = next((p for p in (shutil.which(f"python3.{v}") for v in (13, 12, 14, 11)) if p), None)

@@ -14,35 +14,34 @@ if exist "%VPY%" goto run
 
 rem Prefer versions the free AI transcriber supports. py -3 alone takes the newest Python, which can be too new.
 rem Input from nul stops the Python install manager waiting on a hidden question when a version is missing.
+rem "&&" and "||" test for an exit code of exactly 0. "if errorlevel 1" isn't used: the Python install manager
+rem says a version is missing with a negative exit code, which "if errorlevel 1" takes for success.
 set "PYTHON_MANAGER_AUTOMATIC_INSTALL=false"
 set "PYCMD="
 for %%V in (3.13 3.12 3.14 3.11) do if not defined PYCMD (
-  py -%%V -c "import sys" <nul >nul 2>&1
-  if not errorlevel 1 set "PYCMD=py -%%V"
+  py -%%V -c "import sys" <nul >nul 2>&1 && set "PYCMD=py -%%V"
 )
 if defined PYCMD goto make_venv
-py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" <nul >nul 2>&1
-if not errorlevel 1 set "PYCMD=py -3"
+py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" <nul >nul 2>&1 && set "PYCMD=py -3"
 if defined PYCMD goto make_venv
-python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" <nul >nul 2>&1
-if not errorlevel 1 set "PYCMD=python"
+python -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" <nul >nul 2>&1 && set "PYCMD=python"
 if defined PYCMD goto make_venv
 rem Last, the Python that run.py was opened with, when run.py handed over to this file
 if not defined SOCIAL_TOOLKIT_PYTHON goto no_python
-"%SOCIAL_TOOLKIT_PYTHON%" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" <nul >nul 2>&1
-if errorlevel 1 goto no_python
+"%SOCIAL_TOOLKIT_PYTHON%" -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" <nul >nul 2>&1 || goto no_python
 set PYCMD="%SOCIAL_TOOLKIT_PYTHON%"
 
 :make_venv
 echo   First-time setup: creating a private Python environment...
 %PYCMD% -c "import sys; print('  Using Python', sys.version.split()[0])" <nul
-%PYCMD% -m venv "%~dp0.venv"
-if errorlevel 1 goto venv_failed
+%PYCMD% -m venv "%~dp0.venv" || goto venv_failed
 
 :run
 "%VPY%" "%~dp0run.py" %*
-if errorlevel 1 goto failed
-exit /b 0
+rem Any other exit code is an error, a crash's negative one too; -1073741510 is Ctrl+C
+if "%ERRORLEVEL%"=="0" exit /b 0
+if "%ERRORLEVEL%"=="-1073741510" exit /b 0
+goto failed
 
 :failed
 echo.
@@ -72,6 +71,11 @@ pause
 exit /b 1
 
 :venv_failed
-echo   Could not create the Python environment. Try reinstalling Python from python.org.
+rem A half-made environment would otherwise be used next time as if it were whole
+if exist "%~dp0.venv" rmdir /s /q "%~dp0.venv" 2>nul
+echo.
+echo   Could not create the Python environment (see the messages above).
+echo   Try reinstalling Python from https://www.python.org/downloads/ then double-click this file again.
+echo.
 pause
 exit /b 1

@@ -266,10 +266,10 @@ To start completely fresh, delete the `data` folder (this removes your settings,
   FastAPI, the official `anthropic` SDK) and a plain HTML/JavaScript page. The server only listens on `127.0.0.1`, so nothing on your network
   or the internet can reach it.
 - Run it yourself: `python run.py` (options: `--no-browser`, `--skip-install`, `--stable-engine`). Started from a
-  Python installed for the whole computer rather than a virtual or conda environment, it hands over to the
-  Start file, which makes the app's own `.venv` (unless you pass `--skip-install`; on a Mac or Linux only in a
-  terminal, and not from IDLE). Only one copy runs from a folder at a
-  time: starting it again opens the copy that's already running.
+  Python installed for the whole computer (conda's base environment counts) rather than a virtual or conda
+  environment made for a project, it hands over to the Start file, which makes the app's own `.venv` (unless
+  you pass `--skip-install`; on a Mac or Linux only in a terminal, and not from IDLE). Only one copy runs from
+  a folder at a time: starting it again opens the copy that's already running.
 - The download engine (yt-dlp) is updated from its nightly builds, as yt-dlp recommends, about once a day and
   at the next start after a site's page couldn't be read. To stay on its stable releases, start with
   `--stable-engine` or create an empty file `data/stable-engine`: the next start then swaps a nightly build
