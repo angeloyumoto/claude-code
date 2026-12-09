@@ -9,8 +9,10 @@ import re
 out = re.sub(r"^alertcondition\(.*\n", "", out, flags=re.M)
 out += '''
 // ───────────────────────────── Backtest orders (strategy build only) ─────────────────────────────
-// Enters at the close of the bar on which a plan becomes ACTIVE, scales out at TP1 / TP2 / TP3 with the
-// shared stop, optionally moves the stop to breakeven after TP1, and flattens when the plan ends.
+// Enters at the close of the bar on which a plan becomes ACTIVE (the indicator books its entry at that same
+// close), scales out at TP1 / TP2 / TP3 with the shared stop, optionally moves the stop to breakeven after
+// TP1, and flattens when the plan ends or another plan takes its place (a runner handed over to a setup
+// that is live at once re-enters on the next bar's close).
 const string GBT = "⑩ Backtest"
 btBreakeven = input.bool(true, "Move stop to breakeven after TP1", group = GBT)
 btSplit     = input.bool(true, "Scale out one third at each target", group = GBT)
@@ -29,7 +31,7 @@ if confirmed
                 strategy.exit("TP3", "G2S", limit = array.get(st.plTps, 2), stop = slNow, qty_percent = 33)
         else
             strategy.exit("TP", "G2S", limit = array.get(st.plTps, nT - 1), stop = slNow)
-    if strategy.position_size != 0 and st.plState != 2
+    if strategy.position_size != 0 and (st.plState != 2 or btPlanBar != st.plBar)
         strategy.close("G2S", comment = "plan ended")
 '''
 open("/home/user/claude-code/g2s-compass/G2S_Compass_Strategy.pine", "w", encoding="utf-8").write(out)
