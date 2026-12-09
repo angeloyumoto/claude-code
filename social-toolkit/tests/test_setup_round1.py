@@ -33,7 +33,7 @@ ROOT = Path(run.__file__).resolve().parent
 H = {"X-Toolkit": "1"}
 bash = shutil.which("bash")
 
-GEMINI_KEY = "AQ.Ab8RN6IxMadeUpGeminiKey00000000000"
+GEMINI_KEY = "AQ.MadeUpGeminiKeyForTests0000000000"
 CLAUDE_KEY = "sk-ant-api03-MadeUpClaudeKey0000000000000000"
 OPENAI_KEY = "sk-proj-MadeUpOpenAIKey00000000000000000000"
 GROQ_KEY = "gsk_MadeUpGroqKey000000000000000000000000"
