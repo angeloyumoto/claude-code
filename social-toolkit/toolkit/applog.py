@@ -46,18 +46,32 @@ def _file_handler() -> None:
 
 
 _SECRET_IN_TEXT = [
-    (re.compile(r"((?:api[_-]?key|key|token|access_token|password|sig|signature)=)[^&\s'\"]+", re.I),
+    # In a web address, any such part (&resourcekey=...); elsewhere a whole name only: "hotkey=F5" and
+    # "monkey=banana" in a transcript are words, not keys
+    (re.compile(r"((?:(?<=[?&])[\w.-]*|(?<![A-Za-z]))(?:api[_-]?key|key|token|access_token|password|sig|signature)=)"
+                r"[^&\s'\"]+", re.I), r"\1[hidden]"),
+    # Only what looks like a sign-in: letters and digits together, or a long run. Transcripts and titles that pass
+    # through hide_keys say "the bearer of bad news", "flag bearer 2024" and "the ring bearer Ñuñez".
+    (re.compile(r"(Bearer\s+)(?:(?=[\w.~+/=-]{20})|(?=[\w.~+/=-]*\d)(?=[\w.~+/=-]*[A-Za-z]))[\w.~+/=-]+", re.I),
      r"\1[hidden]"),
-    # Not a plain word after it: transcripts that pass through hide_keys say "the bearer of bad news"
-    (re.compile(r"(Bearer\s+)(?![A-Za-z]{1,15}(?:[\s,;:!?)\"']|\.(?:\s|$)|$))[\w.~+/=-]+", re.I), r"\1[hidden]"),
     (re.compile(r"(//)[^/@\s:]+:[^/@\s]+@"), r"\1[hidden]@"),  # user:password@ in a proxy address
 ]
-# Keys of the services the app uses, by their look, wherever they are: Anthropic and OpenAI (sk-...), Groq (gsk_),
-# Google (AIza..., and the newer AQ. Gemini keys) and sign-in tokens (three dotted parts starting with eyJ)
+# Keys of the services the app uses, by their look, wherever they are: Anthropic and OpenAI (sk-..., long and with
+# digits in it, unlike a channel called @sk-gaming-official-channel), Groq (gsk_), Google (AIza..., and the newer AQ.
+# Gemini keys) and sign-in tokens (three dotted parts starting with eyJ)
 _KEY_SHAPES = [
-    (re.compile(r"\b(?:sk-[\w-]{20,}|gsk_\w{20,}|AIza[\w-]{30,}|AQ\.[\w.-]{20,}|"
+    (re.compile(r"\b(?:sk-(?=[\w-]*\d)[\w-]{32,}|gsk_\w{20,}|AIza[\w-]{30,}|AQ\.[\w.-]{20,}|"
                 r"eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})"), "[hidden]"),
 ]
+
+
+# Secrets the app keeps outside Settings, like the NexLev sign-in: functions that list them (see keep_hidden)
+_secret_sources: list = []
+
+
+def keep_hidden(source) -> None:
+    """Hide what source() lists wherever the keys saved in Settings are hidden: for secrets kept in other files."""
+    _secret_sources.append(source)
 
 
 def _home_folder() -> str:
@@ -65,16 +79,24 @@ def _home_folder() -> str:
 
 
 def _saved_secrets() -> list[str]:
+    found: list[str] = []
     try:
         s = settings.load()
-        return [str(s.get(k) or "") for k in (*settings.SECRET_KEYS, "proxy")]
+        found += [str(s.get(k) or "") for k in (*settings.SECRET_KEYS, "proxy")]
     except Exception:  # noqa: BLE001 - a damaged settings file must not stop the logging
-        return []
+        pass
+    for source in list(_secret_sources):
+        try:
+            found += [value for value in source() if isinstance(value, str)]
+        except Exception:  # noqa: BLE001 - nor a damaged file of another part
+            pass
+    return found
 
 
 def hide_keys(text: str, saved: bool = True) -> str:
-    """The text without API keys and passwords: the ones saved in Settings, ones in web addresses (key=...,
-    token=..., Bearer ..., user:password@) and anything shaped like the key of a service the app uses.
+    """The text without API keys and passwords: the ones saved in Settings (and the NexLev sign-in), ones in web
+    addresses (key=..., token=..., Bearer ..., user:password@) and anything shaped like the key of a service the app
+    uses.
 
     Job errors go through this (the page shows them, and through the Claude app connection Claude reads them), and
     so does every text toolkit_mcp.py hands to Claude, with saved=False: that program never reads Settings. Folder

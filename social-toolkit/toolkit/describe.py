@@ -396,8 +396,12 @@ def _measure_sounds(job, path: str, duration: float | None, notes: list[str]) ->
                 reason = reason[:1].lower() + reason[1:]
             else:  # the download's own error names addresses and proxies: that goes to the log for support
                 applog.exception("The sound recognizer couldn't be downloaded")
-                reason = ("github.com, where it's kept, couldn't be reached"
-                          if isinstance(exc, requests.RequestException) else "it couldn't be saved on this computer")
+                if isinstance(exc, requests.HTTPError):  # it answered, without the file (moved, or refused)
+                    reason = "github.com, where it's kept, didn't hand it over"
+                elif isinstance(exc, requests.RequestException):
+                    reason = "github.com, where it's kept, couldn't be reached"
+                else:
+                    reason = "it couldn't be saved on this computer"
             notes.append(f"The sound recognizer couldn't be downloaded ({reason}), so music and sound effects "
                          "weren't identified. Silences and sudden loud sounds were still measured.")
     job.update(0.44, "Listening to the sound…")

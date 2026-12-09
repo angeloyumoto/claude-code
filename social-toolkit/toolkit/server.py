@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import mimetypes
 import os
 import re
@@ -18,7 +19,7 @@ from urllib.parse import unquote, urlparse
 import requests
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -31,14 +32,17 @@ from .jobs import JobManager
 from .platforms import BROWSER_UA, split_urls
 from .ytdlp_utils import ffmpeg_path, ytdlp_version
 
-# Connecting NexLev has its own files. The app must start without them: everything else works either way.
+# Connecting NexLev has its own files. The app must start without them, whatever goes wrong in them: everything
+# else works either way, and the app log says why the NexLev card can't work.
 try:
     from . import nexlev
-except ImportError:  # pragma: no cover - only while the part is missing or can't load
+except Exception:  # noqa: BLE001
+    applog.exception("NexLev's part of the app couldn't be loaded")
     nexlev = None
 try:
     from . import nexlev_api
-except ImportError:  # pragma: no cover
+except Exception:  # noqa: BLE001
+    applog.exception("The NexLev card's part of the app couldn't be loaded")
     nexlev_api = None
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -86,6 +90,14 @@ async def require_app_header(request: Request, call_next):
     response = await call_next(request)
     if request.url.path.startswith("/api/") and not request.url.path.startswith(("/api/thumb", "/api/files/")):
         response.headers["Cache-Control"] = "no-store"
+    elif request.url.path.startswith("/static/"):
+        # The browser asks again each time (a quick "not changed" when it wasn't), so after an update it never runs
+        # the page's code from an old copy it kept
+        response.headers["Cache-Control"] = "no-cache"
+    # No other website may show the app inside its own page, where it could lay its own buttons over the app's
+    # switches ("Let Claude use paid services", say) and get them clicked
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
     return response
 
 
@@ -298,6 +310,7 @@ def status():
     return {
         "app": APP_NAME,
         "version": __version__,
+        "app_folder": str(settings.ROOT),  # toolkit_mcp.py checks that it talks to the app of its own folder
         "platform": sys.platform,
         "ytdlp": _quietly(ytdlp_version, ""),
         "ffmpeg": bool(_quietly(ffmpeg_path, None)),
@@ -323,17 +336,21 @@ def status():
         # The Claude app connection (run.py's optional part "claude"), not the "claude_connector" above, which is
         # the Anthropic package Describe video uses
         "mcp": bool(_quietly(claude_setup.mcp_installed, False)),
-        "nexlev": _quietly(_nexlev_brief, {"connected": False, "account": None, "captions": "blocked"}),
+        "nexlev": _quietly(_nexlev_brief, {"connected": False, "account": None, "needs_sign_in": False,
+                                           "captions": "blocked"}),
     }
 
 
 def _nexlev_brief() -> dict:
-    """Whether NexLev is connected, and as whom: read from data/nexlev.json only, without asking NexLev. captions:
-    when YouTube captions come through NexLev (Settings > NexLev; each time uses one of the user's NexLev lookups)."""
+    """Whether NexLev is connected, and as whom: read from data/nexlev.json only, without asking NexLev.
+    needs_sign_in: NexLev turned the sign-in down the last time it was asked (Settings offers Connect NexLev again).
+    captions: when YouTube captions come through NexLev (Settings > NexLev; each time uses one of the user's NexLev
+    lookups)."""
     brief = nexlev.status_brief() if nexlev is not None else {}
     account = brief.get("account")
     return {"connected": bool(brief.get("connected")),
             "account": account if isinstance(account, str) and account else None,
+            "needs_sign_in": bool(brief.get("connected") and brief.get("needs_sign_in")),
             "captions": nexlev.captions_mode() if nexlev is not None else "blocked"}
 
 
@@ -715,7 +732,18 @@ def open_folder(req: OpenRequest):
 
 @app.get("/")
 def index():
-    return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-store"})
+    return HTMLResponse(_page(), headers={"Cache-Control": "no-store"})
+
+
+def _page() -> str:
+    """index.html, its script and style links naming the version of those files. After an update the browser loads
+    the new ones: a copy it kept from before (without asking, for hours) would leave the page's new buttons doing
+    nothing."""
+    page = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    for name in ("app.js", "style.css"):
+        version = hashlib.sha256((WEB_DIR / name).read_bytes()).hexdigest()[:12]
+        page = page.replace(f'"/static/{name}"', f'"/static/{name}?v={version}"')
+    return page
 
 
 app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")

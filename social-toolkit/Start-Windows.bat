@@ -72,8 +72,9 @@ goto find_python
 
 :switch_later
 set "OLDVENV="
-echo   Couldn't switch the app over now: its files are in use (is another Social Toolkit window open?).
+echo   Couldn't switch the app over now: its files are in use (by another Social Toolkit window, or by Claude?).
 echo   It starts as before. To switch, close every Social Toolkit window, then start the app again.
+echo   If you added Social Toolkit to Claude, quit Claude first: right-click its icon near the clock, then Quit.
 echo.
 goto run
 
@@ -81,6 +82,7 @@ goto run
 echo.
 echo   The app stopped with an error (see the messages above).
 echo   If this keeps happening, delete the ".venv" folder next to this file and try again.
+echo   (If you added Social Toolkit to Claude, quit Claude first: right-click its icon near the clock, then Quit.)
 echo.
 pause
 exit /b 1

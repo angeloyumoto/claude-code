@@ -183,7 +183,7 @@ def _whole_number(value, low: int, high: int) -> int:
         raise ValueError(problem)
     try:
         number = float(value.strip()) if isinstance(value, str) else float(value)
-    except ValueError:
+    except (ValueError, OverflowError):  # OverflowError: a whole number too long for a float (300 digits, say)
         raise ValueError(problem) from None
     if not number.is_integer() or not low <= number <= high:
         raise ValueError(problem)

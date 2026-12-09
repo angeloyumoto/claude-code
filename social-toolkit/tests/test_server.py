@@ -1,11 +1,19 @@
 """The local web server: security checks, settings, files, thumbnails and the job flow."""
 
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from toolkit import server, settings
+from toolkit import nexlev, server, settings
 from toolkit.errors import ToolkitError
 
 H = {"X-Toolkit": "1"}
@@ -32,6 +40,95 @@ def test_page_and_static_files(client):
     assert r.status_code == 200 and "Social Toolkit" in r.text and r.headers["cache-control"] == "no-store"
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/style.css").status_code == 200
+
+
+def test_no_other_website_can_show_the_app_inside_its_own_page(client):
+    """Shown unseen under another site's buttons, the app's switches ("Let Claude use paid services") could be
+    clicked without the user knowing."""
+    for path in ("/", "/static/app.js", "/static/style.css", "/api/status", "/api/settings"):
+        headers = client.get(path).headers
+        assert headers["x-frame-options"] == "DENY", path
+        assert headers["content-security-policy"] == "frame-ancestors 'none'", path
+    # A page with its own, stricter rules keeps them
+    callback = client.get(nexlev.CALLBACK_PATH, params={"state": "x", "code": "y"}).headers
+    assert callback["content-security-policy"].startswith("default-src 'none'; ")
+    assert callback["content-security-policy"].endswith("; frame-ancestors 'none'")
+
+
+def page_links(page: str) -> dict:
+    return dict(re.findall(r'"/static/(app\.js|style\.css)\?v=(\w+)"', page))
+
+
+def test_after_an_update_the_browser_runs_the_new_page_code(client, monkeypatch, tmp_path):
+    """The page is never kept (no-store), but a browser kept app.js and style.css without asking for hours, so the
+    new page ran with the old code. Their links now name the files' version, and the browser asks about them each
+    time."""
+    page = client.get("/").text
+    links = page_links(page)
+    for name in ("app.js", "style.css"):
+        assert links[name] == hashlib.sha256((server.WEB_DIR / name).read_bytes()).hexdigest()[:12]
+        assert page.count(f"/static/{name}") == 1  # the only link to it has the version
+        r = client.get(f"/static/{name}?v={links[name]}")
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+        assert client.get(f"/static/{name}", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+    # A changed file gets a new link; the other one keeps its own
+    web = tmp_path / "web"
+    shutil.copytree(server.WEB_DIR, web)
+    monkeypatch.setattr(server, "WEB_DIR", web)
+    assert page_links(client.get("/").text) == links
+    (web / "app.js").write_text((web / "app.js").read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    after = page_links(client.get("/").text)
+    assert after["app.js"] != links["app.js"] and after["style.css"] == links["style.css"]
+
+
+# A fresh Python where loading NexLev's files fails with an error that isn't about a missing package
+BROKEN_NEXLEV = textwrap.dedent("""
+    import importlib.abc, importlib.machinery, json, sys
+    from pathlib import Path
+
+    class Broken(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+        def find_spec(self, name, path=None, target=None):
+            if name in ("toolkit.nexlev", "toolkit.nexlev_api"):
+                return importlib.machinery.ModuleSpec(name, self)
+
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
+            raise RuntimeError("something in " + module.__name__ + " went wrong")
+
+    sys.path.insert(0, sys.argv[1])
+    sys.meta_path.insert(0, Broken())
+    from toolkit import settings  # this test's own data folder, as in conftest.py
+    data = Path(sys.argv[2]) / "data"
+    settings.DATA_DIR, settings.SETTINGS_FILE, settings.COOKIES_FILE = data, data / "settings.json", data / "cookies.txt"
+    settings.MODELS_DIR, settings.TEMP_DIR, settings.CACHE_DIR = data / "models", data / "tmp", data / "cache"
+    settings.DEFAULTS["download_dir"] = str(Path(sys.argv[2]) / "downloads")
+    from fastapi.testclient import TestClient
+    from toolkit import applog, server, transcripts
+    with TestClient(server.app, base_url="http://127.0.0.1:8765") as client:
+        status = client.get("/api/status")
+        print(json.dumps({"status": status.status_code, "nexlev": status.json()["nexlev"],
+                          "card": client.get("/api/nexlev/status").status_code,
+                          "settings": client.get("/api/settings").status_code,
+                          "missing": [server.nexlev, server.nexlev_api, transcripts.nexlev],
+                          "captions_from_nexlev": transcripts._nexlev_mode(),
+                          "log": applog.log_path().read_text(encoding="utf-8")}))
+""")
+
+
+def test_the_app_starts_whatever_goes_wrong_in_nexlevs_files(tmp_path):
+    done = subprocess.run([sys.executable, "-c", BROKEN_NEXLEV, str(server.WEB_DIR.parent), str(tmp_path)],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    got = json.loads(done.stdout.splitlines()[-1])
+    assert got["status"] == 200 and got["settings"] == 200
+    assert got["nexlev"] == {"connected": False, "account": None, "needs_sign_in": False, "captions": "blocked"}
+    assert got["card"] == 404 and got["missing"] == [None, None, None] and got["captions_from_nexlev"] == "off"
+    # Why, for support
+    assert "NexLev's part of the app couldn't be loaded" in got["log"]
+    assert "RuntimeError: something in toolkit.nexlev went wrong" in got["log"]
+    assert "The NexLev card's part of the app couldn't be loaded" in got["log"]
 
 
 def test_status(client):

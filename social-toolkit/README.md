@@ -241,7 +241,7 @@ on this computer, not on claude.ai in a web browser and not in Claude's phone ap
 
 1. Install the [Claude app](https://claude.ai/download) if you don't have it yet, and open it once.
 2. In Social Toolkit, open **Settings → Use Social Toolkit in Claude** and press **Add to Claude app**.
-3. Claude opens its install window: click **Install**, then start a new chat in Claude.
+3. Claude opens its install window: click **Install** and confirm, then start a new chat in Claude.
    If nothing opens, the card says where it saved the file `Social Toolkit.mcpb`: double-click it, or drag it
    onto Claude's window.
 4. Press **Test** to check that Claude can start it. It says how many Social Toolkit tools Claude can use.
@@ -249,9 +249,10 @@ on this computer, not on claude.ai in a web browser and not in Claude's phone ap
 If Claude's install window never opens, open **Other ways** in the same card:
 
 - **Add it to Claude's settings file instead** puts Social Toolkit in Claude's own settings file. A backup of the
-  file is made first, and nothing else in it changes. Then quit Claude completely and open it again (on Windows,
-  right-click Claude's icon near the clock and choose **Quit**: closing the window isn't enough). **Remove**
-  takes it out again.
+  file is made first, and nothing else in it changes. Quit Claude completely first (on Windows, right-click
+  Claude's icon near the clock and choose **Quit**: closing the window isn't enough; on a Mac, press Cmd+Q in
+  Claude), because Claude can write over a change made while it's open. Then press **Add**, and open Claude again.
+  **Remove** takes it out again, the same way.
 - **Claude Code**: copy the line shown there and run it once in a terminal.
 
 **Then ask Claude**, for example (the card lists these with a **Copy** button each):
@@ -351,22 +352,22 @@ button at the top right says what and **How to fix**. Common problems:
 | "This content isn't available, try again later" (YouTube) | YouTube is limiting your connection for up to an hour after many videos. Wait, then do fewer at once. |
 | A site that used to work suddenly fails | Close the black window and start the app again: it checks for fixes to the download engine once a day. |
 | AI transcription is slow | Choose a smaller model (Settings → Model → *Base*), or use a free Groq key. |
-| AI transcription won't install or start (the header says *AI transcriber missing*) | Click it: Settings shows the cause and the fix. The quickest fix is a free Groq key (Settings → AI transcription → Groq). On Python 3.15 or newer the free transcriber can't install yet: install Python 3.14 (3.13 on an Intel Mac) from python.org, then close the black window and start the app again with the Start file. It switches over to that Python by itself. |
+| AI transcription won't install or start (the header says *AI transcriber missing*) | Click it: Settings shows the cause and the fix. The quickest fix is a free Groq key (Settings → AI transcription → Groq). On Python 3.15 or newer the free transcriber can't install yet: install Python 3.14 (3.13 on an Intel Mac) from python.org, then close the black window and start the app again with the Start file. It switches over to that Python by itself. On Windows, if you added Social Toolkit to Claude, quit Claude first: it keeps the app's files in use, and then the switch has to wait. |
 | A key doesn't work | Press **Check key** next to it in Settings: it says what's wrong and links to the page where you can copy the key again. Copy the whole key. |
 | "No Claude API key is saved" | Settings → Describe video → paste a key, or pick another AI. |
 | "Your Anthropic account is out of credit" | Add credit at platform.claude.com (Billing), or use Gemini's free tier. |
 | Gemini says you've hit your limit | Wait a minute, or use *Standard* detail (fewer frames, fewer requests). |
 | Ollama isn't found | Start the Ollama app, and check the address in Settings (normally `http://127.0.0.1:11434`). |
 | A description has parts marked "Not described" | The AI declined or garbled that part; the notes on the card say which. Try again, or try another AI. |
-| The app won't start after updating Python | Delete the `.venv` folder inside `social-toolkit` and start again. |
+| The app won't start after updating Python | If you added Social Toolkit to Claude, quit Claude first (on Windows, right-click Claude's icon near the clock and choose **Quit**): it keeps files in that folder in use. Then delete the `.venv` folder inside `social-toolkit` and start again. |
 | The black window says "Unzip the whole folder first" | Right-click the zip file, choose **Extract All**, then open `Start-Windows.bat` inside the extracted folder. |
 | The browser didn't open | Open the address shown in the black window, e.g. `http://127.0.0.1:8765`. |
 | The header says *App stopped* | The black window was closed, or the computer went to sleep. Start the app again with the Start file, then reload the page. |
 | Claude says Social Toolkit isn't open | Start the app with the Start file and keep the black window open, then ask Claude again. |
 | **Add to Claude app** saved a file, but Claude didn't open | Open the Claude app once, then press **Add to Claude app** again. Or double-click `Social Toolkit.mcpb` (the card says where it is), or use **Other ways → Add it to Claude's settings file instead**. |
-| Claude doesn't show Social Toolkit after adding it to its settings file | Quit Claude completely and open it again: on Windows, right-click Claude's icon near the clock and choose **Quit**; on a Mac, press Cmd+Q in Claude. |
-| The Claude card or the NexLev card says to open the app again with the Start file | The part that connects to Claude (and NexLev) installs when the app starts. Close the black window and start the app again with the Start file. |
-| You moved the `social-toolkit` folder, and Claude can't start Social Toolkit any more | Press **Add to Claude app** again (and **Add** again under *Other ways*, if you used that), so Claude finds the new folder. |
+| Claude doesn't show Social Toolkit after adding it to its settings file | Quit Claude completely: on Windows, right-click Claude's icon near the clock and choose **Quit**; on a Mac, press Cmd+Q in Claude. Then press **Add** again (Claude may have written over the change while it was open), and open Claude. |
+| The Claude card or the NexLev card says to open the app again with the Start file | The part that connects to Claude (and NexLev) installs when the app starts. Close the black window and start the app again with the Start file. If the black window then says the app will try again tomorrow, that part failed to install on the last few starts: start the app again the next day, with the internet connected. |
+| You moved the `social-toolkit` folder, and Claude can't start Social Toolkit any more | Press **Add to Claude app** again (and **Add** again under *Other ways*, if you used that), so Claude finds the new folder. For Claude Code, run `claude mcp remove social-toolkit -s user` in a terminal, then the line under *Other ways → Claude Code* again. |
 | Claude says it needs "Let Claude use paid services" | Turn it on in **Settings → Use Social Toolkit in Claude**, or switch Settings to free transcription on this computer (or *No AI* for descriptions). |
 | "The connection wasn't allowed on NexLev's page" | Press **Connect NexLev** again and choose **Allow** on NexLev's page. |
 | "NexLev ended your sign-in" | **Settings → NexLev → Connect NexLev** to sign in again. |
@@ -424,10 +425,12 @@ NexLev connection).
   Python version, which may not exist yet for a brand-new Python). **Add to Claude app** writes a desktop
   extension, `data/claude/Social Toolkit.mcpb`, and opens it. The settings-file way edits only
   `mcpServers["social-toolkit"]` in `claude_desktop_config.json` (on Windows in
-  `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude` for the Microsoft Store version,
-  otherwise `%APPDATA%\Claude`; on a Mac in `~/Library/Application Support/Claude`), keeping the last 5 backups next
-  to it. Claude Code: `claude mcp add --scope user social-toolkit -- "<python>" "<toolkit_mcp.py>"`. Descriptions
-  Claude starts are counted per day in `data/claude_usage.json`.
+  `%LOCALAPPDATA%\Claude-Data\Claude_pzs8sxrjxfjjc` for newer versions of the Claude app, as reported on Claude
+  Code's issue tracker, else `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude` once the
+  app has its own copy there, otherwise `%APPDATA%\Claude`; on a Mac in `~/Library/Application Support/Claude`),
+  keeping the last 5 backups next to it. Claude Code:
+  `claude mcp add --scope user social-toolkit -- "<python>" "<toolkit_mcp.py>"`. Descriptions Claude starts are
+  counted per day in `data/claude_usage.json`.
 - NexLev: the app signs in to NexLev's MCP server the way Claude does (OAuth 2.1 with its own registration and
   PKCE, a return address on `127.0.0.1`), keeps the sign-in in `data/nexlev.json` (readable only by your user
   account), renews it before it runs out, and calls only NexLev's caption tool (`get_video_transcript`). The page

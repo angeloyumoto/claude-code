@@ -376,7 +376,7 @@
           <summary>Other ways</summary>
           <div class="way">
             <h3>Add it to Claude's settings file instead</h3>
-            <p>Use this if Claude's install window doesn't open. Only Social Toolkit's part of the file changes, and a backup of the file is made first.</p>
+            <p>Use this if Claude's install window doesn't open. Quit Claude completely first (Claude can write over a change made while it's open), then press Add, then open Claude again. Only Social Toolkit's part of the file changes, and a backup of the file is made first.</p>
             <p class="small file-line" id="s-claude-file"></p>
             <div class="row">
               <button type="button" class="btn small" id="s-claude-config-add" aria-label="Add Social Toolkit to Claude's settings file">Add</button>
@@ -391,6 +391,7 @@
               <textarea class="command" id="s-claude-command" rows="2" readonly spellcheck="false" aria-label="The line that adds Social Toolkit to Claude Code"></textarea>
               <button type="button" class="btn small" id="s-claude-command-copy" aria-label="Copy the Claude Code line">Copy</button>
             </div>
+            <p class="small" id="s-claude-command-again">If Claude Code says social-toolkit already exists (after you moved the Social Toolkit folder, for example), first run <code>claude mcp remove social-toolkit -s user</code>, then the line above again.</p>
           </div>
         </details>
         <div class="sub-option">

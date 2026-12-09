@@ -492,10 +492,12 @@ ol.steps { margin: 0; padding-left: 22px; color: var(--text-2); font-size: 14px;
 .card-result.bad > svg { color: var(--critical); }
 .card-result.note > svg { color: var(--text-2); }
 .card-result .lines { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-.card-result code, .file-line code {
+.card-result code, .file-line code, .way p code {
   background: var(--surface-2); padding: 1px 6px; border-radius: 6px; font-size: 12px; color: var(--text);
   overflow-wrap: anywhere;
 }
+/* A command to type in a terminal: one click selects all of it, ready to copy. */
+.way p code { user-select: all; }
 .setting p.file-line:empty { display: none; }
 .file-line .in-file { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; color: var(--good-text); }
 .file-line .in-file svg { width: 14px; height: 14px; }

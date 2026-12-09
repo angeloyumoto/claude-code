@@ -18,11 +18,19 @@ import requests
 import yt_dlp
 from yt_dlp.networking import Request
 
-from . import applog, captions, nexlev, reddit, settings, uploads, whisper_engine
+from . import applog, captions, reddit, settings, uploads, whisper_engine
 from .errors import ToolkitError, friendly
 from .jobs import JobCancelled
 from .platforms import BROWSER_UA, PLATFORM_NAMES, classify, ytdlp_url
 from .ytdlp_utils import first_media_entry, meta_from_info, open_link, platform_from_info, site_options
+
+# NexLev's part has its own files. Transcripts (and the app, which needs this file) work without them, whatever goes
+# wrong in them; the app log says why.
+try:
+    from . import nexlev
+except Exception:  # noqa: BLE001
+    applog.exception("NexLev's part of the app couldn't be loaded")
+    nexlev = None
 
 PROFILE_KINDS = ("channel", "playlist", "subreddit", "reddit_user")
 NO_AUDIO_MESSAGE = "The audio couldn't be downloaded from this link."
@@ -46,18 +54,18 @@ class PaidTranscriptionRefused(ToolkitError):
     allowed (Settings: "Let Claude use paid services")."""
 
 
-def refuse_paid_for_claude(job, what: str = "no captions") -> None:
+def refuse_paid_for_claude(job, what: str = "no captions", lead: str | None = None) -> None:
     """Jobs started from Claude may use the paid Groq or OpenAI transcription only when the user allows Claude to
     spend money. Checked before the sound is downloaded for it, so nothing is sent to them. Transcribing on this
-    computer is free, so it is always allowed."""
+    computer is free, so it is always allowed. lead: the start of the message, when `what` doesn't say it."""
     if not (getattr(job, "options", None) or {}).get("from_claude"):
         return
     s = settings.load()
     engine = s.get("transcribe_engine")
     if engine not in whisper_engine.API_ENGINES or s.get("claude_can_spend") is True:
         return
-    lead = {"ai": "Transcribing this video with AI",
-            "file": "Transcribing this file"}.get(what, "This video has no captions, and transcribing it")
+    lead = lead or {"ai": "Transcribing this video with AI",
+                    "file": "Transcribing this file"}.get(what, "This video has no captions, and transcribing it")
     raise PaidTranscriptionRefused(
         f"{lead} would use your {whisper_engine.API_ENGINES[engine]['label']} account, which costs money.",
         "To let Claude do that, turn on \"Let Claude use paid services\" in Social Toolkit's Settings, or switch "
@@ -144,18 +152,44 @@ def youtube_video(job, video_id: str, lang: str, translate: bool) -> dict:
             result["notes"].insert(0, f"{why}, so the captions came through NexLev. {NEXLEV_USED}")
             return result
         after.append(why_not)
-    result = media_transcript(job, url, lang, translate, False, "youtube")
+    try:
+        result = media_transcript(job, url, lang, translate, False, "youtube")
+    except JobCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - said together with what went wrong before it
+        better = _backup_failed(job, exc, why, [*before, *after])
+        if better is None:
+            raise
+        raise better from exc
     if note.endswith("by AI.") and "captions" in result["source"].lower():
         note = "YouTube's caption service wouldn't translate the captions, so they were fetched another way."
     result["notes"][:0] = [*before, note, *after]
     return result
 
 
+def _backup_failed(job, exc: Exception, why: str, tried: list) -> ToolkitError | None:
+    """The backup ways failed too. Their error alone can mislead: it doesn't say that YouTube blocked the captions
+    (rather than having none), nor why NexLev didn't help, which may be the one thing to fix (Connect NexLev
+    again). The error with that added, or None when there's nothing to add."""
+    changed = None
+    if isinstance(exc, PaidTranscriptionRefused) and why:  # YouTube didn't say the video has no captions
+        try:
+            refuse_paid_for_claude(job, lead=f"{why}, and transcribing the video instead")
+        except PaidTranscriptionRefused as better:
+            changed = exc = better
+    notes = [note for note in tried if note]
+    if not notes:
+        return changed
+    message, hint = friendly(exc)
+    kind = PaidTranscriptionRefused if isinstance(exc, PaidTranscriptionRefused) else ToolkitError
+    return kind(" ".join([message, *notes]), hint)
+
+
 def _nexlev_mode() -> str:
     """When to ask NexLev for a YouTube video's captions: "first", "blocked" or "off". Off while NexLev isn't
     connected: then nothing changes, and nothing is said about it."""
     try:
-        return nexlev.captions_mode() if nexlev.status_brief()["connected"] else "off"
+        return nexlev.captions_mode() if nexlev is not None and nexlev.status_brief()["connected"] else "off"
     except Exception:  # noqa: BLE001 - the transcript works without NexLev
         return "off"
 

@@ -136,32 +136,55 @@ def _download_model(d: Path, job, progress) -> None:
                                    f"Getting the sound recognizer ({MODEL_MB} MB, only once)… "
                                    f"{int(min(got / total, 1.0) * 100)}%")
         wanted = {MODEL_NAME, LABELS_NAME}
-        with tarfile.open(tmp, "r:bz2") as tar:
-            for member in tar:
-                name = member.name.rsplit("/", 1)[-1]
-                if name not in wanted or not member.isfile():
-                    continue
-                src = tar.extractfile(member)
-                if src is None:
-                    continue
-                part = d / (name + ".part")  # written under our own name: nothing in the archive picks the path
-                with open(part, "wb") as out:
-                    out.write(src.read())
-                if name == MODEL_NAME and hashlib.sha256(part.read_bytes()).hexdigest() != MODEL_SHA256:
-                    part.unlink()
-                    raise ToolkitError("The sound recognizer that was downloaded isn't the expected file.",
-                                       "Try again later.")
-                os.replace(part, d / name)
-                wanted.discard(name)
-                if not wanted:  # what's left (the 39 MB full-size model) isn't needed: don't unpack it
-                    break
+        try:
+            with tarfile.open(tmp, "r:bz2") as tar:
+                for member in tar:
+                    name = member.name.rsplit("/", 1)[-1]
+                    if name not in wanted or not member.isfile():
+                        continue
+                    src = tar.extractfile(member)
+                    if src is None:
+                        continue
+                    part = d / (name + ".part")  # written under our own name: nothing in the archive picks the path
+                    with open(part, "wb") as out:
+                        out.write(src.read())
+                    if name == MODEL_NAME and hashlib.sha256(part.read_bytes()).hexdigest() != MODEL_SHA256:
+                        part.unlink()
+                        raise ToolkitError("What arrived wasn't the expected file.", "Try again later.")
+                    os.replace(part, d / name)
+                    wanted.discard(name)
+                    if not wanted:  # what's left (the 39 MB full-size model) isn't needed: don't unpack it
+                        break
+        # What arrived can't be unpacked: the download's problem, not this computer's (the note would send the user
+        # looking for one). Unpacking says "Invalid data stream" with no error number; this computer's own errors
+        # (a full disk, a folder it may not write to) have one.
+        except (tarfile.TarError, EOFError) as exc:
+            raise _not_unpacked(tmp) from exc
+        except OSError as exc:
+            if exc.errno is not None:
+                raise
+            raise _not_unpacked(tmp) from exc
         if wanted:
-            raise ToolkitError("The sound recognizer download was incomplete.", "Try again later.")
+            raise ToolkitError("The download arrived incomplete.", "Try again later.")
     finally:
         try:
             tmp.unlink()
         except OSError:
             pass
+
+
+def _not_unpacked(download: Path) -> ToolkitError:
+    """Why the download couldn't be unpacked, in plain words: damaged on the way, or not the archive at all (a
+    Wi-Fi sign-in page or a web filter's page answers instead of the file on some networks)."""
+    try:
+        with open(download, "rb") as fh:
+            archive = fh.read(3) == b"BZh"  # how every file of its kind starts
+    except OSError:
+        archive = True
+    if archive:
+        return ToolkitError("The download arrived damaged or cut short.", "Try again later.")
+    return ToolkitError("What arrived wasn't the sound recognizer: a Wi-Fi sign-in page or a web filter may have "
+                        "answered instead.", "Try again later.")
 
 
 # --------------------------------------------------------------------------- the classifier

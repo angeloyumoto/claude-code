@@ -43,6 +43,9 @@ RENEW_EARLY_SECONDS = 120  # renew the sign-in this long before it runs out
 # Once NexLev says the allowance is used up, the app stops asking for this long: a batch of transcripts would
 # otherwise knock on NexLev's door for every video, to hear the same answer
 ALLOWANCE_REST_SECONDS = 600
+# Once a lookup has waited for NexLev in vain (HTTP_SECONDS or more, then failed), the app stops asking for this long:
+# the lookups waiting their turn would otherwise each wait as long, one after another
+NO_ANSWER_REST_SECONDS = 60
 CLIENT_NAME = "Social Toolkit"
 # The scopes NexLev's sign-in offers (its discovery document); with them the app can show which account is connected
 SCOPES = "openid profile email"
@@ -96,6 +99,10 @@ class AllowanceUsed(NexLevError):
 
 class _Refused(Exception):
     """NexLev turned the stored sign-in down and asked for a new one, which can't happen without the user."""
+
+
+def _no_answer() -> NexLevError:
+    return NexLevError("NexLev took too long to answer just now.", "Try again in a minute.")
 
 
 def not_installed_hint() -> str:
@@ -177,6 +184,19 @@ def _change(connection: str | None, **changes: Any) -> bool:
         return True
 
 
+def _kept_secrets() -> list[str]:
+    """The sign-in the app keeps. NexLev's own error text, which goes to the log for support, may quote it: the log
+    hides these like the keys saved in Settings."""
+    data = _read()
+    tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+    client = data.get("client") if isinstance(data.get("client"), dict) else {}
+    return [value for value in (tokens.get("access_token"), tokens.get("refresh_token"), tokens.get("id_token"),
+                                client.get("client_secret")) if isinstance(value, str)]
+
+
+applog.keep_hidden(_kept_secrets)
+
+
 def _is_connected(data: dict) -> bool:
     tokens = data.get("tokens")
     return isinstance(tokens, dict) and isinstance(tokens.get("access_token"), str) and bool(tokens["access_token"])
@@ -204,13 +224,15 @@ def _expiry(expires_in: Any) -> float | None:
 # --------------------------------------------------------------------------- what Settings shows
 
 def status_brief() -> dict:
-    """{"connected", "account"} for /api/status. Reads data/nexlev.json only (no network) and never fails."""
+    """{"connected", "account", "needs_sign_in"} for /api/status. Reads data/nexlev.json only (no network) and never
+    fails. needs_sign_in: still connected, but NexLev turned the sign-in down the last time it was asked."""
     try:
         data = _read()
         connected = _is_connected(data)
-        return {"connected": connected, "account": _account_of(data) if connected else None}
+        return {"connected": connected, "account": _account_of(data) if connected else None,
+                "needs_sign_in": connected and data.get("turned_down") is True}
     except Exception:  # noqa: BLE001 - the status must always answer
-        return {"connected": False, "account": None}
+        return {"connected": False, "account": None, "needs_sign_in": False}
 
 
 def captions_mode() -> str:
@@ -227,15 +249,11 @@ def status() -> dict:
     sign-in itself. needs_sign_in: still connected, but NexLev turned the sign-in down the last time it was asked,
     so the card offers Connect NexLev again."""
     brief = status_brief()
-    try:
-        connection = _read().get("connection")
-    except Exception:  # noqa: BLE001 - the status must always answer
-        connection = None
     with _flow_lock:
-        pending, error, turned_down = _pending, _last_error, _turned_down
+        pending, error = _pending, _last_error
     signing_in = bool(pending and not pending.finished.is_set() and not pending.stopped
                       and time.time() - pending.started < SIGN_IN_SECONDS)
-    needs_sign_in = bool(brief["connected"] and turned_down is not None and turned_down == connection)
+    needs_sign_in = brief["needs_sign_in"]
     if needs_sign_in and not error:
         error = TURNED_DOWN
     return {**brief, "signing_in": signing_in, "needs_sign_in": needs_sign_in and not signing_in,
@@ -428,10 +446,8 @@ class _SignIn:
 
 _pending: _SignIn | None = None
 _last_error: str | None = None
-_rest_until = 0.0  # no lookups before this time (ALLOWANCE_REST_SECONDS)
-# The connection NexLev turned down when last asked (the file still holds it): Settings offers to sign in again
-# until a lookup with it works or a new sign-in replaces it
-_turned_down: str | None = None
+_rest_until = 0.0  # no lookups before this time (ALLOWANCE_REST_SECONDS, NO_ANSWER_REST_SECONDS)
+_rest_problem: Callable[[], NexLevError] = AllowanceUsed  # what a lookup asked for in that time hears
 
 
 def _stop(sign_in: _SignIn | None, reason: str) -> None:
@@ -617,8 +633,7 @@ def _run_sign_in(sign_in: _SignIn, sdk: dict) -> None:
 
 def _commit(sign_in: _SignIn, storage: _Storage, endpoints: dict | None) -> str:
     """The sign-in worked: keep it (and the registration it used) in place of the old one. Returns the new
-    connection's id."""
-    global _turned_down
+    connection's id. (A sign-in NexLev turned down before goes with the old one.)"""
     tokens = storage.new_tokens
     if tokens is None:
         raise NexLevError("NexLev didn't finish the sign-in.", "Press Connect NexLev again.")
@@ -643,7 +658,6 @@ def _commit(sign_in: _SignIn, storage: _Storage, endpoints: dict | None) -> str:
                 }
                 _write({k: v for k, v in data.items() if v is not None})
                 _rest()  # another account, or a new plan: its allowance is its own
-                _turned_down = None
     return data["connection"]
 
 
@@ -799,20 +813,20 @@ def _note_ended() -> None:
         _last_error = "NexLev ended your sign-in. Press Connect NexLev to sign in again."
 
 
-def _rest(seconds: float = 0) -> None:
-    """Ask NexLev for nothing for this long (0: ask again from now on)."""
-    global _rest_until
+def _rest(seconds: float = 0, problem: Callable[[], NexLevError] = AllowanceUsed) -> None:
+    """Ask NexLev for nothing for this long (0: ask again from now on). A lookup in that time hears problem()."""
+    global _rest_until, _rest_problem
     _rest_until = time.time() + seconds if seconds else 0.0
+    _rest_problem = problem
 
 
 def disconnect() -> None:
     """Forget the sign-in, and stop one in progress. (NexLev keeps no connection open; Connect makes a new one.)"""
-    global _pending, _last_error, _turned_down
+    global _pending, _last_error
     with _flow_lock:
         _stop(_pending, _STOPPED)
         _pending = None
         _last_error = None
-        _turned_down = None
         _rest()
         with _file_lock:
             try:
@@ -846,20 +860,25 @@ def call(tool: str, arguments: dict, timeout: float = CALL_SECONDS,
         raise NexLevError("Social Toolkit doesn't use that NexLev tool.", None)
     if not _is_connected(_read()):
         raise NeedsSignIn("NexLev isn't connected.", CONNECT_AGAIN)
-    if time.time() < _rest_until:  # NexLev said the allowance is used up a moment ago: it would say so again
-        raise AllowanceUsed()
+    if time.time() < _rest_until:  # NexLev said a moment ago that the allowance is used up (or didn't answer)
+        raise _rest_problem()
     sdk = _sdk()
     while not _call_lock.acquire(timeout=0.25):  # wait for the lookup before this one, but let Cancel work
         if stop and stop():
             raise Stopped("Stopped.")
     try:
-        if time.time() < _rest_until:  # the lookup this one waited for heard that the allowance is used up
-            raise AllowanceUsed()
+        if time.time() < _rest_until:  # the lookup this one waited for heard so
+            raise _rest_problem()
         connection = _read().get("connection")
+        began = time.monotonic()
         try:
             result = _ask_with_renewal(sdk, tool, arguments, timeout, stop)
         except NeedsSignIn:
             _note_turned_down(connection, True)
+            raise
+        except NexLevError as problem:
+            if type(problem) is NexLevError and time.monotonic() - began >= HTTP_SECONDS:
+                _rest(NO_ANSWER_REST_SECONDS, _no_answer)  # NexLev stopped answering
             raise
     finally:
         _call_lock.release()
@@ -875,14 +894,23 @@ def call(tool: str, arguments: dict, timeout: float = CALL_SECONDS,
 
 
 def _note_turned_down(connection: str | None, turned_down: bool) -> None:
-    """Remember whether NexLev just turned down this connection's sign-in (Settings offers Connect NexLev again
-    while it has). An answer of any other kind, a refusal included, means NexLev accepted the sign-in."""
-    global _turned_down
-    with _flow_lock:
+    """Remember whether NexLev just turned down this connection's sign-in: Settings offers Connect NexLev again
+    while it has, also once the app is opened again (data/nexlev.json keeps it, with the sign-in it is about).
+    An answer of any other kind, a refusal included, means NexLev accepted the sign-in: the offer goes, and so does
+    what a sign-in that didn't work in the meantime left on the card (the one the app keeps works)."""
+    global _last_error
+    with _file_lock:
+        data = _read()
+        if data.get("connection") != connection or not _is_connected(data):
+            return  # Disconnect, a newer sign-in, or one NexLev ended: the card says what that needs
         if turned_down:
-            _turned_down = connection
-        elif _turned_down == connection:
-            _turned_down = None
+            if data.get("turned_down") is not True:
+                _change(connection, turned_down=True)
+            return
+        if "turned_down" in data:
+            _change(connection, turned_down=None)
+    with _flow_lock:
+        _last_error = None
 
 
 def _ask_with_renewal(sdk: dict, tool: str, arguments: dict, timeout: float, stop):

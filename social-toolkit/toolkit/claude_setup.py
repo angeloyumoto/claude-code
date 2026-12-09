@@ -11,9 +11,11 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -109,8 +111,10 @@ def find_desktop(platform: str | None = None, env: dict | None = None, home: Pat
     """Where the Claude app keeps its settings file here: {"found", "where", "config_file", "home"}.
 
     home is Claude's own folder, which must exist before its settings file may be made. On Windows the Claude app is
-    a packaged app: once it has its own copy of the settings file (in its package folder), it reads only that copy;
-    until then it reads the one in AppData, which a new copy in the package would hide, other servers and all.
+    a packaged app: newer versions keep their settings in a Claude-Data folder of their own (as reported on Claude
+    Code's issue tracker in 2026; Anthropic doesn't document it). Before that, once it has its own copy of the
+    settings file (in its package folder), it reads only that copy; until then it reads the one in AppData, which a
+    new copy in the package would hide, other servers and all.
     """
     platform = platform or sys.platform
     env = os.environ if env is None else env
@@ -118,11 +122,14 @@ def find_desktop(platform: str | None = None, env: dict | None = None, home: Pat
     if _windows(platform):
         local, roaming = env.get("LOCALAPPDATA"), env.get("APPDATA")
         classic = Path(roaming) / "Claude" / CONFIG_NAME if roaming else None
+        data = _claude_data(Path(local)) if local else None
+        if data is not None:
+            return _desktop(True, "Claude app", data / CONFIG_NAME, data)
         package = Path(local) / "Packages" / MSIX_PACKAGE if local else None
         if package is not None and package.is_dir():
             own = package / "LocalCache" / "Roaming" / "Claude" / CONFIG_NAME
             file = own if own.exists() or classic is None or not classic.exists() else classic
-            return _desktop(True, "Claude app (Microsoft Store version)", file, package)
+            return _desktop(True, "Claude app", file, package)
         if classic is not None and classic.parent.is_dir():
             return _desktop(True, "Claude app", classic, classic.parent)
         old = Path(local) / "AnthropicClaude" if local else None  # the installer before the packaged app
@@ -139,6 +146,20 @@ def find_desktop(platform: str | None = None, env: dict | None = None, home: Pat
     folder = home / ".config" / "Claude"  # Linux: only unofficial builds of the Claude app
     return _desktop(folder.is_dir(), "Claude app" if folder.is_dir() else None, folder / CONFIG_NAME,
                     folder if folder.is_dir() else None)
+
+
+def _claude_data(local: Path) -> Path | None:
+    """The folder newer Windows versions of the Claude app keep their settings in: %LOCALAPPDATA%\\Claude-Data, then
+    the app's package name (in any capitals). None when there's none."""
+    try:
+        folders = [folder for folder in (local / "Claude-Data").iterdir() if folder.is_dir()]
+        ours = [folder for folder in folders if folder.name.lower() == MSIX_PACKAGE.lower()]
+        if ours:
+            return ours[0]
+        with_file = [folder for folder in folders if (folder / CONFIG_NAME).is_file()]  # a package name not known yet
+        return max(with_file, key=lambda folder: (folder / CONFIG_NAME).stat().st_mtime, default=None)
+    except OSError:
+        return None
 
 
 def _desktop(found: bool, where: str | None, file: Path | None, home: Path | None) -> dict:
@@ -167,10 +188,22 @@ def _read_config(file: Path) -> dict:
     text = file.read_bytes().decode("utf-8-sig")
     if not text.strip():
         return {}  # nothing in it to lose
-    data = json.loads(text)
+    # A number too large to keep (1e400) or NaN/Infinity: written back, it would make the file one Claude can't read
+    data = json.loads(text, parse_float=_finite, parse_constant=_not_a_number)
     if not isinstance(data, dict) or not isinstance(data.get("mcpServers", {}), dict):
         raise ValueError("not Claude's settings")
     return data
+
+
+def _finite(text: str) -> float:
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError("a number too large to keep")
+    return number
+
+
+def _not_a_number(name: str) -> float:
+    raise ValueError(f"{name} isn't allowed in a settings file")
 
 
 def in_config(file: Path | None, python: str, script: str) -> bool:
@@ -292,13 +325,13 @@ def add_bundle() -> dict:
     except (OSError, subprocess.SubprocessError):
         opened = False
     if opened:
-        message = (f"Claude is opening its install window. Click Install there, then start a new chat in Claude. "
-                   f"If nothing opens, double-click \"{BUNDLE_NAME}\" in {path.parent}.")
+        message = ("Claude is opening its install window. Click Install there and confirm, then start a new chat in "
+                   f"Claude. If nothing opens, double-click \"{BUNDLE_NAME}\" in {path.parent}.")
     elif not desktop["found"] and (_windows() or sys.platform == "darwin"):
         message = f"{DOWNLOAD_CLAUDE}, open it once, then press Add to Claude app again."
     else:
         message = (f"Saved \"{BUNDLE_NAME}\" in {path.parent}. Open that file with the Claude app (or drag it onto "
-                   "Claude's window) and click Install.")
+                   "Claude's window), then click Install and confirm.")
     return {"ok": True, "message": message, "opened": opened, "path": str(path)}
 
 
@@ -311,6 +344,20 @@ def _quit_advice() -> str:
     if sys.platform == "darwin":
         return "Now quit Claude completely (press Cmd+Q in Claude) and open it again."
     return "Now quit Claude completely and open it again."
+
+
+def _after_change(button: str) -> str:
+    """What to do once the file changed. Claude can write over its settings file while it's open (reported for the
+    Windows app), so a change made then may be gone once Claude quits: made again with Claude closed, it stays."""
+    if _windows():
+        how = (" (right-click Claude's icon near the clock, bottom right of the screen, and choose Quit: closing its "
+               "window isn't enough)")
+    elif sys.platform == "darwin":
+        how = " (press Cmd+Q in Claude)"
+    else:
+        how = ""
+    return (f"Now open Claude. If Claude was open when you pressed {button}, quit Claude completely first{how}, "
+            f"press {button} again, then open Claude.")
 
 
 _BACKUP = re.compile(r"\.bak-(\d{8}-\d{6})(?:-(\d+))?")  # after the file's name: when it was made, then a number
@@ -335,6 +382,7 @@ def _backup(file: Path) -> Path:
     n = max((number for (when, number), _ in _backups(file) if when == stamp), default=0) + 1
     target = file.with_name(f"{file.name}.bak-{stamp}" + (f"-{n}" if n > 1 else ""))
     shutil.copyfile(file, target)
+    shutil.copymode(file, target)  # as private as the file
     # The copy just made always stays (even if the clock was put back): then the newest of the others
     others = [path for _, path in _backups(file) if path != target]
     for old in others[:max(0, len(others) - (KEEP_BACKUPS - 1))]:
@@ -350,8 +398,9 @@ def change_config(action: str, desktop: dict | None = None, python: str | None =
     """POST /api/claude/config: add Social Toolkit to Claude's settings file, or take it out.
 
     Only mcpServers["social-toolkit"] changes; everything else Claude keeps there stays as it was. The file is backed
-    up first and replaced in one step. A file that isn't valid is left alone, and the file is only made where Claude's
-    own folder already exists.
+    up first and replaced in one step, keeping who may read it; a link to a file kept elsewhere stays a link. A file
+    that isn't valid, or that is read-only, is left alone, and the file is only made where Claude's own folder already
+    exists.
     """
     if action not in ("add", "remove"):
         return {"ok": False, "message": "Unknown change.", "file": "", "backup": None}
@@ -387,18 +436,30 @@ def change_config(action: str, desktop: dict | None = None, python: str | None =
     else:
         del servers[SERVER_NAME]
     data["mcpServers"] = servers
+    # A link (settings kept in another folder): change the file it points to, and keep the link
+    target = Path(os.path.realpath(file)) if exists and file.is_symlink() else file
+    try:
+        read_only = exists and not stat.S_IMODE(target.stat().st_mode) & stat.S_IWUSR
+    except OSError:
+        read_only = False  # the write below says what's wrong
+    if read_only:
+        return {"ok": False, "file": shown, "backup": None,
+                "message": "Claude's settings file is read-only, so Social Toolkit left it as it is. Use \"Add to "
+                           "Claude app\" instead, or make the file changeable first."}
     backup = None
-    tmp = file.with_name(f".{file.name}.{os.getpid()}.tmp")
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
     try:
         if exists:
             backup = _backup(file)
         else:
             file.parent.mkdir(parents=True, exist_ok=True)
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump(data, fh, indent=2, ensure_ascii=False)
+            json.dump(data, fh, indent=2, ensure_ascii=False, allow_nan=False)  # only what Claude can read back
             fh.write("\n")
-        os.replace(tmp, file)
-    except OSError as exc:
+        if exists:
+            shutil.copymode(target, tmp)  # it often holds other programs' keys: as private as it was
+        os.replace(tmp, target)
+    except (OSError, ValueError) as exc:
         reason = getattr(exc, "strerror", None) or str(exc)
         return {"ok": False, "file": shown, "backup": str(backup) if backup else None,
                 "message": f"Couldn't change Claude's settings file ({reason}). Quit Claude, then try again."}
@@ -406,7 +467,8 @@ def change_config(action: str, desktop: dict | None = None, python: str | None =
         tmp.unlink(missing_ok=True)
     done = "Added Social Toolkit to Claude's settings file." if action == "add" else \
         "Took Social Toolkit out of Claude's settings file."
-    return {"ok": True, "message": f"{done} {_quit_advice()}", "file": shown,
+    after = _after_change("Add" if action == "add" else "Remove")
+    return {"ok": True, "message": f"{done} {after}", "file": shown,
             "backup": str(backup) if backup else None}
 
 

@@ -1119,13 +1119,30 @@ def test_the_bat_makes_the_venv_again_when_run_py_asks():
         'ren "%~dp0.venv" %OLDVENV% 2>nul',  # all at once or not at all: never half deleted
         'if exist "%~dp0.venv" goto switch_later',  # its exit code isn't trusted: the folder is looked at
         "goto find_python"]
-    # Still in use: said in plain words, and the app starts as before
+    # Still in use: said in plain words, and the app starts as before. The Claude app keeps the app's own Python
+    # running while it is open (once Social Toolkit was added to it), and closing its window isn't enough.
     later = code[code.index(":switch_later") + 1:]
-    assert later[:5] == [
+    assert later[:6] == [
         'set "OLDVENV="',
-        "echo   Couldn't switch the app over now: its files are in use (is another Social Toolkit window open?).",
+        "echo   Couldn't switch the app over now: its files are in use (by another Social Toolkit window, or by Claude?).",
         "echo   It starts as before. To switch, close every Social Toolkit window, then start the app again.",
+        "echo   If you added Social Toolkit to Claude, quit Claude first: right-click its icon near the clock, then Quit.",
         "echo.", "goto run"]
+    # The same when the .venv folder has to be deleted by hand
+    assert code[code.index(":failed") + 1:][:4] == [
+        "echo.", "echo   The app stopped with an error (see the messages above).",
+        'echo   If this keeps happening, delete the ".venv" folder next to this file and try again.',
+        "echo   (If you added Social Toolkit to Claude, quit Claude first: right-click its icon near the clock, then "
+        "Quit.)"]
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    venv = next(line for line in readme.splitlines() if line.startswith("| The app won't start after updating Python"))
+    assert venv.endswith("| If you added Social Toolkit to Claude, quit Claude first (on Windows, right-click Claude's "
+                         "icon near the clock and choose **Quit**): it keeps files in that folder in use. Then delete "
+                         "the `.venv` folder inside `social-toolkit` and start again. |")
+    switch = next(line for line in readme.splitlines() if line.startswith("| AI transcription won't install or start"))
+    assert switch.endswith("It switches over to that Python by itself. On Windows, if you added Social Toolkit to "
+                           "Claude, quit Claude first: it keeps the app's files in use, and then the switch has to "
+                           "wait. |")
     # The old copy is kept until the new environment is made, then deleted; not "First-time setup" after a switch
     made = code[code.index(":make_venv") + 1:]
     assert made[:7] == [

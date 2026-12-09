@@ -384,9 +384,79 @@ def test_model_download_refuses_a_different_file(monkeypatch):
 
     body = _tarball({"pkg/model.int8.onnx": b"tampered", "pkg/class_labels_indices.csv": b"x"})
     monkeypatch.setattr(requests, "get", lambda url, **kw: _FakeResponse(body))
-    with pytest.raises(ToolkitError, match="isn't the expected file"):
+    with pytest.raises(ToolkitError, match="wasn't the expected file"):
         sounds.ensure_model.real()
     assert not sounds.model_ready() and not (sounds.model_dir() / "model.int8.onnx").exists()
+
+
+class _Reply(_FakeResponse):
+    def __init__(self, body: bytes, status: int = 200):
+        super().__init__(body)
+        self.status_code = status
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} Client Error: Not Found for url: {sounds.MODEL_URL}",
+                                     response=self)
+
+
+def _damaged(body: bytes, at: float) -> bytes:
+    damaged = bytearray(body)
+    start = int(len(body) * at)
+    damaged[start:start + 50] = bytes(b ^ 0xFF for b in damaged[start:start + 50])
+    return bytes(damaged)
+
+
+# An archive of the right kind, with the two files the app keeps and one it doesn't unpack (as the real one)
+_LARGE = _tarball({"pkg/class_labels_indices.csv": b"index,mid,display_name\n",
+                   "pkg/model.int8.onnx": bytes(range(256)) * 4000 + hashlib.sha512(b"a").digest() * 30000,
+                   "pkg/model.onnx": hashlib.sha512(b"b").digest() * 40000})
+COMPUTER = "it couldn't be saved on this computer"
+NOT_IT = "what arrived wasn't the sound recognizer: a Wi-Fi sign-in page or a web filter may have answered instead"
+DAMAGED = "the download arrived damaged or cut short"
+
+
+@pytest.mark.parametrize("reply, reason", [
+    # A hotel, school or office network's sign-in page, or a web filter's page, instead of the file
+    (_Reply(b"<html><body>Please sign in to the hotel Wi-Fi to continue</body></html>"), NOT_IT),
+    (_Reply(b""), NOT_IT),
+    (_Reply(_LARGE[:len(_LARGE) // 2]), DAMAGED),  # cut short
+    (_Reply(_damaged(_LARGE, 0.3)), DAMAGED),
+    (_Reply(_tarball({"pkg/model.int8.onnx": b"another file", "pkg/class_labels_indices.csv": b"x"})),
+     "what arrived wasn't the expected file"),
+    (_Reply(_tarball({"pkg/readme.txt": b"not the files"})), "the download arrived incomplete"),
+    # github.com answered, but without the file (it was moved, or a filter refused it)
+    (_Reply(b"Not Found", 404), "github.com, where it's kept, didn't hand it over"),
+])
+def test_a_failed_recognizer_download_blames_the_right_thing(monkeypatch, fake_job, reply, reason):
+    """Only a problem with this computer (a full disk, say) is called one: the user would look for it there."""
+    monkeypatch.setattr(sounds, "ensure_model", sounds.ensure_model.real)  # the real download, with a stand-in reply
+    monkeypatch.setattr(requests, "get", lambda url, **kw: reply)
+    monkeypatch.setattr(sounds, "tagger_installed", lambda: True)
+    monkeypatch.setattr(sounds, "analyse", lambda *a, **k: {"sounds": [], "tagged": False})
+    notes: list[str] = []
+    describe._measure_sounds(fake_job(), "clip.mp4", 8.0, notes)
+    assert notes == [f"The sound recognizer couldn't be downloaded ({reason}), so music and sound effects weren't "
+                     "identified. Silences and sudden loud sounds were still measured."]
+    assert not sounds.model_ready() and not list(settings.TEMP_DIR.iterdir())  # nothing half-made is kept
+
+
+def test_a_full_disk_while_unpacking_the_recognizer_is_this_computers(monkeypatch, fake_job):
+    model = b"the right model"
+    monkeypatch.setattr(sounds, "ensure_model", sounds.ensure_model.real)
+    monkeypatch.setattr(sounds, "MODEL_SHA256", hashlib.sha256(model).hexdigest())
+    body = _tarball({"pkg/model.int8.onnx": model, "pkg/class_labels_indices.csv": b"x"})
+    monkeypatch.setattr(requests, "get", lambda url, **kw: _Reply(body))
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(sounds.os, "replace", full)
+    monkeypatch.setattr(sounds, "tagger_installed", lambda: True)
+    monkeypatch.setattr(sounds, "analyse", lambda *a, **k: {"sounds": [], "tagged": False})
+    notes: list[str] = []
+    describe._measure_sounds(fake_job(), "clip.mp4", 8.0, notes)
+    assert notes[0].startswith(f"The sound recognizer couldn't be downloaded ({COMPUTER}), ")
 
 
 def test_caption_sound_notes_keep_their_times():

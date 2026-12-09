@@ -187,6 +187,35 @@ def test_other_ways_is_closed_and_has_the_settings_file_and_claude_code():
     assert "['File: ', pathCode(r.file)]" in js and "['Backup of the file from before: ', pathCode(r.backup)]" in js
 
 
+def test_the_claude_code_copy_button_looks_like_the_examples_copy_buttons():
+    examples = re.search(r"btn\('Copy', \(\) => copyText\(text\), '([\w ]+)', '(\w+)'", js_function("drawClaude"))
+    assert examples, "the examples' Copy buttons"
+    assert Elements(card("s-claude")).by_id("s-claude-command-copy")[1]["class"] == examples.group(1)
+    assert f"$('#s-claude-command-copy').prepend(icon('{examples.group(2)}'));" in read("app.js")
+
+
+REMOVE_FROM_CLAUDE_CODE = f"claude mcp remove {claude_setup.SERVER_NAME} -s user"
+
+
+def test_after_moving_the_folder_claude_code_users_are_told_to_take_the_old_one_out_first():
+    """Claude Code refuses the card's line while Social Toolkit is already in it ("already exists"), and keeps the old,
+    moved folder. The card and the README say how to take the old one out first."""
+    # The same name and the same place (every folder) as the line that adds it
+    assert f" --scope user {claude_setup.SERVER_NAME} -- " in claude_setup.code_command("/a/python", "/a/toolkit_mcp.py")
+    markup = card("s-claude")
+    other = markup[markup.index('<details class="other-ways" id="s-claude-other">'):markup.index("</details>")]
+    claude_code = other[other.index("<h3>Claude Code</h3>"):]
+    assert claude_code.index('id="s-claude-command-copy"') < claude_code.index('id="s-claude-command-again"')
+    assert element_text(claude_code, "s-claude-command-again") == (
+        f"If Claude Code says {claude_setup.SERVER_NAME} already exists (after you moved the Social Toolkit folder, for "
+        f"example), first run {REMOVE_FROM_CLAUDE_CODE}, then the line above again.")
+    assert f"<code>{REMOVE_FROM_CLAUDE_CODE}</code>" in claude_code  # shown as a command, one click selects it all
+    assert ".way p code { user-select: all; }" in read("style.css")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    moved = next(line for line in readme.splitlines() if line.startswith("| You moved the `social-toolkit` folder"))
+    assert f"For Claude Code, run `{REMOVE_FROM_CLAUDE_CODE}` in a terminal" in moved
+
+
 def test_no_claude_app_links_to_its_download_page():
     markup = card("s-claude")
     get = markup[markup.index('id="s-claude-get"'):]
@@ -251,8 +280,8 @@ def test_the_nexlev_card_when_connected():
 
 
 def test_no_developer_words_on_the_page_for_the_new_parts():
-    # What the two cards show
-    shown = Elements(card("s-claude") + card("s-nexlev")).text()
+    # What the two cards show (the Claude Code line that takes Social Toolkit out is a command to type, as it is)
+    shown = Elements(card("s-claude") + card("s-nexlev")).text().replace(REMOVE_FROM_CLAUDE_CODE, "")
     assert not DEVELOPER_WORDS.search(shown), DEVELOPER_WORDS.search(shown)
     for tag, attrs in Elements(card("s-claude") + card("s-nexlev")).tags:
         for name in ("aria-label", "title", "placeholder"):
@@ -425,9 +454,12 @@ def claude_card(cases: list) -> list:
 
 
 WINDOWS = {"platform": "win32", "start_file": "Start-Windows", "mcp": True}
+# What the Start file says while it waits a day before trying a part again (run.py), and what the cards say about it
+TRY_TOMORROW = ("If the black window then says the app will try again tomorrow, this part failed to install on the last "
+                "few starts: start the app again tomorrow, with the internet connected.")
 SETUP = {"ready": True, "python": "C:\\social-toolkit\\.venv\\Scripts\\python.exe",
          "script": "C:\\social-toolkit\\toolkit_mcp.py",
-         "desktop": {"found": True, "where": "Claude app (Microsoft Store version)", "in_config": False,
+         "desktop": {"found": True, "where": "Claude app", "in_config": False,
                      "config_file": "C:\\Users\\Sam\\AppData\\Local\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Roaming"
                                     "\\Claude\\claude_desktop_config.json"},
          "code": {"found": True, "command": 'claude mcp add --scope user social-toolkit -- '
@@ -449,7 +481,7 @@ def test_the_claude_card_in_each_state():
     ])
     first = ready[0]
     assert first["install"] is None and first["disabled"] == [] and first["get"] is False
-    assert first["file"] == ("The Claude app (Microsoft Store version) reads this file: C:\\Users\\Sam\\AppData\\Local"
+    assert first["file"] == ("The Claude app reads this file: C:\\Users\\Sam\\AppData\\Local"
                              "\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Roaming\\Claude\\claude_desktop_config.json")
     assert first["inFile"] is False
     assert first["command"] == SETUP["code"]["command"] and first["left"] == "7 left today" and first["tryShown"]
@@ -461,12 +493,15 @@ def test_the_claude_card_in_each_state():
     assert ready[1]["left"] == "0 left today"
     # No Claude app: where to get it, and no settings file to show
     assert ready[2]["get"] is True and ready[2]["file"] == "" and ready[2]["disabled"] == []
-    # Not installed yet: the Start file finishes it, and every button waits for that
+    # Not installed yet: the Start file finishes it, and every button waits for that. After 3 failed starts in a row
+    # the Start file waits a day before trying again, and says so: then starting it again today doesn't help.
     for state in ready[3:5]:
         assert state["install"] == ("The Claude app connection isn't installed yet. Close Social Toolkit (the black "
-                                    "window) and open it again with Start-Windows to finish installing this part.")
+                                    "window) and open it again with Start-Windows to finish installing this part. "
+                                    + TRY_TOMORROW)
         assert state["disabled"] == ["#s-claude-add", "#s-claude-test", "#s-claude-config-add",
                                      "#s-claude-config-remove", "#s-claude-command-copy"]
+    assert 'say(f" The app will try again tomorrow. {fallback})")' in (ROOT / "run.py").read_text(encoding="utf-8")
     assert ready[5] == {"install": None, "disabled": [], "get": False, "file": "", "inFile": False, "command": "",
                         "tryShown": False, "examples": [], "copied": [], "left": ""}
     assert [e[0] for e in ready[6]["examples"]] == ["Ask this"] and ready[6]["left"] == ""
@@ -562,7 +597,7 @@ def test_the_nexlev_card_in_each_state():
     # The part that connects isn't installed yet: the Start file finishes it
     assert got[8]["connectOff"] is True and got[8]["install"] == (
         "Connecting NexLev needs a part of Social Toolkit that isn't installed yet. Close Social Toolkit (the black "
-        "window) and open it again with Start-Windows to finish installing it.")
+        "window) and open it again with Start-Windows to finish installing it. " + TRY_TOMORROW)
     assert got[9]["connected"] and got[9]["account"] == "Connected as a@b.c"
 
 
@@ -953,9 +988,10 @@ def test_whats_set_up_has_a_claude_app_row():
     assert got[2]["Claude app"] == restart and got[3]["Claude app"] == restart
     assert got[4]["Claude app"][0] == "opt"
     assert got[5] == {}  # an app that doesn't say has no rows for them
-    # Claude's install window was opened for this folder (the app can't see Claude's extensions, the page remembers)
-    assert got[6]["Claude app"] == ["ok", "Added with Add to Claude app. Ask Claude in a chat while this app is open.",
-                                    [["Change", CLAUDE_CARD]]]
+    # Claude's install window was opened for this folder (the app can't see Claude's extensions, the page remembers).
+    # Whether the user clicked Install and confirmed there, nobody knows: the row says only what was done.
+    assert got[6]["Claude app"] == ["ok", "Sent to Claude's install window. If you clicked Install there and confirmed, "
+                                          "ask Claude in a chat while this app is open.", [["Change", CLAUDE_CARD]]]
     assert got[7]["Claude app"][0] == "opt"  # added from another folder: Claude can't start it from there any more
     add = read("app.js")
     add = add[add.index("$('#s-claude-add').addEventListener('click'"):]
@@ -1127,7 +1163,8 @@ def test_long_text_wraps_inside_the_cards():
 def test_the_readme_explains_both():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     claude = readme[readme.index("## 4. Use Social Toolkit in Claude"):readme.index("## 5. Connect NexLev")]
-    for words in ("**Add to Claude app**", "**Test**", "https://claude.ai/download", "**Other ways**",
+    for words in ("**Add to Claude app**", "click **Install** and confirm", "**Test**", "https://claude.ai/download",
+                  "**Other ways**",
                   "not on claude.ai in a web browser", "Claude's phone app", "**Claude Code**", "Keep Social Toolkit open",
                   f"**{claude_setup.SPEND_SWITCH}**", f"**{claude_setup.PER_DAY_LABEL}**", "billed to your own accounts",
                   claude_setup.EXAMPLES[0]):
@@ -1138,6 +1175,10 @@ def test_the_readme_explains_both():
                   "the same one Claude uses", "**Disconnect**"):
         assert words in nexlev_part, words
     assert "## 7. If something goes wrong" in readme
+    restart = next(line for line in readme.splitlines() if line.startswith("| The Claude card or the NexLev card says"))
+    assert restart.endswith("If the black window then says the app will try again tomorrow, that part failed to "
+                            "install on the last few starts: start the app again the next day, with the internet "
+                            "connected. |")
     curious = readme[readme.index("## For the technically curious"):]
     for name in ("toolkit_mcp.py", "data/nexlev.json", "data/claude_usage.json", "data/claude/Social Toolkit.mcpb",
                  "`mcp`"):

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -23,7 +24,7 @@ import requests
 from fastapi.testclient import TestClient
 
 from toolkit import applog, nexlev, nexlev_api, server, settings, transcripts, uploads
-from toolkit.errors import friendly
+from toolkit.errors import ToolkitError, friendly
 from toolkit.jobs import JobCancelled
 
 HERE = Path(__file__).resolve().parent
@@ -55,7 +56,6 @@ def nexlev_stays_local(monkeypatch):
     for the next."""
     monkeypatch.setattr(nexlev, "SERVER_URL", f"http://127.0.0.1:{free_port()}/api/claude-mcp")
     monkeypatch.setattr(nexlev, "_rest_until", 0.0)  # no used-up allowance left over from another test
-    monkeypatch.setattr(nexlev, "_turned_down", None)  # nor a sign-in NexLev turned down
     no_proxy = ",".join(part for part in (os.environ.get("NO_PROXY", ""), "127.0.0.1", "localhost") if part)
     monkeypatch.setenv("NO_PROXY", no_proxy)
     monkeypatch.setenv("no_proxy", no_proxy)
@@ -170,7 +170,7 @@ def made_up_connection() -> None:
 # =============================================================================== not connected
 
 def test_not_connected_is_quiet_and_asks_nothing(monkeypatch):
-    assert nexlev.status_brief() == {"connected": False, "account": None}
+    assert nexlev.status_brief() == {"connected": False, "account": None, "needs_sign_in": False}
     assert nexlev.status() == {"connected": False, "account": None, "signing_in": False, "needs_sign_in": False,
                                "error": None}
     assert nexlev.captions_mode() == "blocked"
@@ -184,10 +184,10 @@ def test_status_brief_never_fails():
     nexlev.auth_file().parent.mkdir(parents=True)
     for text in ("not json", "[1, 2]", '{"tokens": "x"}', '{"tokens": {"access_token": ""}}', "\x00\xff"):
         nexlev.auth_file().write_text(text, encoding="latin-1")
-        assert nexlev.status_brief() == {"connected": False, "account": None}
+        assert nexlev.status_brief() == {"connected": False, "account": None, "needs_sign_in": False}
     nexlev.auth_file().unlink()
     nexlev.auth_file().mkdir()  # not even a file
-    assert nexlev.status_brief() == {"connected": False, "account": None}
+    assert nexlev.status_brief() == {"connected": False, "account": None, "needs_sign_in": False}
 
 
 def test_captions_setting():
@@ -227,7 +227,7 @@ def test_connect_through_settings(client, fake):
         "connected": True, "account": "creator@example.com", "signing_in": False, "needs_sign_in": False,
         "error": None, "captions": "blocked"}
     assert client.get("/api/status").json()["nexlev"] == {"connected": True, "account": "creator@example.com",
-                                                          "captions": "blocked"}
+                                                          "needs_sign_in": False, "captions": "blocked"}
     assert fake.registrations == 1 and fake.authorizations == 1
     assert fake.calls == []  # connecting spends none of the user's NexLev allowance
 
@@ -361,7 +361,8 @@ def test_without_the_connection_part_the_app_still_works(client, monkeypatch):
     assert r.json()["detail"].startswith("The part of Social Toolkit that connects to NexLev isn't installed yet. "
                                          "Close Social Toolkit and open it again with ")
     assert client.get("/api/nexlev/status").json()["connected"] is False
-    assert client.get("/api/status").json()["nexlev"] == {"connected": False, "account": None, "captions": "blocked"}
+    assert client.get("/api/status").json()["nexlev"] == {"connected": False, "account": None, "needs_sign_in": False,
+                                                          "captions": "blocked"}
 
 
 def test_disconnect(client, connected):
@@ -370,7 +371,8 @@ def test_disconnect(client, connected):
     assert client.get("/api/nexlev/status").json() == {
         "connected": False, "account": None, "signing_in": False, "needs_sign_in": False, "error": None,
         "captions": "blocked"}
-    assert client.get("/api/status").json()["nexlev"] == {"connected": False, "account": None, "captions": "blocked"}
+    assert client.get("/api/status").json()["nexlev"] == {"connected": False, "account": None, "needs_sign_in": False,
+                                                          "captions": "blocked"}
     with pytest.raises(nexlev.NeedsSignIn):
         nexlev.transcript(VIDEO)
     assert connected.calls == []
@@ -431,7 +433,7 @@ def test_a_second_connect_replaces_the_first(fake):
     assert nexlev.status()["signing_in"] is True
     back = browser(second_url)
     assert nexlev.finish_sign_in(back["code"], back["state"])["ok"]
-    assert nexlev.status_brief() == {"connected": True, "account": "creator@example.com"}
+    assert nexlev.status_brief() == {"connected": True, "account": "creator@example.com", "needs_sign_in": False}
 
 
 def test_an_expired_sign_in_is_renewed_quietly(connected):
@@ -456,7 +458,7 @@ def test_a_refused_renewal_asks_to_connect_again(connected):
     with pytest.raises(nexlev.NeedsSignIn) as caught:
         nexlev.transcript(VIDEO)
     assert (caught.value.message, caught.value.hint) == ("NexLev ended your sign-in.", nexlev.CONNECT_AGAIN)
-    assert nexlev.status_brief() == {"connected": False, "account": None}
+    assert nexlev.status_brief() == {"connected": False, "account": None, "needs_sign_in": False}
     assert nexlev.status()["error"] == "NexLev ended your sign-in. Press Connect NexLev to sign in again."
     assert connected.calls == []
     assert "tokens" not in nexlev._read() and nexlev._read()["client"]  # kept for the next Connect
@@ -516,6 +518,59 @@ def test_turned_down_until_nexlev_accepts_the_sign_in_again(client, connected):
                                "error": None}
 
 
+def status_after_a_restart() -> dict:
+    """What Settings' NexLev card shows once the app is closed and opened again: a new Python, the same data
+    folder (nothing is asked of NexLev for it)."""
+    code = ("import json, sys; from pathlib import Path; from toolkit import nexlev, settings; "
+            "settings.DATA_DIR = Path(sys.argv[1]); print(json.dumps(nexlev.status()))")
+    done = subprocess.run([sys.executable, "-c", code, str(settings.DATA_DIR)], cwd=str(HERE.parent),
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_a_sign_in_nexlev_turned_down_is_still_offered_after_a_restart(connected):
+    """The sign-in is kept in data/nexlev.json, and so is what NexLev last said about it: opened again, the app still
+    offers Connect NexLev again instead of showing a plain "Connected" that doesn't work."""
+    connected.refuse_access = True
+    with pytest.raises(nexlev.NeedsSignIn):
+        nexlev.transcript(VIDEO)
+    assert status_after_a_restart() == {"connected": True, "account": "creator@example.com", "signing_in": False,
+                                        "needs_sign_in": True, "error": nexlev.TURNED_DOWN}
+
+    connected.refuse_access = False  # NexLev takes the kept sign-in again
+    assert nexlev.transcript(VIDEO)["segments"]
+    assert "turned_down" not in nexlev._read()
+    assert status_after_a_restart()["needs_sign_in"] is False
+
+
+def test_the_status_claude_reads_says_when_nexlev_turned_the_sign_in_down(client, connected):
+    """/api/status (what toolkit_status tells Claude) says so too, not only Settings' card."""
+    connected.refuse_access = True
+    with pytest.raises(nexlev.NeedsSignIn):
+        nexlev.transcript(VIDEO)
+    assert client.get("/api/status").json()["nexlev"] == {"connected": True, "account": "creator@example.com",
+                                                          "needs_sign_in": True, "captions": "blocked"}
+
+
+def test_an_old_sign_in_error_goes_once_nexlev_takes_the_kept_sign_in_again(client, connected):
+    """Connect NexLev again didn't work (Deny on NexLev's page), but then NexLev accepts the sign-in the app kept:
+    the card says Connected, without the old error and its "press Connect NexLev again" (that button is gone)."""
+    connected.refuse_access = True
+    with pytest.raises(nexlev.NeedsSignIn):
+        nexlev.transcript(VIDEO)
+    connected.refuse_access = False
+    connected.deny = True
+    client.get(browser(client.post("/api/nexlev/connect", headers=H).json()["url"])["address"])
+    st = client.get("/api/nexlev/status").json()
+    assert st["needs_sign_in"] and st["error"].startswith("The connection wasn't allowed")
+    connected.deny = False
+    assert nexlev.transcript(VIDEO)["segments"]
+    assert client.get("/api/nexlev/status").json() == {
+        "connected": True, "account": "creator@example.com", "signing_in": False, "needs_sign_in": False,
+        "error": None, "captions": "blocked"}
+
+
 def test_a_nexlev_that_stops_answering_doesnt_hold_the_sign_in_up(fake, monkeypatch):
     """Every request to NexLev has a time limit, the ones the sign-in makes included."""
     monkeypatch.setattr(nexlev, "HTTP_SECONDS", 1)
@@ -542,6 +597,39 @@ def test_the_whole_sign_in_has_a_time_limit(fake, monkeypatch):
     assert not nexlev.status_brief()["connected"]
 
 
+def test_lookups_waiting_their_turn_dont_each_wait_for_a_nexlev_that_stopped_answering(connected, monkeypatch):
+    """NexLev stops answering. The first lookup waits for it in vain; the ones waiting their turn (a batch of
+    transcripts) hear so at once instead of each waiting as long, one after another. A while later NexLev is asked
+    again."""
+    monkeypatch.setattr(nexlev, "HTTP_SECONDS", 1)
+    monkeypatch.setattr(nexlev, "NO_ANSWER_REST_SECONDS", 3)
+    connected.tool_delay = 5
+    problems: list = []
+
+    def lookup():
+        try:
+            nexlev.transcript(VIDEO)
+        except nexlev.NexLevError as exc:
+            problems.append((exc.message, exc.hint))
+
+    started = time.monotonic()
+    threads = [threading.Thread(target=lookup) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert len(problems) == 3 and len(connected.calls) == 1  # only the first one was sent to NexLev
+    assert problems.count(("NexLev took too long to answer just now.", "Try again in a minute.")) == 2
+    assert time.monotonic() - started < 2.5
+
+    connected.tool_delay = 0
+    with pytest.raises(nexlev.NexLevError, match="too long to answer just now"):
+        nexlev.transcript(VIDEO)
+    while time.time() < nexlev._rest_until:  # NO_ANSWER_REST_SECONDS after the first lookup gave up
+        time.sleep(0.1)
+    assert nexlev.transcript(VIDEO)["segments"] and len(connected.calls) == 2
+
+
 def test_nexlevs_own_error_text_goes_to_the_log_only(connected):
     connected.tool_error = "Error 500 at https://internal.nexlev.example/db?user=42: connection reset by peer"
     with pytest.raises(nexlev.NexLevError) as caught:
@@ -549,6 +637,21 @@ def test_nexlevs_own_error_text_goes_to_the_log_only(connected):
     assert (caught.value.message, caught.value.hint) == ("NexLev had a problem on its side.", None)
     assert "internal.nexlev.example" in applog.log_path().read_text(encoding="utf-8")  # for support
     assert nexlev.status()["needs_sign_in"] is False  # the sign-in was fine
+
+
+def test_nexlevs_own_error_text_never_puts_the_sign_in_in_the_log(connected):
+    """NexLev's own words go to the log, and from there into Support details, which the user pastes into a message
+    for help. The sign-in they may quote doesn't: NexLev's lookups would work with it."""
+    tokens = nexlev._read()["tokens"]
+    access, refresh = tokens["access_token"], tokens["refresh_token"]
+    connected.tool_error = f"Session {access} has expired; refresh with {refresh} or sign in again"
+    with pytest.raises(nexlev.NexLevError):
+        nexlev.transcript(VIDEO)
+    log = applog.log_path().read_text(encoding="utf-8")
+    assert "Session [hidden] has expired; refresh with [hidden] or sign in again" in log
+    details = applog.support_details({"version": "x"})
+    for text in (log, details):
+        assert access not in text and refresh not in text
 
 
 def test_nexlev_keeps_the_log_quiet(caplog, connected):
@@ -1006,6 +1109,43 @@ def test_cancelling_a_job_stops_the_nexlev_lookup(client, monkeypatch, connected
     assert client.post(f"/api/jobs/{job['id']}/cancel", headers=H).status_code == 200
     assert poll(client, job["id"])["status"] == "cancelled"
     assert time.time() - started < 3 and used == []
+
+
+def test_youtube_blocked_and_every_way_failing_says_why_nexlev_didnt_help(monkeypatch, fake_job, connected):
+    """YouTube blocks the app, NexLev turned the sign-in down, and the backup ways fail too: the error says what to
+    do about NexLev (the way round YouTube's block), not only what the last way said."""
+    youtube_says(monkeypatch, blocked())
+    connected.refuse_access = True
+
+    def media_transcript(job, url, lang, translate, force_ai, platform, progress=(0.0, 1.0)):
+        raise ToolkitError("YouTube wants to confirm you're not a robot.", "Try again in an hour.")
+
+    monkeypatch.setattr(transcripts, "media_transcript", media_transcript)
+    with pytest.raises(ToolkitError) as caught:
+        transcripts.run(fake_job(YT))
+    assert friendly(caught.value) == (
+        "YouTube wants to confirm you're not a robot. NexLev couldn't get the captions. NexLev didn't accept your "
+        "sign-in. Open Settings > NexLev and press Connect NexLev again.", "Try again in an hour.")
+
+
+def test_youtube_blocking_its_captions_isnt_called_no_captions(monkeypatch, fake_job, connected):
+    """Claude may not use the paid transcription, and YouTube blocked the captions: the video may well have them."""
+    settings.save({"transcribe_engine": "groq", "groq_api_key": "made-up-key-for-tests"})
+    video_without_captions(monkeypatch)
+    youtube_says(monkeypatch, blocked())
+    connected.tool_error = "rate_limited: weekly limit reached"
+    with pytest.raises(transcripts.PaidTranscriptionRefused) as caught:
+        transcripts.run(fake_job(YT, {"from_claude": True}))
+    assert friendly(caught.value) == (
+        "YouTube blocked the caption request from your network, and transcribing the video instead would use your "
+        f"Groq account, which costs money. NexLev couldn't get the captions. {ALLOWANCE}", PAID_HINT)
+
+    nexlev.disconnect()  # without NexLev: nothing about it
+    with pytest.raises(transcripts.PaidTranscriptionRefused) as caught:
+        transcripts.run(fake_job(YT, {"from_claude": True}))
+    assert friendly(caught.value) == (
+        "YouTube blocked the caption request from your network, and transcribing the video instead would use your "
+        "Groq account, which costs money.", PAID_HINT)
 
 
 def test_a_claude_job_that_would_cost_money_fails_plainly(client, monkeypatch):

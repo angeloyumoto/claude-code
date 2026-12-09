@@ -2277,8 +2277,11 @@
     const ready = claudePartReady();
     const install = $('#s-claude-install');
     install.hidden = ready;
+    // After 3 failed starts in a row, the Start file waits a day before it tries this part again (run.py)
     replaceKids(install, ready ? [] : fileSafe("The Claude app connection isn't installed yet. Close Social Toolkit (the black "
-      + `window) and open it again with ${startFile()} to finish installing this part.`));
+      + `window) and open it again with ${startFile()} to finish installing this part. If the black window then says `
+      + 'the app will try again tomorrow, this part failed to install on the last few starts: start the app again '
+      + 'tomorrow, with the internet connected.'));
     for (const sel of CLAUDE_BUTTONS) $(sel).disabled = !ready;
     // Only once the app has looked: "isn't on this computer" mustn't flash up while it's being asked
     const desktop = info.desktop && typeof info.desktop === 'object' ? info.desktop : null;
@@ -2332,6 +2335,7 @@
       r => [...said(r), typeof r.file === 'string' && r.file && ['File: ', pathCode(r.file)],
         typeof r.backup === 'string' && r.backup && ['Backup of the file from before: ', pathCode(r.backup)]]));
   }
+  $('#s-claude-command-copy').prepend(icon('copy')); // like the examples' Copy buttons
   $('#s-claude-command-copy').addEventListener('click', () => {
     const line = $('#s-claude-command').value;
     if (line) copyText(line);
@@ -2433,7 +2437,9 @@
     const missing = !!(STATUS && STATUS.mcp === false);
     $('#s-nexlev-install').hidden = !missing;
     replaceKids($('#s-nexlev-install'), missing ? fileSafe('Connecting NexLev needs a part of Social Toolkit that isn\'t '
-      + `installed yet. Close Social Toolkit (the black window) and open it again with ${startFile()} to finish installing it.`) : []);
+      + `installed yet. Close Social Toolkit (the black window) and open it again with ${startFile()} to finish installing it. `
+      + 'If the black window then says the app will try again tomorrow, this part failed to install on the last few '
+      + 'starts: start the app again tomorrow, with the internet connected.') : []);
     $('#s-nexlev-connect').disabled = missing;
     again.disabled = missing;
     // Under it: what the last button here did, the sign-in on its way, or why the last one failed
@@ -2813,7 +2819,8 @@
       const inFile = typeof CLAUDE_SETUP === 'object' && CLAUDE_SETUP && CLAUDE_SETUP.desktop && CLAUDE_SETUP.desktop.in_config;
       if (!claudePartReady()) rows.push(row('info', CLAUDE_APP, `Needs a restart to finish installing: ${startAgain()}.`));
       else if (inFile) rows.push(row('ok', CLAUDE_APP, "Added to the Claude app's settings file. Ask Claude in a chat while this app is open.", change(card)));
-      else if (claudeAdded()) rows.push(row('ok', CLAUDE_APP, 'Added with Add to Claude app. Ask Claude in a chat while this app is open.', change(card)));
+      // The page only knows that Claude's install window was opened, not whether the user installed it there
+      else if (claudeAdded()) rows.push(row('ok', CLAUDE_APP, "Sent to Claude's install window. If you clicked Install there and confirmed, ask Claude in a chat while this app is open.", change(card)));
       else rows.push(row('opt', CLAUDE_APP, 'Ready to add. Then you can ask Claude for transcripts, downloads and channel numbers in a chat.', go('Add to Claude', card)));
     }
 

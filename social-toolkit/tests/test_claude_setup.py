@@ -7,6 +7,8 @@ from __future__ import annotations
 import datetime as dt
 import json
 import shlex
+import shutil
+import stat
 import sys
 import threading
 import time
@@ -95,6 +97,22 @@ def test_a_hand_edited_settings_file_falls_back_to_the_defaults():
     assert s["claude_can_spend"] is True and s["claude_describe_per_day"] == 3
 
 
+def test_a_number_too_long_for_the_settings_file_falls_back_too(client):
+    """A whole number of 300 digits can't become a float (OverflowError): it mustn't make every settings read fail,
+    or Settings couldn't even be opened to fix it."""
+    settings.ensure_dirs()
+    settings.SETTINGS_FILE.write_text('{"transcribe_engine": "local", "claude_describe_per_day": ' + "9" * 320 + "}",
+                                      encoding="utf-8")
+    settings._cache_mtime = None
+    assert settings.load()["claude_describe_per_day"] == 10 and settings.load()["transcribe_engine"] == "local"
+    assert client.get("/api/status").json()["folder_ok"] is True
+    assert client.get("/api/settings").json()["claude_describe_per_day"] == 10
+    refused = client.post("/api/settings", json={"claude_describe_per_day": int("9" * 320)}, headers=H)
+    assert refused.status_code == 400 and refused.json()["detail"] == "Type a whole number from 1 to 100."
+    assert client.post("/api/settings", json={"claude_describe_per_day": 12}, headers=H).status_code == 200
+    assert settings.load()["claude_describe_per_day"] == 12
+
+
 # --------------------------------------------------------------------------- Claude's settings file
 
 def desktop_at(folder: Path, found: bool = True) -> dict:
@@ -147,6 +165,49 @@ def test_a_settings_file_with_a_mistake_is_left_alone(tmp_path):
         assert file.read_bytes() == broken and backups(file) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="who may read a file works differently on Windows")
+def test_a_private_settings_file_and_its_backups_stay_private(tmp_path):
+    """Claude's settings file often holds other programs' keys: a file only its owner may read stays so, and so do
+    the copies of it."""
+    file = tmp_path / claude_setup.CONFIG_NAME
+    file.write_text('{"mcpServers": {}}', encoding="utf-8")
+    file.chmod(0o600)
+    r = change("add", tmp_path)
+    assert r["ok"] is True
+    assert stat.S_IMODE(file.stat().st_mode) == 0o600 and stat.S_IMODE(Path(r["backup"]).stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links need extra rights on Windows")
+def test_a_settings_file_kept_elsewhere_stays_a_link(tmp_path):
+    real = tmp_path / "dotfiles" / claude_setup.CONFIG_NAME
+    real.parent.mkdir()
+    real.write_text('{"mcpServers": {}, "globalShortcut": "Ctrl+Space"}', encoding="utf-8")
+    folder = tmp_path / "Claude"
+    folder.mkdir()
+    link = folder / claude_setup.CONFIG_NAME
+    link.symlink_to(real)
+    r = change("add", folder)
+    assert r["ok"] is True and link.is_symlink()
+    assert json.loads(real.read_text(encoding="utf-8"))["mcpServers"]["social-toolkit"]["args"] == [WIN_SCRIPT]
+    assert not list(real.parent.glob(".*.tmp")) and not list(folder.glob(".*.tmp"))
+    assert change("remove", folder)["ok"] is True and link.is_symlink()
+    assert json.loads(real.read_text(encoding="utf-8")) == {"mcpServers": {}, "globalShortcut": "Ctrl+Space"}
+
+
+def test_a_read_only_settings_file_is_left_alone(tmp_path):
+    file = tmp_path / claude_setup.CONFIG_NAME
+    file.write_text('{"mcpServers": {}}', encoding="utf-8")
+    file.chmod(stat.S_IREAD)
+    try:
+        r = change("add", tmp_path)
+        assert r["ok"] is False and r["backup"] is None and r["message"].startswith(
+            "Claude's settings file is read-only, so Social Toolkit left it as it is.")
+        assert file.read_text(encoding="utf-8") == '{"mcpServers": {}}' and backups(file) == []
+        assert not stat.S_IMODE(file.stat().st_mode) & stat.S_IWUSR
+    finally:
+        file.chmod(stat.S_IREAD | stat.S_IWRITE)  # so the test folder can be cleaned up on Windows
+
+
 def test_backups_keep_the_last_five(tmp_path):
     file = tmp_path / claude_setup.CONFIG_NAME
     file.write_text('{"mcpServers": {}}', encoding="utf-8")
@@ -183,6 +244,41 @@ def test_removing_takes_out_only_social_toolkit(tmp_path):
     again = change("remove", tmp_path)
     assert again["ok"] is True and "nothing to remove" in again["message"] and again["backup"] is None
     assert claude_setup.change_config("move", desktop_at(tmp_path))["ok"] is False
+
+
+def test_a_number_claude_couldnt_read_back_leaves_its_settings_file_alone(tmp_path):
+    """Written back, 1e400 would become Infinity (and NaN would stay NaN): a file Claude can't read, which would stop
+    every server in it. Such a file is left exactly as it was; ordinary numbers, however long, are kept."""
+    file = tmp_path / claude_setup.CONFIG_NAME
+    for text in ('{"mcpServers": {}, "preferences": {"zoom": 1e400}}',
+                 '{"mcpServers": {}, "preferences": {"zoom": NaN}}',
+                 '{"mcpServers": {}, "preferences": {"zoom": -Infinity}}'):
+        file.write_text(text, encoding="utf-8")
+        r = change("add", tmp_path)
+        assert r["ok"] is False and "left it as it is" in r["message"], text
+        assert file.read_text(encoding="utf-8") == text
+        assert not list(tmp_path.glob("*.bak-*"))  # not even a backup was needed
+    file.write_text('{"mcpServers": {}, "preferences": {"zoom": 1.5e3, "id": 123456789012345678901234567890}}',
+                    encoding="utf-8")
+    assert change("add", tmp_path)["ok"] is True
+    assert json.loads(file.read_text(encoding="utf-8"))["preferences"] == {"zoom": 1500.0,
+                                                                          "id": 123456789012345678901234567890}
+
+
+def test_a_change_made_while_claude_was_open_is_made_again_with_claude_closed(tmp_path, monkeypatch):
+    """Claude can write over its settings file while it's open, so the change could be gone once it quits: the
+    message says to quit Claude, press the same button again, then open Claude."""
+    file = tmp_path / claude_setup.CONFIG_NAME
+    file.write_text('{"mcpServers": {}}', encoding="utf-8")
+    added = change("add", tmp_path)["message"]
+    assert added == ("Added Social Toolkit to Claude's settings file. Now open Claude. If Claude was open when you "
+                     "pressed Add, quit Claude completely first, press Add again, then open Claude.")
+    monkeypatch.setattr(claude_setup, "_windows", lambda platform=None: True)
+    removed = change("remove", tmp_path)["message"]
+    assert removed == ("Took Social Toolkit out of Claude's settings file. Now open Claude. If Claude was open when "
+                       "you pressed Remove, quit Claude completely first (right-click Claude's icon near the clock, "
+                       "bottom right of the screen, and choose Quit: closing its window isn't enough), press Remove "
+                       "again, then open Claude.")
 
 
 def test_the_settings_file_is_made_only_where_claude_is(tmp_path):
@@ -232,7 +328,7 @@ def test_finding_the_claude_app_on_windows(tmp_path):
     package.mkdir(parents=True)
     found = claude_setup.find_desktop("win32", env, tmp_path)
     # The packaged app with no file of its own yet reads the AppData one; with none anywhere, its own
-    assert found["where"] == "Claude app (Microsoft Store version)" and found["config_file"] == own
+    assert found["where"] == "Claude app" and found["config_file"] == own
     classic.write_text("{}")
     assert claude_setup.find_desktop("win32", env, tmp_path)["config_file"] == classic
     own.parent.mkdir(parents=True)
@@ -243,6 +339,36 @@ def test_finding_the_claude_app_on_windows(tmp_path):
     (tmp_path / "L2" / "AnthropicClaude").mkdir(parents=True)
     found = claude_setup.find_desktop("win32", old_installer, tmp_path)
     assert found["found"] is True and found["config_file"] == tmp_path / "R2" / "Claude" / claude_setup.CONFIG_NAME
+
+
+def test_newer_claude_apps_on_windows_keep_their_settings_in_claude_data(tmp_path):
+    """Newer Windows versions of the Claude app read %LOCALAPPDATA%\\Claude-Data\\<package name>\\
+    claude_desktop_config.json; the package folder then holds only a note that the settings moved (as reported on
+    Claude Code's issue tracker, 2026)."""
+    local, roaming = tmp_path / "Local", tmp_path / "Roaming"
+    roaming.mkdir()
+    env = {"LOCALAPPDATA": str(local), "APPDATA": str(roaming)}
+    package = local / "Packages" / claude_setup.MSIX_PACKAGE / "LocalCache" / "Roaming" / "Claude"
+    package.mkdir(parents=True)
+    (package / f".user-data-left.{claude_setup.MSIX_PACKAGE}").write_text("{}")
+    live = local / "Claude-Data" / claude_setup.MSIX_PACKAGE.lower() / claude_setup.CONFIG_NAME
+    live.parent.mkdir(parents=True)
+    live.write_text('{"preferences": {"menuBarEnabled": false}}', encoding="utf-8")
+    found = claude_setup.find_desktop("win32", env, tmp_path)
+    assert (found["found"], found["where"], found["config_file"], found["home"]) == (True, "Claude app", live,
+                                                                                     live.parent)
+    assert claude_setup.change_config("add", found, WIN_PYTHON, WIN_SCRIPT)["ok"] is True
+    assert claude_setup.in_config(live, WIN_PYTHON, WIN_SCRIPT)
+    assert json.loads(live.read_text(encoding="utf-8"))["preferences"] == {"menuBarEnabled": False}
+    assert not (package / claude_setup.CONFIG_NAME).exists()  # no second file the Claude app doesn't read
+
+    live.unlink()  # its folder with no settings file yet: that's where one goes
+    assert claude_setup.find_desktop("win32", env, tmp_path)["config_file"] == live
+    other = local / "Claude-Data" / "AnthropicPBC.Claude_madeup" / claude_setup.CONFIG_NAME
+    other.parent.mkdir()
+    other.write_text("{}")
+    shutil.rmtree(live.parent)  # only a package name it doesn't know, with a settings file in it
+    assert claude_setup.find_desktop("win32", env, tmp_path)["config_file"] == other
 
 
 def test_finding_the_claude_app_on_a_mac_and_claude_code(tmp_path, monkeypatch):
@@ -291,11 +417,15 @@ def test_add_to_claude_app_route(client, venv_here, monkeypatch):
     assert manifest["server"]["mcp_config"]["command"] == sys.executable
     assert manifest["server"]["mcp_config"]["args"] == [str(ROOT / "toolkit_mcp.py")]
     assert r["opened"] is False and claude_setup.BUNDLE_NAME in r["message"]  # Linux: nothing opens it
+    # Claude's install window asks to confirm after Install: until then nothing is installed
+    assert r["message"].endswith("then click Install and confirm.")
 
     opened = []
     monkeypatch.setattr(claude_setup, "_open_file", lambda p: opened.append(p) or True)
     r = client.post("/api/claude/bundle", headers=H).json()
-    assert r["opened"] is True and opened == [path] and "Click Install" in r["message"]
+    assert r["opened"] is True and opened == [path]
+    assert r["message"].startswith("Claude is opening its install window. Click Install there and confirm, then start "
+                                   "a new chat in Claude.")
     assert client.post("/api/claude/bundle").status_code == 403  # the page's header is needed
 
     monkeypatch.setattr(claude_setup, "venv_python", lambda platform=None: Path("/nowhere/python"))
@@ -485,18 +615,20 @@ def test_status_says_whether_the_claude_part_and_nexlev_are_there(client, monkey
     s = client.get("/api/status").json()
     assert s["mcp"] is True  # the tests' Python has it (requirements-dev.txt)
     monkeypatch.setattr(server, "nexlev", None)
-    assert client.get("/api/status").json()["nexlev"] == {"connected": False, "account": None, "captions": "blocked"}
+    assert client.get("/api/status").json()["nexlev"] == {"connected": False, "account": None, "needs_sign_in": False,
+                                                          "captions": "blocked"}
     monkeypatch.setattr(server, "nexlev", SimpleNamespace(status_brief=lambda: {
         "connected": True, "account": "made-up-account@example.com", "access_token": "eyJmadeup.madeup.madeup"},
         captions_mode=lambda: "first"))
     assert client.get("/api/status").json()["nexlev"] == {"connected": True, "account": "made-up-account@example.com",
-                                                          "captions": "first"}
+                                                          "needs_sign_in": False, "captions": "first"}
 
     def broken():
         raise OSError("the file can't be read")
 
     monkeypatch.setattr(server, "nexlev", SimpleNamespace(status_brief=broken, captions_mode=lambda: "first"))
-    assert client.get("/api/status").json()["nexlev"] == {"connected": False, "account": None, "captions": "blocked"}
+    assert client.get("/api/status").json()["nexlev"] == {"connected": False, "account": None, "needs_sign_in": False,
+                                                          "captions": "blocked"}
 
 
 def test_support_details_never_include_nexlev(client, monkeypatch):

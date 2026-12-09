@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import http.client
 import json
+import os
 import re
 import sys
 import time
@@ -36,10 +37,13 @@ from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from mcp.types import ToolAnnotations  # noqa: E402
 from pydantic import Field  # noqa: E402
 
+import toolkit  # noqa: E402
 from toolkit import __version__  # noqa: E402
 from toolkit.applog import hide_keys  # noqa: E402
+from toolkit.platforms import split_urls  # noqa: E402
 
 APP_NAME = "Social Toolkit"
+APP_FOLDER = Path(toolkit.__file__).resolve().parent.parent  # the Social Toolkit this program is part of
 RUNNING_FILE = HERE / "data" / "running.json"  # run.py writes the open app's port here
 FIRST_PORT = 8765
 LONGEST_WAIT = 100  # seconds one call may wait for jobs: well under the Claude app's 180 seconds per call
@@ -151,20 +155,45 @@ def _request(port: int, method: str, path: str, body: Any = None, timeout: float
 _port: int | None = None  # the open app's port, once found
 
 
+class OtherApp(ToolError):
+    """The Social Toolkit that answered isn't the one in this program's folder."""
+
+
 def _find_app() -> int:
     """The port of the open app: the one data/running.json names, or else the usual one. Something else that answers
-    there doesn't count."""
+    there doesn't count, nor does a Social Toolkit in another folder (another copy, or one from before an update):
+    its settings, its limits for Claude and its download folder aren't the ones the user set up here."""
     global _port
+    other = None
     for port in _ports():
         try:
             status = _request(port, "GET", "/api/status", timeout=3)
         except (OSError, ValueError, http.client.HTTPException):  # nothing there, or not a web server
             continue
-        if isinstance(status, dict) and status.get("app") == APP_NAME:
+        if not isinstance(status, dict) or status.get("app") != APP_NAME:
+            continue
+        folder = status.get("app_folder")
+        if isinstance(folder, str) and _same_folder(folder):
             _port = port
             return port
+        other = other or _other_app(folder if isinstance(folder, str) and folder else None)
     _port = None
-    raise ToolError(CLOSED)
+    raise other or ToolError(CLOSED)
+
+
+def _same_folder(folder: str) -> bool:
+    try:
+        return os.path.samefile(folder, APP_FOLDER)
+    except (OSError, ValueError):  # gone (moved), or not a folder name
+        return False
+
+
+def _other_app(folder: str | None) -> OtherApp:
+    which = (f"Another copy of Social Toolkit is open (in {folder}), not the one Claude uses" if folder else
+             "The open Social Toolkit is older than the one Claude uses")
+    return OtherApp(f"{which} (in {APP_FOLDER}). Ask the user to close it (its black window) and open Social "
+                    f"Toolkit with the Start file in {APP_FOLDER} (Start-Windows.bat, or Start-Mac.command on a "
+                    "Mac), then try again.")
 
 
 def call_app(method: str, path: str, body: Any = None, timeout: float = 15, text: bool = False) -> Any:
@@ -213,13 +242,20 @@ async def _call(method: str, path: str, body: Any = None, timeout: float = 15, t
 
 # --------------------------------------------------------------------------- jobs
 
-def _one_link(url: str) -> str:
-    url = (url or "").strip()
-    if not url:
-        raise ToolError("Give a link to a video or post (starting with https://).")
-    if len(re.findall(r"https?://", url)) > 1:
-        raise ToolError("Give one link here. For several videos at once, use start_transcripts.")
-    return url
+def _links(text: str) -> list[str]:
+    """The links the app finds in this text, the way it finds them: it starts one job for each, also for links
+    without https:// (www..., youtu.be/...)."""
+    return split_urls(text or "", limit=10 ** 6)
+
+
+def _one_link(url: str, several: str, what: str = "a video or post") -> str:
+    """The one link in url. several: what to do instead, for several links."""
+    found = _links(url)
+    if not found:
+        raise ToolError(f"Give a link to {what} (starting with https://).")
+    if len(found) > 1:
+        raise ToolError(f"Give one link here. {several}")
+    return found[0]
 
 
 async def _start(kind: str, urls: list[str], options: dict | None = None) -> list[dict]:
@@ -292,41 +328,51 @@ def _page(text: str, offset: int, chars: int) -> dict[str, Any]:
 def _fit(parts: list[tuple[dict, str | None]], offset: int = 0, chars: int = PAGE_CHARS,
          wrap: Callable[[list[dict]], Any] | None = None) -> Any:
     """The answer for these jobs, at most RESULT_CHARS long as Claude reads it: each job's information with a page of
-    its text (a transcript or a description), the pages as long as fits, up to `chars` each. If that's still too
-    long (several channels at once), their tables of best videos get shorter. wrap(jobs) makes the whole answer."""
+    its text (a transcript or a description), the pages as long as fits, up to `chars` each. If even empty pages
+    don't fit (several channels at once), their tables of best videos get shorter, then the details Claude needs
+    least are left out, and each time the pages get as long as fits again. wrap(jobs) makes the whole answer."""
     wrap = wrap or (lambda jobs: jobs)
     texts = sum(1 for _, text in parts if text is not None)
+    infos = [dict(info) for info, _ in parts]
 
     def build(share: int) -> list[dict]:
-        return [{**info, **_page(text, offset, share)} if text is not None else dict(info) for info, text in parts]
+        return [{**info, **_page(text, offset, share)} if text is not None else dict(info)
+                for info, (_, text) in zip(infos, parts)]
 
-    share = max(0, min(chars, PAGE_CHARS // max(1, texts)))
-    if texts and _chars(wrap(build(share))) > RESULT_CHARS:
-        low, high = 0, share
-        while low < high:  # the longest pages that fit
-            middle = (low + high + 1) // 2
-            if _chars(wrap(build(middle))) <= RESULT_CHARS:
-                low = middle
-            else:
-                high = middle - 1
-        share = low
-    out = build(share)
-    for keep in (10, 5, 0):
+    def longest_pages() -> list[dict]:
+        share = max(0, min(chars, PAGE_CHARS // max(1, texts)))
+        if texts and _chars(wrap(build(share))) > RESULT_CHARS:
+            low, high = 0, share
+            while low < high:  # the longest pages that fit
+                middle = (low + high + 1) // 2
+                if _chars(wrap(build(middle))) <= RESULT_CHARS:
+                    low = middle
+                else:
+                    high = middle - 1
+            share = low
+        return build(share)
+
+    out = longest_pages()
+    # Still too long: shorter tables of best videos, then (many finished jobs at once) less detail in each job,
+    # what Claude needs least first
+    tables = [lambda item, keep=keep: _shorter_table(item, keep) for keep in (10, 5, 0)]
+    details = [lambda item: _left_out(item, "files"), lambda item: _left_out(item, "notes"), _without_about]
+    for shorten in (*tables, *details):
         if _chars(wrap(out)) <= RESULT_CHARS:
             break
-        for item in out:
-            best = item.get("best_videos")
-            if isinstance(best, dict) and len(best.get("rows") or []) > keep:
-                shown = f"Only the {keep} best are here" if keep else "The table is left out"
-                item["best_videos"] = {**best, "rows": best["rows"][:keep],
-                                       "note": f"{shown}, to keep this answer short: call get_result with this "
-                                               "job_id for every video."}
-    # Still too long (many finished jobs at once): less detail in each job, what Claude needs least first
-    for leave_out in (lambda item: _left_out(item, "files"), lambda item: _left_out(item, "notes"), _without_about):
-        if _chars(wrap(out)) <= RESULT_CHARS:
-            break
-        out = [leave_out(item) for item in out]
+        infos = [shorten(info) for info in infos]
+        out = longest_pages()
     return wrap(out)
+
+
+def _shorter_table(item: dict, keep: int) -> dict:
+    best = item.get("best_videos")
+    if not isinstance(best, dict) or len(best.get("rows") or []) <= keep:
+        return item
+    shown = f"Only the {keep} best are here" if keep else "The table is left out"
+    return {**item, "best_videos": {**best, "rows": best["rows"][:keep],
+                                    "note": f"{shown}, to keep this answer short: call get_result with this job_id "
+                                            "for every video."}}
 
 
 LEFT_OUT = "Left out to keep this answer short: call check_jobs with only this job_id to see it."
@@ -408,7 +454,20 @@ def _transcript_done(result: dict) -> tuple[dict, str]:
     info = _keep(result, ("title", "author", "platform_name", "url", "language", "source", "views", "notes"))
     if _clock(result.get("duration")):
         info["length"] = _clock(result.get("duration"))
-    return info, result.get("text") if isinstance(result.get("text"), str) else ""
+    return info, _transcript_text(result)
+
+
+def _transcript_text(result: dict) -> str:
+    """The transcript as Claude reads it: each line with the time it's said at ([1:05] ...), so Claude can tell
+    what's said when (a video's first 30 seconds, say). A Reddit thread, or a transcript without times, as it is."""
+    text = result.get("text") if isinstance(result.get("text"), str) else ""
+    segments = result.get("segments")
+    if result.get("platform") == "reddit" or not isinstance(segments, list):
+        return text
+    lines = [f"[{_clock(seg.get('start'))}] {seg['text'].strip()}" for seg in segments
+             if isinstance(seg, dict) and isinstance(seg.get("text"), str) and seg["text"].strip()
+             and _clock(seg.get("start"))]
+    return "\n".join(lines) or text
 
 
 def _download_done(result: dict) -> dict:
@@ -613,7 +672,7 @@ async def _full_text(job: dict) -> str:
     result = job.get("result") if isinstance(job.get("result"), dict) else {}
     kind = job.get("kind")
     if kind == "transcript":
-        text = result.get("text") if isinstance(result.get("text"), str) else ""
+        text = _transcript_text(result)
     elif kind == "analytics":
         text = _analytics_text(result)
     elif kind == "describe":
@@ -637,6 +696,7 @@ STARTS_JOB = ToolAnnotations(read_only_hint=False, destructive_hint=False, idemp
 WAIT = Annotated[int, Field(description="Seconds to wait for the job before answering (0 to 100). If it isn't done "
                                         "by then, you get its job_id: call check_jobs with it.")]
 LINK = Annotated[str, Field(description="A link to one video or post, starting with https://")]
+DESCRIBE_ONE = "Describe one video at a time: describe_plan, then describe_video, for each."
 LANGUAGE = Annotated[str, Field(description="A language code such as en or es. Leave empty for the language set in "
                                             "Social Toolkit.")]
 DETAIL = Annotated[Literal["standard", "high", "max"], Field(
@@ -658,8 +718,8 @@ async def toolkit_status() -> dict[str, Any]:
     try:
         status = await _call("GET", "/api/status", timeout=5)
     except ToolError as exc:
-        if str(exc) == CLOSED:
-            return {"open": False, "what_to_do": CLOSED}
+        if str(exc) == CLOSED or isinstance(exc, OtherApp):
+            return {"open": False, "what_to_do": str(exc)}
         raise
     answer: dict[str, Any] = {"open": True, "version": status.get("version"),
                               "video_tools_ready": bool(status.get("ffmpeg")),
@@ -697,6 +757,12 @@ def _nexlev_info(brief: Any) -> dict[str, Any]:
         return {"connected": True, "used_for_captions": False,
                 "note": "The user turned NexLev off for captions in Social Toolkit, so transcripts use none of "
                         "their NexLev lookups."}
+    if brief.get("needs_sign_in"):
+        return {"connected": True, "needs_sign_in": True, "used_for_captions": False,
+                "note": "NexLev didn't accept the user's sign-in the last time Social Toolkit asked it for "
+                        "something, so no YouTube captions come through NexLev until the user opens Social "
+                        "Toolkit's Settings > NexLev and presses Connect NexLev again. Tell the user when a "
+                        "transcript needs it (for example when YouTube blocks Social Toolkit's caption requests)."}
     return {"connected": True, "used_for_captions": True,
             "note": f"YouTube captions come through NexLev {when}. Each time uses one lookup from the user's NexLev "
                     "allowance, the same one their own NexLev use in Claude draws from. Before transcribing many "
@@ -707,7 +773,7 @@ def _nexlev_info(brief: Any) -> dict[str, Any]:
 async def get_transcript(url: LINK, ctx: Context, language: LANGUAGE = "",
                          wait_seconds: WAIT = DEFAULT_WAIT) -> dict[str, Any]:
     """The transcript of one video or post (YouTube, TikTok, Instagram, Reddit, Facebook, X and most other sites),
-    with its title, channel and length.
+    with its title, channel and length. Each line starts with the time it's said at, like [1:05].
 
     With captions it takes seconds and costs nothing, except that if the user connected NexLev in Social Toolkit, a
     YouTube video's captions may come through NexLev and use one lookup from the user's NexLev allowance (see
@@ -716,7 +782,8 @@ async def get_transcript(url: LINK, ctx: Context, language: LANGUAGE = "",
     paid services. If it isn't done within wait_seconds you get a job_id: call
     check_jobs with it. A long transcript comes a page at a time: call get_result with next_offset for the rest.
     For a channel or profile link use channel_stats instead, then start_transcripts with the video links."""
-    jobs = await _start("transcript", [_one_link(url)], {"language": language.strip()} if language.strip() else {})
+    link = _one_link(url, "For several videos at once, use start_transcripts.")
+    jobs = await _start("transcript", [link], {"language": language.strip()} if language.strip() else {})
     jobs = await _wait(ctx, [jobs[0]["id"]], wait_seconds)
     return await _one_job_answer(jobs[0])
 
@@ -729,9 +796,13 @@ async def start_transcripts(urls: Annotated[list[str], Field(description="Up to 
     from channel_stats). Costs the same as get_transcript: nothing for videos with captions, but with NexLev
     connected each YouTube video may use one of the user's NexLev lookups (see toolkit_status): tell the user
     before starting many."""
-    links = [u.strip() for u in urls if isinstance(u, str) and u.strip()]
-    if not links:
+    given = [u.strip() for u in urls if isinstance(u, str) and u.strip()]
+    if not given:
         raise ToolError("Give at least one link.")
+    for item in given:
+        if not _links(item):
+            raise ToolError(f"This isn't a link to a video or post: {item[:200]}")
+    links = _links("\n".join(given))  # the app starts one job for each link, wherever it is
     if len(links) > MAX_LINKS:
         raise ToolError(f"Give at most {MAX_LINKS} links at a time, then start the rest when these are done.")
     jobs = await _start("transcript", links, {"language": language.strip()} if language.strip() else {})
@@ -813,7 +884,8 @@ async def download_media(url: LINK, ctx: Context,
     files with their full paths on this computer and their sizes. Takes seconds to a few minutes depending on its
     length; if it isn't done within wait_seconds you get a job_id for check_jobs. Free. Only for videos the user may
     save; one video per call (not a channel or playlist link)."""
-    jobs = await _start("download", [_one_link(url)], {"quality": "mp3"} if audio_only else {})
+    link = _one_link(url, "Call download_media once for each video.")
+    jobs = await _start("download", [link], {"quality": "mp3"} if audio_only else {})
     jobs = await _wait(ctx, [jobs[0]["id"]], wait_seconds)
     return await _one_job_answer(jobs[0])
 
@@ -827,7 +899,8 @@ async def channel_stats(url: Annotated[str, Field(description="A link to a chann
     many times the channel's usual (median) views it got, so outliers stand out: the 25 best come first, as a table.
     The full list is in get_result. A link to one post gives that post's numbers. Takes 10 seconds to a few
     minutes; if it isn't done within wait_seconds you get a job_id for check_jobs. Free."""
-    jobs = await _start("analytics", [_one_link(url)])
+    jobs = await _start("analytics", [_one_link(url, "Call channel_stats once for each channel.",
+                                                "a channel, profile or post")])
     jobs = await _wait(ctx, [jobs[0]["id"]], wait_seconds)
     return await _one_job_answer(jobs[0])
 
@@ -839,7 +912,8 @@ async def describe_plan(url: LINK, detail: DETAIL = "standard", provider: PROVID
     cost, whether Claude may start it now (the user's settings and today's limit), and the free choices. Tell the
     user, and for a paid AI ask them before calling describe_video. Starts and downloads nothing; answers in a
     second; costs nothing."""
-    query = urllib.parse.urlencode({"url": url.strip(), "detail": detail, "provider": provider})
+    link = _one_link(url, DESCRIBE_ONE)
+    query = urllib.parse.urlencode({"url": link, "detail": detail, "provider": provider})
     plan = await _call("GET", f"/api/claude/describe-plan?{query}")
     if not plan.get("may_start_now"):
         plan["next_step"] = "It can't start now (see why_not). Tell the user; a free choice may help."
@@ -868,7 +942,7 @@ async def describe_video(url: LINK, detail: DETAIL = "standard", provider: PROVI
     Call describe_plan first: with Claude, Gemini or OpenAI it's billed to the user's own account, so set
     confirm_cost=true only after the user agreed. The user's settings may not allow paid AIs at all, and limit how
     many videos Claude may describe a day."""
-    link = _one_link(url)
+    link = _one_link(url, DESCRIBE_ONE)
     query = urllib.parse.urlencode({"url": link, "detail": detail, "provider": provider})
     plan = await _call("GET", f"/api/claude/describe-plan?{query}")
     if plan.get("why_not"):
