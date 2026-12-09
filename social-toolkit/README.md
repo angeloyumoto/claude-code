@@ -248,12 +248,12 @@ Most errors show a plain explanation and a suggestion right under them. Common o
 | Ollama isn't found | Start the Ollama app, and check the address in Settings (normally `http://127.0.0.1:11434`). |
 | A description has parts marked "Not described" | The AI declined or garbled that part; the notes on the card say which. Try again, or try another AI. |
 | The app won't start after updating Python | Delete the `.venv` folder inside `social-toolkit` and start again. |
+| The black window says "Unzip the whole folder first" | Right-click the zip file, choose **Extract All**, then open `Start-Windows.bat` inside the extracted folder. |
+| The browser didn't open | Open the address shown in the black window, e.g. `http://127.0.0.1:8765`. |
 
 Still stuck? Settings → *About this computer's setup* → **Copy details for support** copies the app's
 versions and the last lines of its log (no keys or passwords), ready to paste into a message to whoever
 is helping you.
-| The black window says "Unzip the whole folder first" | Right-click the zip file, choose **Extract All**, then open `Start-Windows.bat` inside the extracted folder. |
-| The browser didn't open | Open the address shown in the black window, e.g. `http://127.0.0.1:8765`. |
 
 To start completely fresh, delete the `data` folder (this removes your settings, keys and saved login file).
 
