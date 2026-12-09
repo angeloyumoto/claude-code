@@ -43,6 +43,8 @@
     retry: '<path d="M1 4v6h6"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>',
     text: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h6"/>',
     chart: '<path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-3"/>',
+    circle: '<circle cx="12" cy="12" r="8"/>',
+    info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   };
   function icon(name) {
     const el = document.createElementNS(SVGNS, 'svg');
@@ -58,6 +60,15 @@
   }
   const btn = (label, onclick, cls = 'btn small', iconName = null, attrs = {}) =>
     h('button', { type: 'button', class: cls, onclick, ...attrs }, iconName && icon(iconName), label);
+
+  // Puts new content in el only when it differs from what's there: parts of the page are redrawn every few
+  // seconds, and replacing a link or button that has the keyboard focus would take the focus away.
+  function replaceKids(el, kids) {
+    const next = h('div', null, kids);
+    const same = el.childNodes.length === next.childNodes.length
+      && [...el.childNodes].every((node, i) => node.isEqualNode(next.childNodes[i]));
+    if (!same) el.replaceChildren(...next.childNodes);
+  }
 
   // ------------------------------------------------------------------ formatting
   const nf = new Intl.NumberFormat();
@@ -139,7 +150,11 @@
     }
     let r;
     try { r = await fetch(path, opts); }
-    catch { throw new Error('The app has stopped. Start it again with the Start file.'); }
+    catch {
+      const stopped = new Error(stoppedHelp()); // nothing answered: the black window was closed
+      stopped.offline = true;
+      throw stopped;
+    }
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `Error ${r.status}`);
     return data;
@@ -153,7 +168,7 @@
 
   function toast(msg, ms = 2400) {
     const t = $('#toast');
-    t.textContent = msg;
+    t.replaceChildren(...fileSafe(String(msg)));
     t.classList.add('show');
     clearTimeout(toast.timer);
     toast.timer = setTimeout(() => t.classList.remove('show'), ms);
@@ -252,13 +267,28 @@
 
   function errorBox(job, { onRetry, onRemove } = {}) {
     const cancelled = job.status === 'cancelled';
+    const fix = !cancelled && settingsTarget(job.error, job.hint); // they send the user to Settings: a button takes them
     return h('div', { class: 'error-box' },
-      h('div', { class: 'title' }, icon('alert'), h('span', { text: cancelled ? 'Cancelled' : (job.error || 'Something went wrong') })),
-      job.hint && h('div', { class: 'hint', text: job.hint }),
+      h('div', { class: 'title' }, icon('alert'), h('span', null, ...fileSafe(cancelled ? 'Cancelled' : (job.error || 'Something went wrong')))),
+      job.hint && h('div', { class: 'hint' }, ...fileSafe(job.hint)),
       h('div', { class: 'btn-row' },
         onRetry && btn('Try again', onRetry, 'btn small', 'retry'),
+        fix && fixButton(fix, 'btn small'),
         !cancelled && job.error && btn('Copy error', () => copyText(`${job.error}\n${job.hint || ''}\n${job.url || ''}`), 'btn small ghost'),
         onRemove && btn('Remove', onRemove, 'btn small ghost')));
+  }
+
+  // One line of a result's notes. A note that sends the user to Settings ends with a button that opens the right card.
+  function noteItem(text) {
+    const fix = settingsTarget(text);
+    return h('li', null, ...fileSafe(text), fix && fixButton(fix, 'btn small ghost note-btn'));
+  }
+
+  /* The button to the fix a hint names: "Open Settings", or "Set up Groq" when the fix is a Groq key and Groq isn't
+     picked for transcripts yet (its key box only shows once it is picked, so the button picks it). */
+  function fixButton(fix, cls) {
+    if (fix.focus === '#s-groq-key' && transcribeEngine() !== 'groq') return btn('Set up Groq', setUpGroq, cls);
+    return btn('Open Settings', () => goToSetting(fix), cls);
   }
 
   function linkHeader(url, isFile = false) {
@@ -288,7 +318,7 @@
 
   /* A file picker with drag and drop. Each chosen file is sent to the app right away (one at a time, with
      progress), so pressing the main button only has to name the saved files. */
-  function makeUploader(prefix, { videoOnly = false, max = 50 } = {}) {
+  function makeUploader(prefix, { videoOnly = false, max = 50, onChange = () => {} } = {}) {
     const input = $(`#${prefix}-file`), zone = $(`#${prefix}-drop`), list = $(`#${prefix}-chosen`);
     const form = zone.closest('form');
     const items = [];
@@ -328,6 +358,7 @@
       }
       if (skipped.length) toast(`${skipped.length === 1 ? skipped[0] + ' is' : skipped.length + ' files are'} not ${videoOnly ? 'a video' : 'audio or video'}`);
       next();
+      onChange();
     }
 
     /* The row is built once; only its status part is swapped when the state changes, and progress just moves the
@@ -406,6 +437,7 @@
       if (item.xhr) { const x = item.xhr; item.xhr = null; x.abort(); }
       if (active === item) { active = null; next(); }
       if (item.id) api.del('/api/upload/' + item.id).catch(() => {});
+      onChange();
     }
 
     return {
@@ -418,6 +450,7 @@
           items.splice(items.indexOf(item), 1);
           item.row.remove();
         }
+        onChange();
       },
     };
   }
@@ -428,7 +461,11 @@
   // keyFor: the AI whose key row Settings should show (from the Describe tab's note).
   function showTab(name, keyFor = null) {
     for (const b of $$('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
-    for (const p of $$('main > .panel')) p.hidden = p.id !== 'tab-' + name;
+    for (const p of $$('main > .panel')) {
+      // A tab hidden while something in it was lighting up would light it up again each time it is shown.
+      if (p.hidden && p.id === 'tab-' + name) for (const el of $$('.flash', p)) el.classList.remove('flash');
+      p.hidden = p.id !== 'tab-' + name;
+    }
     localStorage.setItem('social-toolkit-tab', name);
     if (name === 'analytics' && lastAnalytics) requestAnimationFrame(() => redrawChart());
     return name === 'settings' ? loadSettings(keyFor) : Promise.resolve();
@@ -443,39 +480,196 @@
     showTab(next.dataset.tab);
   });
 
+  /* Opens Settings at one card: scrolls to it, focuses the box named (or the card itself, when the box is hidden
+     behind a choice that isn't picked) and flashes the card. keyFor shows that AI's key box under its choice;
+     prepare runs once the form is filled (for example to pick Groq, so its key box shows). */
+  async function goToSetting({ card = '#s-setup', focus = null, keyFor = null, prepare = null } = {}) {
+    await showTab('settings', keyFor); // the form is filled first, so nothing moves after the scroll
+    if (prepare) prepare();
+    const box = $(card) || $('#s-setup');
+    let target = focus && $(focus);
+    if (target && target.closest('[hidden]')) target = null;
+    if (!target) { box.tabIndex = -1; target = box; }
+    box.scrollIntoView({ block: 'start' }); // html's scroll-padding-top keeps it below the top bar
+    // A box further down a tall card (in a narrow window) is brought into view with as little scrolling as possible,
+    // so the card's title stays in sight when it can. The card itself stays at the top: its top matters most (in
+    // "What's set up", the most serious problem is first).
+    if (target !== box && target.getBoundingClientRect().bottom > window.innerHeight) target.scrollIntoView({ block: 'nearest' });
+    target.focus({ preventScroll: true });
+    flash(box);
+  }
+
+  // Lights an element up once: a card a button sent you to, or a moment in the timeline. The class goes when the
+  // animation ends (and showTab takes it off a tab that was hidden meanwhile), or showing the tab again would replay it.
+  function flash(el) {
+    el.classList.remove('flash');
+    void el.offsetWidth; // restarts the animation when the same element is flashed twice
+    el.classList.add('flash');
+  }
+  document.addEventListener('animationend', e => {
+    if (e.target instanceof Element && /^(card-)?flash$/.test(e.animationName)) e.target.classList.remove('flash');
+  });
+
   let STATUS = null;
   let online = true;
+  // Plain words for the parts of the setup, from the last status (an older app version doesn't send them all).
+  const pyVersion = () => (STATUS && typeof STATUS.python === 'string' ? STATUS.python.split('.').slice(0, 2).join('.') : '');
+  const pyNeeded = () => (STATUS && typeof STATUS.local_ai_python === 'string' && STATUS.local_ai_python) || '3.14';
+  const startFile = () => (STATUS && typeof STATUS.start_file === 'string' && STATUS.start_file) || 'the Start file';
+  const tooNew = () => !!(STATUS && STATUS.local_ai_too_new);
+  function stoppedHelp() {
+    const file = startFile();
+    const how = file === 'the Start file' ? 'Start it again with the Start file' : file.endsWith('.sh') ? `Run ${file} to start it again` : `Double-click ${file} to start it again`;
+    return `The app has stopped. ${how}, then reload this page.`;
+  }
+  /* Text to show, with the Start file's name kept on one line: "Start-" at the end of a line and "Windows" on the
+     next would be hard to find. Returns the parts to put in an element. */
+  function fileSafe(text) {
+    const file = startFile();
+    if (!file.includes('-') || !text.includes(file)) return [text];
+    return text.split(file).flatMap((part, i) => (i ? [h('span', { class: 'nowrap', text: file }), part] : [part]));
+  }
+
+  // What the header button warns about, most serious first. The transcriber only counts while it is the one picked;
+  // Groq or OpenAI without its key (or with a key they turned down) can't transcribe either.
+  function setupProblems() {
+    if (!STATUS) return [];
+    const problems = [];
+    if (STATUS.folder_ok === false) problems.push('Download folder problem');
+    if (!STATUS.ffmpeg) problems.push('Video converter missing');
+    const t = transcriberState();
+    if (!t.ok) {
+      const name = ENGINE_NAMES[t.engine];
+      problems.push(t.why === 'no_key' ? `${name} key missing` : t.why === 'refused' ? `${name} key not accepted` : 'AI transcriber missing');
+    }
+    return problems;
+  }
+  const ENGINE_KEYS = { groq: 'groq_api_key', openai: 'openai_api_key' };
+  const ENGINE_NAMES = { local: 'On this computer', groq: 'Groq', openai: 'OpenAI' };
+
+  /* The header button: "Ready", or what's wrong with an underlined "How to fix" (a shorter form in a narrow
+     window, so the header keeps one row on a phone), or "App stopped". A click opens "What's set up". */
+  function drawPill() {
+    const pill = $('#status-pill');
+    const label = (text, cls = 'label') => h('span', { class: cls, text });
+    pill.classList.remove('warn', 'stopped');
+    if (!online) {
+      pill.classList.add('stopped');
+      pill.replaceChildren(icon('alert'), label('App stopped'), label('How to restart', 'fix wide'));
+      pill.title = stoppedHelp();
+      return;
+    }
+    if (!STATUS) return;
+    const problems = setupProblems();
+    if (!problems.length) {
+      pill.replaceChildren(h('span', { class: 'dot' }), label('Ready'));
+      pill.title = `Ready · yt-dlp ${STATUS.ytdlp}\nClick to see what's set up.`;
+      return;
+    }
+    pill.classList.add('warn');
+    const more = problems.length - 1;
+    pill.replaceChildren(icon('alert'),
+      h('span', { class: 'wide' }, label(problems[0] + (more ? ` and ${more} more` : '')), ' ', label('How to fix', 'fix')),
+      h('span', { class: 'narrow' }, label(problems.length === 1 ? '1 problem' : `${problems.length} problems`), ' · ', label('Fix', 'fix')));
+    pill.title = problems.join('\n') + '\nClick to see how to fix it.';
+  }
+  $('#status-pill').addEventListener('click', async () => {
+    if (!online) await loadStatus(); // it may have been started again since the last check
+    if (!online) { toast(stoppedHelp(), 10000); return; }
+    goToSetting({ card: '#s-setup' });
+  });
+
+  /* The app's status. Besides the header button it feeds "What's set up", the setup list and the notes on the
+     tabs, so each answer redraws them. An answer that arrives after a newer question was asked is dropped. */
+  let statusAsked = 0, statusBusy = 0;
   async function loadStatus() {
+    const ask = ++statusAsked;
+    statusBusy++;
     try {
-      STATUS = await api.get('/api/status');
+      const st = await api.get('/api/status');
+      if (ask !== statusAsked) return;
+      const platformChanged = !STATUS || STATUS.platform !== st.platform;
+      const wasStopped = !online;
+      STATUS = st;
       online = true;
       $('#d-folder').textContent = STATUS.download_dir;
-      const warnings = [];
-      if (STATUS.folder_ok === false) warnings.push("Download folder can't be used");
-      if (!STATUS.ffmpeg) warnings.push('Video converter missing');
-      if (STATUS.engine === 'local' && !STATUS.local_ai) warnings.push('AI transcriber not installed');
-      const pill = $('#status-pill');
-      pill.classList.toggle('warn', warnings.length > 0);
-      $('.label', pill).textContent = warnings[0] || 'Ready';
-      pill.title = warnings.length ? warnings.join('\n') + '\nSee Settings for details.' : `Ready · yt-dlp ${STATUS.ytdlp}`;
-      browserOptions();
-    } catch { setOnline(false); }
+      if (platformChanged) browserOptions();
+      if (!SETTINGS) { // the first time, or the app wasn't running when the page opened
+        try { await fetchSettings(); } catch { /* read again with the next status */ }
+        if (ask !== statusAsked) return;
+      }
+      drawPill();
+      statusViews();
+      if (wasStopped) backOnline();
+    } catch {
+      if (ask === statusAsked) setOnline(false);
+    } finally { statusBusy--; }
   }
   function setOnline(ok) {
-    if (ok && !online) loadStatus();
+    const back = ok && !online;
     online = ok;
-    if (!ok) {
-      const pill = $('#status-pill');
-      pill.classList.add('warn');
-      $('.label', pill).textContent = 'App not running';
-      pill.title = 'Start the app again with the Start file, then reload this page.';
-    }
+    if (back) { loadStatus(); backOnline(); }
+    if (!ok) drawPill();
   }
+  // While nothing runs the status is read again every 15 s and when the window comes back into view, so a closed
+  // black window shows as "App stopped" within seconds. (While a job runs, its own checks notice it.)
+  const statusAgain = () => { if (!statusBusy && !document.hidden) loadStatus(); };
+  setInterval(() => { if (!watched.size) statusAgain(); }, 15000);
+  window.addEventListener('focus', statusAgain);
+  document.addEventListener('visibilitychange', statusAgain);
 
   // ------------------------------------------------------------------ transcripts
   const tCards = new Map();
 
-  const tUploader = makeUploader('t', { max: 50 });
+  const tUploader = makeUploader('t', { max: 50, onChange: () => tAiNote() });
+
+  /* Whether AI transcription (videos without captions, and files) can run: { ok, engine, why }, where why is
+     'too_new' (this Python is too new for the free transcriber), 'not_installed', 'no_key' (Groq or OpenAI without
+     its key) or 'refused' (its company turned the saved key down when it was checked). null until the status is
+     known. (The video converter is needed too: that is a problem of its own.) */
+  function transcriberState() {
+    if (!STATUS) return null;
+    const engine = transcribeEngine();
+    if (engine === 'local') return STATUS.local_ai ? { ok: true, engine } : { ok: false, engine, why: tooNew() ? 'too_new' : 'not_installed' };
+    if (SETTINGS && ENGINE_KEYS[engine]) {
+      if (!SETTINGS[ENGINE_KEYS[engine] + '_set']) return { ok: false, engine, why: 'no_key' };
+      if (keyRefused(ENGINE_KEYS[engine])) return { ok: false, engine, why: 'refused' };
+    }
+    return { ok: true, engine };
+  }
+  // The transcription engine picked in Settings (the status says it before the settings are read).
+  const transcribeEngine = () => (SETTINGS && SETTINGS.transcribe_engine) || (STATUS && STATUS.engine) || 'local';
+  const noteLink = (text, go) => h('a', { href: '#', onclick: e => { e.preventDefault(); go(); } }, text);
+
+  // Under the Transcripts form, only when something is wrong: what can't be transcribed yet, and a way to fix it.
+  function tAiNote() {
+    const note = $('#t-ai-note');
+    const st = transcriberState();
+    note.classList.toggle('warn', !!st && !st.ok);
+    if (!st || st.ok) { replaceKids(note, []); return; }
+    const name = ENGINE_NAMES[st.engine];
+    const py = pyVersion() ? 'Python ' + pyVersion() : 'this Python';
+    const fix = st.why === 'too_new' ? noteLink('Set up Groq', setUpGroq)
+      : st.why === 'not_installed' ? noteLink('How to fix', () => goToSetting({ card: '#s-setup' }))
+        : noteLink('Open Settings', () => goToSetting(ENGINE_KEY_SETTING[st.engine]));
+    // Files from this computer (and "Always use AI") need the AI even when a video has captions.
+    const lead = tUploader.count() ? "Files from your computer need AI transcription, which can't run yet: "
+      : $('#t-force-ai').checked ? "“Always use AI” needs AI transcription, which can't run yet: " : '';
+    let text;
+    if (st.why === 'too_new') {
+      text = (lead || "Videos without captions (most TikToks, Reels and Reddit videos) can't be transcribed: ")
+        + `the free AI transcriber doesn't work with ${py} yet. Use a free Groq key instead. `;
+    } else if (st.why === 'not_installed') {
+      text = (lead || "Videos without captions can't be transcribed yet: ") + "the free AI transcriber isn't installed. ";
+    } else if (st.why === 'refused') {
+      text = (lead || "Videos without captions can't be transcribed: ") + `${name} didn't accept your key. Paste it again. `;
+    } else {
+      text = lead ? `${lead}add your ${name} key first. ` : `Add your ${name} key to transcribe videos without captions. `;
+    }
+    replaceKids(note, [text, fix]);
+  }
+  $('#t-force-ai').addEventListener('change', tAiNote);
+
   $('#transcript-form').addEventListener('submit', async e => {
     e.preventDefault();
     const text = $('#t-urls').value.trim();
@@ -599,7 +793,7 @@
       st.read_minutes ? h('span', { class: 'chip', title: 'At 150 words per minute' }, '≈ ', h('b', { text: st.read_minutes }), ' min to read aloud') : null,
       h('span', { class: 'chip', text: r.source }),
       r.language && h('span', { class: 'chip', text: 'Language: ' + r.language }));
-    const notes = (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(n => h('li', { text: n }))) : null;
+    const notes = (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(noteItem)) : null;
     const toolbar = h('div', { class: 'toolbar' },
       btn('Copy', () => copyText(entry.showTs ? timestampedText(r) : r.text), 'btn small', 'copy'),
       tsToggle,
@@ -718,7 +912,7 @@
             h('span', null, icon('check'), r.files.length === 1 ? 'Saved' : `${r.files.length} files saved`)),
           h('h3', null, h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', text: r.title })))),
       files,
-      (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(n => h('li', { text: n }))) : null,
+      (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(noteItem)) : null,
       h('div', { class: 'toolbar' }, h('span', { class: 'grow' }), btn('Remove from list', () => removeDownload(entry), 'btn small ghost')));
     $$('.meta svg', card).forEach(s => s.classList.add('ok-icon'));
   }
@@ -759,18 +953,38 @@
     }
   }
 
+  // Claude works with a saved key, or without one after a sign-in with Anthropic's own tool (or ANTHROPIC_API_KEY),
+  // unless Anthropic turned it down the last time it was checked.
+  const claudeReady = () => !!((SETTINGS && SETTINGS.anthropic_api_key_set) || (STATUS && STATUS.claude_ready))
+    && !keyRefused('anthropic_api_key');
+  // The AIs for Describe video that need a key, with their key, their name and their company.
+  const AI_KEYS = { claude: 'anthropic_api_key', gemini: 'gemini_api_key', openai: 'openai_api_key' };
+  const AI_NAMES = { claude: 'Claude', gemini: 'Gemini', openai: 'OpenAI' };
+  const AI_COMPANIES = { claude: 'Anthropic', gemini: 'Google', openai: 'OpenAI' };
+  // Whether an AI for Describe video can run as far as its key goes (No AI and Ollama need none).
+  function aiReady(p) {
+    if (p === 'claude') return claudeReady();
+    return !(p in AI_KEYS) || (!!(SETTINGS && SETTINGS[AI_KEYS[p] + '_set']) && !keyRefused(AI_KEYS[p]));
+  }
+  // A saved key for that AI that its company turned down the last time it was checked.
+  const aiKeyRefused = p => p in AI_KEYS && !!(SETTINGS && SETTINGS[AI_KEYS[p] + '_set']) && keyRefused(AI_KEYS[p]);
+
   function aiNote() {
     const note = $('#v-ai-note');
     const p = $('#v-provider').value;
     const s = SETTINGS || {};
-    const goSettings = h('a', { href: '#', onclick: e => { e.preventDefault(); openKeySettings(p); } }, 'Open Settings');
     note.classList.remove('warn');
     let parts;
-    if (p === 'claude') {
+    if (aiKeyRefused(p)) {
+      note.classList.add('warn');
+      parts = [`${AI_COMPANIES[p]} didn't accept your ${AI_NAMES[p]} key. `, noteLink('Paste it again', () => openKeySettings(p))];
+    } else if (p === 'claude') {
       const model = s.claude_model || 'claude-opus-5-5';
-      // A sign-in with ant auth login, or ANTHROPIC_API_KEY, works without a saved key.
-      if (!s.anthropic_api_key_set && !(STATUS && STATUS.claude_ready)) { note.classList.add('warn'); parts = ['Add a Claude API key first (or sign in with Anthropic\'s ant auth login tool). ', goSettings]; }
-      else {
+      if (!claudeReady()) {
+        note.classList.add('warn');
+        parts = ['Claude needs a key, paid per use. ', noteLink('Add a Claude key', () => openKeySettings('claude')), '. Want it free? ',
+          noteLink('Use Gemini', useGemini), ' (free key from Google), or pick No AI for frames and the transcript only.'];
+      } else {
         const share = CLAUDE_PRICE_SHARE[model] ?? 1;
         parts = [`${CLAUDE_NAMES[model] || model}. Rough cost at Standard detail: about ${money(0.3 * share)} for a 1-minute Short and ${money(1 * share)} for a 10-minute video. `
           + 'High sends up to 2× the frames and Maximum up to 4×. The exact cost is shown when it finishes.'];
@@ -778,19 +992,34 @@
     } else if (p === 'gemini') {
       parts = s.gemini_api_key_set
         ? [`Gemini (${s.gemini_model || 'default model'}). On the free tier, long videos wait between parts when Google asks the app to slow down.`]
-        : ['Add a Gemini API key first. ', goSettings];
+        : ["Gemini needs a key. It's free from Google. ", noteLink('Add a Gemini key', () => openKeySettings('gemini'))];
       if (!s.gemini_api_key_set) note.classList.add('warn');
     } else if (p === 'openai') {
       parts = s.openai_api_key_set
         ? [`OpenAI (${s.openai_vision_model || 'default model'}). Paid per use from your OpenAI account.`]
-        : ['Add an OpenAI API key first. ', goSettings];
+        : ['OpenAI needs a key, paid per use. ', noteLink('Add an OpenAI key', () => openKeySettings('openai'))];
       if (!s.openai_api_key_set) note.classList.add('warn');
     } else if (p === 'ollama') {
       parts = [`Ollama on this computer (${s.ollama_model || 'qwen3-vl'}). Free and private; Ollama must be running with that model downloaded. Slow without a strong graphics card.`];
     } else {
       parts = ['No AI: you get the frames on a timeline with the transcript, but nothing written about them.'];
     }
-    note.replaceChildren(...parts);
+    replaceKids(note, parts);
+  }
+  // "Use Gemini" in the note changes this tab's menu (not the saved default); the note then follows it.
+  function useGemini() {
+    $('#v-provider').value = 'gemini';
+    aiNote();
+    ($('a', $('#v-ai-note')) || $('#v-provider')).focus(); // the link that was clicked is gone
+  }
+  // The AI menu says which AIs are ready to use. Only the words change: the values stay the same.
+  function providerLabels() {
+    if (!SETTINGS) return;
+    for (const o of $('#v-provider').options) {
+      if (!(o.value in AI_KEYS)) continue;
+      if (o.dataset.label == null) o.dataset.label = o.text;
+      o.text = `${o.dataset.label} (${aiReady(o.value) ? 'ready' : aiKeyRefused(o.value) ? 'key not accepted' : 'needs a key'})`;
+    }
   }
   $('#v-provider').addEventListener('change', aiNote);
 
@@ -911,7 +1140,7 @@
       h('div', { class: 'result-title' }, meta,
         h('h3', null, r.url ? h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', text: r.title }) : r.title),
         chips));
-    const notes = (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(n => h('li', { text: n }))) : null;
+    const notes = (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(noteItem)) : null;
     const dl = (f, label, title) => f && f.url && h('a', { class: 'btn small ghost', href: f.url + '?download=1', download: f.name, title }, icon('download'), label);
     const toolbar = h('div', { class: 'toolbar' },
       files.txt && btn('Copy all', () => copyFile(files.txt.url), 'btn small', 'copy'),
@@ -976,9 +1205,7 @@
       for (const el of momentEls) if (Number(el.dataset.start) <= sec + 0.05) target = el;
       if (!target) return;
       target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      target.classList.remove('flash');
-      void target.offsetWidth;
-      target.classList.add('flash');
+      flash(target);
     }
 
     const jumpBtn = (sec, label) => h('button', { type: 'button', class: 'linkish ts', title: 'Show in the timeline', onclick: () => jumpTo(sec), text: label || vClock(sec) });
@@ -1197,7 +1424,7 @@
       const which = /^playlist/i.test(p.subtitle || '') ? 'first' : 'newest'; // a playlist keeps its own order
       noteList.unshift(`Deep scan opened the ${which} ${fmt.int(deepLimit)} of ${fmt.int(r.items.length)} videos. The others have no likes or comments, and their dates are approximate.`);
     }
-    const notes = noteList.length ? h('ul', { class: 'notes' }, noteList.map(n => h('li', { text: n }))) : null;
+    const notes = noteList.length ? h('ul', { class: 'notes' }, noteList.map(noteItem)) : null;
 
     const chartHost = h('div', { class: 'chart' });
     const chartCard = r.items.some(it => isNum(it[metric])) ? h('article', { class: 'card chart-card' },
@@ -1446,40 +1673,380 @@
 
   // ------------------------------------------------------------------ settings
   let SETTINGS = null;
-  // Each saved key and the input(s) for it (the OpenAI key is used for transcripts and descriptions).
+  // Each saved key and its box(es): the OpenAI key is used for transcripts and for descriptions, so it has two
+  // boxes, kept in step. KEY_CHECK is the key's name for the Check key button.
   const KEY_FIELDS = {
     groq_api_key: ['#s-groq-key'], openai_api_key: ['#s-openai-key', '#s-openai-key-v'], youtube_api_key: ['#s-youtube-key'],
     anthropic_api_key: ['#s-anthropic-key'], gemini_api_key: ['#s-gemini-key'],
   };
-  const KEY_PLACEHOLDERS = {
-    groq_api_key: 'Groq API key (gsk_…)', openai_api_key: 'OpenAI API key (sk-…)', youtube_api_key: 'YouTube Data API key (AIza…)',
-    anthropic_api_key: 'Claude API key (sk-ant-…)', gemini_api_key: 'Gemini API key (AQ.… or AIza…)',
-  };
+  const KEY_CHECK = { groq_api_key: 'groq', openai_api_key: 'openai', youtube_api_key: 'youtube', anthropic_api_key: 'claude', gemini_api_key: 'gemini' };
+  const keyFields = key => KEY_FIELDS[key].map(sel => $(sel).closest('.key-field'));
+  // Where each AI's key goes: in Describe video, and for the transcription engines.
+  const KEY_INPUT = { claude: '#s-anthropic-key', gemini: '#s-gemini-key', openai: '#s-openai-key-v' };
+  const ENGINE_KEY_SETTING = { groq: { card: '#s-transcribe', focus: '#s-groq-key' }, openai: { card: '#s-transcribe', focus: '#s-openai-key' } };
 
-  let settingsDirty = false; // the form has edits that aren't saved yet
-
-  function fillKey(s, key) {
-    for (const sel of KEY_FIELDS[key]) {
-      const input = $(sel);
-      input.value = '';
-      input.placeholder = s[key + '_set'] ? `Saved (${s[key + '_hint']}). Paste a new key to replace it.` : KEY_PLACEHOLDERS[key];
-    }
-    for (const clear of $$(`[data-clear="${key}"]`)) clear.hidden = !s[key + '_set'];
+  /* Settings save themselves: each change posts only its own field, one request at a time, so two quick changes
+     can't overtake each other. A save that fails doesn't stop the ones after it. */
+  let saveQueue = Promise.resolve();
+  let settingsSaves = 0; // counts the saves, so an answer to an older read of the settings can't undo one
+  function saveSettings(body, card = null) {
+    const run = saveQueue.then(async () => {
+      const before = SETTINGS || {};
+      const s = await api.post('/api/settings', body);
+      settingsSaves++;
+      SETTINGS = s;
+      // The other tabs keep what the user picked there (say Gemini, after adding its key from the Describe tab's
+      // note), unless this save changed the default itself.
+      if (s.transcript_language !== before.transcript_language) $('#t-lang').value = s.transcript_language;
+      if (s.describe_provider !== before.describe_provider) $('#v-provider').value = s.describe_provider || 'claude';
+      if (s.describe_language !== before.describe_language) $('#v-language').value = s.describe_language || 'English';
+      settingsChanged();
+      flashSaved(card);
+      return s;
+    });
+    saveQueue = run.catch(() => {});
+    return run.catch(err => { if (err.offline) setOnline(false); throw err; });
   }
 
+  // After a save: the key chips, the cookies line, the header button, the notes and both setup lists follow it, then
+  // the status is read again (a saved or removed key can change whether Claude is ready).
+  function settingsChanged() {
+    fillCookies(SETTINGS);
+    drawPill();
+    statusViews();
+    loadStatus();
+  }
+
+  // "Saved" with a tick next to the card's title, for 3 seconds.
+  function flashSaved(card) {
+    const note = card && $('.saved-note', card);
+    if (!note) return;
+    note.replaceChildren(icon('check'), 'Saved');
+    clearTimeout(note.timer);
+    note.timer = setTimeout(() => note.replaceChildren(), 3000);
+  }
+
+  /* "Not saved: …" in red under a field (under its row, or under the list for a choice); no message removes it. A
+     text box keeps what was typed, so it can be fixed. offline: the app had stopped (see backOnline). */
+  function fieldError(el, message = '', offline = false) {
+    const anchor = el.closest('.radio-cards, .sub-option, .row') || el;
+    let line = anchor.nextElementSibling;
+    if (line && !line.classList.contains('field-error')) line = null;
+    if (el.type === 'text') { if (message) el.setAttribute('aria-invalid', 'true'); else el.removeAttribute('aria-invalid'); }
+    if (!message) { if (line) line.remove(); return; }
+    if (!line) { line = h('p', { class: 'field-error', role: 'alert' }); anchor.after(line); }
+    line.field = el;
+    line.toggleAttribute('data-offline', !!offline);
+    line.replaceChildren(icon('alert'), h('span', null, ...fileSafe('Not saved: ' + message)));
+  }
+
+  /* The app answers again after it had stopped. What couldn't be saved meanwhile and is still typed in its box is
+     saved now; under a menu or a choice (they went back to what's saved) and under a key, the "app has stopped" line
+     goes. */
+  function backOnline() {
+    for (const line of $$('#tab-settings .field-error[data-offline]')) {
+      const el = line.field;
+      if (el === folderBox && !folderUse.hidden) useFolder();
+      else if (el !== folderBox && el && el.type === 'text' && el.hasAttribute('aria-invalid')) el.dispatchEvent(new Event('change'));
+      else { line.remove(); if (el && el.type === 'text') el.removeAttribute('aria-invalid'); }
+    }
+    for (const key of [...offlineKeys]) {
+      offlineKeys.delete(key);
+      const typed = KEY_FIELDS[key].map(sel => $(sel)).find(box => box.value.trim() && box.hasAttribute('aria-invalid'));
+      if (typed) saveKey(key, typed);
+      else if ($('.key-result', keyFields(key)[0]).classList.contains('bad')) keyResult(key, '', () => []);
+    }
+  }
+
+  /* Menus, tick boxes and text boxes save when they change (a text box when you leave it or press Enter), each with
+     only its own field. */
+  const AUTO_SAVE = {
+    '#s-model': () => ({ whisper_model: $('#s-model').value }),
+    '#s-claude-model': () => ({ claude_model: $('#s-claude-model').value }),
+    '#s-gemini-model': () => ({ gemini_model: $('#s-gemini-model').value.trim() }),
+    '#s-gemini-listen': () => ({ gemini_listen: $('#s-gemini-listen').checked }), // sent as a JSON boolean
+    '#s-openai-model': () => ({ openai_vision_model: $('#s-openai-model').value.trim() }),
+    '#s-ollama-url': () => ({ ollama_url: $('#s-ollama-url').value.trim() }),
+    '#s-ollama-model': () => ({ ollama_model: $('#s-ollama-model').value.trim() }),
+    '#s-describe-lang': () => ({ describe_language: $('#s-describe-lang').value.trim() }),
+    '#s-browser': () => ({ cookies_browser: $('#s-browser').value }),
+    '#s-lang': () => ({ transcript_language: $('#s-lang').value }),
+    '#s-proxy': () => ({ proxy: $('#s-proxy').value.trim() }),
+  };
+  for (const [sel, body] of Object.entries(AUTO_SAVE)) $(sel).addEventListener('change', e => autoSave(e.target, body()));
+
+  async function autoSave(el, body) {
+    const [field, value] = Object.entries(body)[0];
+    const typed = el.type === 'text';
+    if (SETTINGS && SETTINGS[field] === value && !el.hasAttribute('aria-invalid')) return; // back to what's saved
+    try {
+      const s = await saveSettings(body, el.closest('.card'));
+      fieldError(el);
+      // The box shows what was kept (an empty model name means the usual one), unless typing went on meanwhile.
+      if (typed && el.value.trim() === value) el.value = s[field] ?? '';
+      if (el.id === 's-ollama-url') loadOllamaModels();
+    } catch (err) {
+      fieldError(el, err.message, err.offline);
+      // A menu or tick box goes back to what's saved (say Chrome on Windows); a text box keeps what was typed.
+      if (!typed && SETTINGS) {
+        if (el.type === 'checkbox') el.checked = SETTINGS[field] !== false;
+        else el.value = SETTINGS[field] ?? '';
+      }
+      if (el.id === 's-browser') browserNotes();
+    }
+  }
+
+  /* The AI choices: the settings of the one picked show right under it, and the choice saves at once. If it can't
+     be saved, the saved choice comes back. */
+  function saveChoice(name, field, redraw) {
+    for (const radio of $$(`input[name="${name}"]`)) {
+      radio.addEventListener('change', async () => {
+        if (!radio.checked) return;
+        redraw();
+        try {
+          await saveSettings({ [field]: radio.value }, radio.closest('.card'));
+          fieldError(radio);
+        } catch (err) {
+          fieldError(radio, err.message, err.offline);
+          if (SETTINGS) for (const r of $$(`input[name="${name}"]`)) r.checked = r.value === SETTINGS[field];
+          redraw();
+        }
+      });
+    }
+  }
+  // Picks a choice as a click would: its settings show and it's saved.
+  function pickChoice(name, value) {
+    const radio = $$(`input[name="${name}"]`).find(r => r.value === value);
+    if (!radio || radio.checked) return;
+    radio.checked = true;
+    radio.dispatchEvent(new Event('change'));
+  }
+  // "Set up Groq": pick it, save that, and put the cursor in its key box.
+  function setUpGroq() {
+    return goToSetting({ card: '#s-transcribe', focus: '#s-groq-key', prepare: () => pickChoice('engine', 'groq') });
+  }
+  // "Set up Gemini": the cursor goes in Gemini's key box, and Describe video keeps its AI until that key works (see
+  // useWorkingAI), so a look doesn't change anything. "Use Gemini" (its key is already saved) picks it at once.
+  function setUpGemini() {
+    if (aiReady('gemini')) return goToSetting({ card: '#s-describe', focus: 'input[name="vprovider"]:checked', prepare: () => pickChoice('vprovider', 'gemini') });
+    return openKeySettings('gemini');
+  }
+
+  // ---- keys
+  /* Saved keys their company turned down the last time they were checked, each noted with the end of the key it
+     was (for Claude without a key, the sign-in: no end). Such a key is saved but not ready, until it is checked
+     again or another key is saved. Kept in this browser, so a reload still knows. Checks that say nothing about the
+     key (no internet, the company in trouble) change nothing. */
+  const REFUSED_STORE = 'social-toolkit-refused-keys';
+  const refusedKeys = (() => {
+    try { const v = JSON.parse(localStorage.getItem(REFUSED_STORE) || '{}'); return v && typeof v === 'object' ? v : {}; }
+    catch { return {}; }
+  })();
+  const keyEnd = key => String((SETTINGS && SETTINGS[key + '_hint']) || '');
+  function keyRefused(key) {
+    return !!SETTINGS && typeof refusedKeys[key] === 'string' && refusedKeys[key] === keyEnd(key);
+  }
+  function noteRefused(key, refused) {
+    if (refused) refusedKeys[key] = keyEnd(key); else delete refusedKeys[key];
+    try { localStorage.setItem(REFUSED_STORE, JSON.stringify(refusedKeys)); } catch { /* not kept: this page knows */ }
+    drawPill();
+    statusViews();
+  }
+
+  // The chip next to each key's name, and its Remove button: "Saved · ends in 1234", "No key saved yet", or (Claude
+  // only) a sign-in with Anthropic's own tool; "not accepted" when its company turned it down. Keys are never shown,
+  // only their last 4 characters.
+  function drawKeys() {
+    if (!SETTINGS) return;
+    for (const key of Object.keys(KEY_FIELDS)) {
+      const saved = !!SETTINGS[key + '_set'];
+      const tail = String(SETTINGS[key + '_hint'] || '').replace(/^…/, '');
+      const signedIn = !saved && key === 'anthropic_api_key' && !!(STATUS && STATUS.claude_ready);
+      const refused = (saved || signedIn) && keyRefused(key);
+      const savedText = tail && tail !== 'saved' ? 'Saved · ends in ' + tail : 'Saved';
+      for (const field of keyFields(key)) {
+        const chip = $('.key-state', field);
+        chip.classList.toggle('good', (saved || signedIn) && !refused);
+        chip.classList.toggle('bad', refused);
+        replaceKids(chip, refused ? [icon('alert'), saved ? savedText + ' · not accepted' : 'Sign-in not accepted']
+          : saved ? [icon('check'), savedText]
+            : signedIn ? [icon('check'), "Signed in with Anthropic's tool, no key needed"] : ['No key saved yet']);
+        $('[data-clear]', field).hidden = !saved;
+      }
+    }
+  }
+
+  // The line under a key's box: what the check (or the save) found, under each of the key's boxes.
+  function keyResult(key, kind, build) {
+    for (const field of keyFields(key)) {
+      const line = $('.key-result', field);
+      line.className = 'key-result' + (kind ? ' ' + kind : '');
+      line.replaceChildren(...build());
+    }
+  }
+  // While a check runs, its buttons say so and ignore more clicks (a disabled button would drop the keyboard focus).
+  function checkButtons(key, busy) {
+    for (const field of keyFields(key)) {
+      const b = $('[data-check]', field);
+      b.textContent = busy ? 'Checking…' : 'Check key';
+      if (busy) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled');
+    }
+  }
+
+  const keyChecks = {}; // the latest check of each key: an older answer must not replace a newer one
+  const offlineKeys = new Set(); // keys whose last save, removal or check found the app stopped (see backOnline)
+  /* Asks the company whether the key works: the one typed in the box if there is one, otherwise the saved one. What
+     it says about the saved key is remembered (see refusedKeys). useFor: the AI whose box in Describe video this
+     key was added in; once it works, Describe video switches to it if the AI saved there can't run. */
+  async function checkKey(key, typed = '', waiting = 'Checking…', useFor = null) {
+    const ask = keyChecks[key] = (keyChecks[key] || 0) + 1;
+    checkButtons(key, true);
+    keyResult(key, 'wait', () => [waiting]);
+    let kind, build, r = null, switched = '';
+    try {
+      r = await api.post('/api/check-key', typed ? { which: KEY_CHECK[key], key: typed } : { which: KEY_CHECK[key] });
+      if (ask !== keyChecks[key]) return null; // a newer check (or a removal) came after this one
+      if (!typed && (r.ok || r.refused === true)) noteRefused(key, r.refused === true);
+      if (!typed && r.ok && useFor) switched = await useWorkingAI(useFor);
+      const link = r.link && typeof r.link.url === 'string' && /^https:\/\//.test(r.link.url) ? r.link : null;
+      kind = r.ok ? 'ok' : 'bad';
+      build = () => [icon(r.ok ? 'check' : 'alert'), h('span', null, String(r.message || ''), switched && ' ' + switched,
+        link && [' ', h('a', { href: link.url, target: '_blank', rel: 'noopener noreferrer' }, String(link.text || 'Open'), icon('external'))])];
+    } catch (err) {
+      const text = /^not found$/i.test(err.message) ? "Couldn't check the key. " + OLD_SERVER : err.message;
+      kind = 'bad';
+      build = () => [icon('alert'), h('span', null, ...fileSafe(text))];
+      if (err.offline) { offlineKeys.add(key); setOnline(false); } // cleared once the app is back (see backOnline)
+    }
+    if (ask !== keyChecks[key]) return null; // a newer check (or a removal) came after this one
+    keyResult(key, kind, build);
+    checkButtons(key, false);
+    return r;
+  }
+
+  /* After a key added under another AI in Describe video works: when the AI saved for Describe video can't run (it
+     has no key, or one that was turned down), Describe video switches to this one, and the result line says so.
+     No AI and Ollama are left alone: they were picked on purpose and need no key. */
+  async function useWorkingAI(provider) {
+    const saved = SETTINGS && SETTINGS.describe_provider;
+    if (!saved || saved === provider || !(saved in AI_KEYS) || aiReady(saved) || !aiReady(provider)) return '';
+    try {
+      await saveSettings({ describe_provider: provider }, $('#s-describe'));
+    } catch { return ''; }
+    keyRowFor = null;
+    for (const radio of $$('input[name="vprovider"]')) radio.checked = radio.value === SETTINGS.describe_provider;
+    describeRows();
+    return `Describe video will use ${AI_NAMES[provider]} now.`;
+  }
+
+  // The AI a key box in Describe video is for (see useWorkingAI); null for the other cards' boxes.
+  const KEY_AI = { anthropic_api_key: 'claude', gemini_api_key: 'gemini', openai_api_key: 'openai' };
+  const aiOfBox = (key, el) => (el.closest('#s-describe') && KEY_AI[key]) || null;
+
+  /* A key box saves when a key is pasted, on Enter or when you leave the box, then the key is checked. The box is
+     emptied once the key is saved; the chip then shows its last 4 characters. */
+  const keySaving = {}; // the text each key is being saved with: leaving the box and clicking Check key save it once
+  async function saveKey(key, input) {
+    const value = input.value.trim();
+    if (!value || keySaving[key] === value) return;
+    keySaving[key] = value;
+    offlineKeys.delete(key);
+    try {
+      await saveSettings({ [key]: value }, input.closest('.card'));
+      noteRefused(key, false); // another key: what was found about the one before no longer counts
+      for (const sel of KEY_FIELDS[key]) {
+        const box = $(sel);
+        if (box.value.trim() === value) { box.value = ''; box.removeAttribute('aria-invalid'); }
+      }
+      checkKey(key, '', 'Saved. Checking the key…', aiOfBox(key, input));
+    } catch (err) {
+      keyChecks[key] = (keyChecks[key] || 0) + 1;
+      checkButtons(key, false);
+      input.setAttribute('aria-invalid', 'true');
+      keyResult(key, 'bad', () => [icon('alert'), h('span', null, ...fileSafe('Not saved: ' + err.message))]);
+      if (err.offline) offlineKeys.add(key); // saved by itself once the app is back (see backOnline)
+    } finally { delete keySaving[key]; }
+  }
+  for (const [key, sels] of Object.entries(KEY_FIELDS)) {
+    for (const sel of sels) {
+      const input = $(sel);
+      input.addEventListener('paste', () => setTimeout(() => saveKey(key, input))); // once the pasted text is in
+      input.addEventListener('change', () => saveKey(key, input));
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveKey(key, input); } });
+    }
+  }
+  $$('[data-check]').forEach(b => b.addEventListener('click', () => {
+    const key = b.dataset.check;
+    if (b.getAttribute('aria-disabled') === 'true') return; // already checking
+    const typed = $('input[type="password"]', b.closest('.key-field')).value.trim();
+    if (typed && keySaving[key] === typed) return; // leaving the box is saving it, and the check follows the save
+    offlineKeys.delete(key);
+    checkKey(key, typed, 'Checking…', aiOfBox(key, b));
+  }));
+  $$('[data-clear]').forEach(b => b.addEventListener('click', async () => {
+    const key = b.dataset.clear;
+    const input = $('input[type="password"]', b.closest('.key-field'));
+    try {
+      await saveSettings({ [key]: '' }, b.closest('.card'));
+      keyChecks[key] = (keyChecks[key] || 0) + 1; // an answer about the removed key no longer applies
+      offlineKeys.delete(key);
+      noteRefused(key, false);
+      checkButtons(key, false);
+      keyResult(key, '', () => ['Key removed.']);
+      input.focus(); // the Remove button is gone now
+    } catch (err) {
+      keyResult(key, 'bad', () => [icon('alert'), h('span', null, ...fileSafe('Not removed: ' + err.message))]);
+      if (err.offline) offlineKeys.add(key);
+    }
+  }));
+
+  // ---- download folder
+  /* The download folder saves only with "Use this folder" (or Enter). The button shows while the box differs from
+     the saved folder, so a half-typed path is never saved (saving makes the folder). Esc puts the saved one back. */
+  const folderBox = $('#s-download-dir'), folderUse = $('#s-folder-use');
+  function folderButton() {
+    const typed = folderBox.value.trim();
+    folderUse.hidden = !SETTINGS || !typed || typed === SETTINGS.download_dir;
+  }
+  folderBox.addEventListener('input', folderButton);
+  folderBox.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); useFolder(); }
+    else if (e.key === 'Escape' && SETTINGS && !folderUse.hidden) {
+      folderBox.value = SETTINGS.download_dir || '';
+      fieldError(folderBox);
+      folderButton();
+    }
+  });
+  folderUse.addEventListener('click', useFolder);
+  async function useFolder() {
+    const value = folderBox.value.trim();
+    if (!value || (SETTINGS && value === SETTINGS.download_dir)) return;
+    try {
+      const s = await saveSettings({ download_dir: value }, $('#s-folder'));
+      fieldError(folderBox);
+      if (folderBox.value.trim() === value) folderBox.value = s.download_dir || ''; // as saved: quotes dropped, ~ filled in
+    } catch (err) { fieldError(folderBox, err.message, err.offline); }
+    folderButton();
+    if (folderUse.hidden && [folderUse, document.body].includes(document.activeElement)) folderBox.focus(); // the button is gone
+  }
+  $('#s-open-folder').addEventListener('click', () => openFolder());
+
+  // ---- browser login
   function fillCookies(s) {
+    if (!s) return;
     $('#s-cookie-state').textContent = s.cookies_file ? 'A cookies.txt file is saved (it is used instead of the browser setting).' : 'No cookies.txt file saved.';
     $('#s-cookie-remove').hidden = !s.cookies_file;
   }
 
   // Windows locks away Chrome's, Edge's and Brave's logins (since 2024), so there they are shown but can't be
   // picked, and Firefox moves up. Safari only exists on a Mac. An older app version doesn't say its system.
+  const lockedOnWindows = browser => !!(STATUS && STATUS.platform === 'win32') && ['chrome', 'edge', 'brave'].includes(browser);
   function browserOptions() {
     const select = $('#s-browser');
     const platform = STATUS && typeof STATUS.platform === 'string' ? STATUS.platform : null;
     for (const o of select.options) {
       if (o.dataset.label == null) o.dataset.label = o.text;
-      const locked = platform === 'win32' && ['chrome', 'edge', 'brave'].includes(o.value);
+      const locked = lockedOnWindows(o.value);
       o.disabled = locked;
       o.text = o.dataset.label + (locked ? ' (not on Windows)' : '');
     }
@@ -1497,10 +2064,14 @@
     const value = $('#s-browser').value, platform = STATUS && STATUS.platform;
     // The Windows note is only for Windows (an older app version doesn't say its system, so there it stays).
     $('#s-windows-note').hidden = !!platform && platform !== 'win32';
-    $('#s-windows-note').classList.toggle('bad-note', platform === 'win32' && ['chrome', 'edge', 'brave'].includes(value));
+    $('#s-windows-note').classList.toggle('bad-note', lockedOnWindows(value));
     $('#s-safari-note').hidden = !(platform === 'darwin' && value === 'safari');
   }
   $('#s-browser').addEventListener('change', () => { browserNotes(); showLogin(null); });
+  const browserName = value => {
+    const o = [...$('#s-browser').options].find(x => x.value === value);
+    return o ? o.dataset.label || o.text : value;
+  };
 
   // What "Check login" found: one sentence, then (in red) what's wrong and what to do. null hides it.
   function showLogin(report, error = '') {
@@ -1523,65 +2094,92 @@
     button.setAttribute('aria-disabled', 'true');
     showLogin({ summary: 'Checking…' + (STATUS && STATUS.platform === 'darwin' ? ' If your Mac asks for your password, type it and click Always Allow.' : '') });
     try {
-      // The browser picked here is saved first, so the check reads that one.
-      SETTINGS = await api.post('/api/settings', { cookies_browser: $('#s-browser').value });
+      await saveQueue; // the browser picked in the menu saves itself; the check reads the saved one
       showLogin(await api.post('/api/cookies/check'));
     } catch (err) {
       showLogin(null, /^not found$/i.test(err.message) ? "Couldn't check the login. " + OLD_SERVER : err.message);
     } finally { checkingLogin = false; button.removeAttribute('aria-disabled'); }
   });
+  $('#s-cookie-upload').addEventListener('click', () => $('#s-cookie-file').click());
+  $('#s-cookie-file').addEventListener('change', async e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const { login, ...saved } = await api.upload('/api/cookies', form);
+      SETTINGS = saved;
+      settingsChanged();
+      showLogin(login || null); // what the file is logged in to (older versions don't say)
+      toast('cookies.txt saved');
+    }
+    catch (err) { toast(err.message); }
+  });
+  $('#s-cookie-remove').addEventListener('click', async () => {
+    try {
+      SETTINGS = await api.del('/api/cookies');
+      settingsChanged();
+      showLogin(null);
+      toast('cookies.txt removed');
+      $('#s-cookie-upload').focus(); // the Remove button is gone now
+    }
+    catch (err) { toast(err.message); }
+  });
 
+  // ---- filling the form
   function fillSettings(s) {
     SETTINGS = s;
-    $('#s-download-dir').value = s.download_dir || '';
+    // A box showing "Not saved" keeps what was typed, so it can be fixed.
+    const put = (sel, value) => { const el = $(sel); if (!el.hasAttribute('aria-invalid')) el.value = value; };
+    put('#s-download-dir', s.download_dir || '');
+    folderButton();
     for (const r of $$('input[name="engine"]')) r.checked = r.value === s.transcribe_engine;
     $('#s-model').value = s.whisper_model;
-    for (const key of Object.keys(KEY_FIELDS)) fillKey(s, key);
     for (const r of $$('input[name="vprovider"]')) r.checked = r.value === s.describe_provider;
     $('#s-claude-model').value = s.claude_model || 'claude-opus-5-5';
-    $('#s-gemini-model').value = s.gemini_model || '';
+    put('#s-gemini-model', s.gemini_model || '');
     $('#s-gemini-listen').checked = s.gemini_listen !== false; // on unless turned off (older versions don't send it)
-    $('#s-openai-model').value = s.openai_vision_model || '';
-    $('#s-ollama-url').value = s.ollama_url || '';
-    $('#s-ollama-model').value = s.ollama_model || '';
-    $('#s-describe-lang').value = s.describe_language || 'English';
+    put('#s-openai-model', s.openai_vision_model || '');
+    put('#s-ollama-url', s.ollama_url || '');
+    put('#s-ollama-model', s.ollama_model || '');
+    put('#s-describe-lang', s.describe_language || 'English');
     $('#s-browser').value = s.cookies_browser || '';
     browserOptions();
     fillCookies(s);
     if (!$('#s-lang').options.length) for (const o of $('#t-lang').options) $('#s-lang').append(new Option(o.text, o.value));
     $('#s-lang').value = s.transcript_language || 'en';
-    $('#s-proxy').value = s.proxy || '';
+    put('#s-proxy', s.proxy || '');
     engineRows();
     describeRows();
-    aiNote();
-    settingsDirty = false;
-  }
-  for (const type of ['input', 'change']) {
-    $('#tab-settings').addEventListener(type, e => { if (e.target.id !== 's-cookie-file') settingsDirty = true; });
+    statusViews();
   }
 
-  // The AI picked in the Describe tab when its note sent the user here: its key row shows too, without changing
-  // the saved default AI. Cleared when the user picks an AI here, or comes back to Settings with nothing unsaved.
+  // The AI whose key is being added (from the Describe tab's note, or "Set up Gemini"): its key row shows under its
+  // choice instead of the settings of the AI picked, without changing the saved default AI. Cleared when the user
+  // clicks an AI here, or comes back to Settings another way.
   let keyRowFor = null;
-  const KEY_INPUT = { claude: '#s-anthropic-key', gemini: '#s-gemini-key', openai: '#s-openai-key-v' };
 
+  // One set of AI settings shows at a time, so it's clear which key box to fill.
   function describeRows() {
     const p = ($('input[name="vprovider"]:checked') || {}).value || 'claude';
-    const shown = name => p === name || keyRowFor === name;
+    const shown = name => (keyRowFor ? keyRowFor === name : p === name);
     $('#s-claude-row').hidden = !shown('claude');
     $('#s-gemini-row').hidden = !shown('gemini');
     $('#s-openai-v-row').hidden = !shown('openai');
-    $('#s-ollama-row').hidden = p !== 'ollama';
-    if (p === 'ollama') loadOllamaModels();
+    $('#s-ollama-row').hidden = !shown('ollama');
+    if (shown('ollama')) loadOllamaModels();
   }
-  $$('input[name="vprovider"]').forEach(r => r.addEventListener('change', () => { keyRowFor = null; describeRows(); }));
+  saveChoice('vprovider', 'describe_provider', () => { keyRowFor = null; describeRows(); });
+  // Clicking the AI that is already picked changes nothing, but brings its settings back.
+  for (const radio of $$('input[name="vprovider"]')) {
+    radio.addEventListener('click', () => { if (keyRowFor && radio.checked) { keyRowFor = null; describeRows(); } });
+  }
 
-  async function openKeySettings(provider) {
-    await showTab('settings', provider); // the form is filled first, so nothing moves after the scroll
-    const input = $(KEY_INPUT[provider] || '#s-describe');
-    $('#s-describe').scrollIntoView({ block: 'start' }); // html's scroll-padding-top keeps it below the top bar
-    if (input.getBoundingClientRect().bottom > window.innerHeight) input.scrollIntoView({ block: 'center' }); // phones
-    input.focus({ preventScroll: true });
+  // The Describe tab's note: Settings opens at that AI's key box, which shows under its choice even when another
+  // AI is the saved default, so adding a key there doesn't change the default.
+  function openKeySettings(provider) {
+    return goToSetting({ card: '#s-describe', focus: KEY_INPUT[provider], keyFor: provider });
   }
 
   async function loadOllamaModels() {
@@ -1602,106 +2200,217 @@
     $('#s-groq-row').hidden = engine !== 'groq';
     $('#s-openai-row').hidden = engine !== 'openai';
   }
-  $$('input[name="engine"]').forEach(r => r.addEventListener('change', engineRows));
+  saveChoice('engine', 'transcribe_engine', engineRows);
 
+  async function fetchSettings() {
+    await saveQueue; // a save on its way is answered first, so this read can't bring back the value before it
+    const saves = settingsSaves;
+    const s = await api.get('/api/settings');
+    if (saves === settingsSaves) SETTINGS = s;
+    return SETTINGS;
+  }
   async function loadSettings(keyFor = null) {
-    if (keyFor || !settingsDirty) keyRowFor = keyFor;
-    // Coming back to the tab must not wipe edits that haven't been saved yet.
-    if (!settingsDirty) {
-      try { fillSettings(await api.get('/api/settings')); } catch (err) { toast(err.message); }
-    } else describeRows();
-    loadStatusList();
+    keyRowFor = keyFor;
+    try { fillSettings(await fetchSettings()); } catch (err) { toast(err.message); }
+    loadStatus();
   }
 
-  async function loadStatusList() {
-    await loadStatus();
+  // ---- what's set up
+  // Everything drawn from the status and the settings, redrawn after each status check and each save.
+  function statusViews() {
+    drawKeys();
+    renderSetup();
+    renderStatusList();
+    tAiNote();
+    aiNote();
+    providerLabels();
+  }
+
+  // How to run the Start file again, in words: "close the black window, then double-click Start-Windows again".
+  function startAgain() {
+    const file = startFile();
+    if (file === 'the Start file') return 'close the black window, then start the app again with the Start file';
+    return `close the black window, then ${file.endsWith('.sh') ? 'run ' + file : 'double-click ' + file} again`;
+  }
+  // The download folder's problem. where: where the folder box is, seen from the text ("above" or "below").
+  function folderProblemText(where) {
+    return STATUS.folder_problem === 'mac_privacy'
+      ? 'macOS is blocking the app from saving in this folder. Open System Settings > Privacy & Security > Files and Folders > Terminal (or the app you started Social Toolkit from) and turn on the folder you picked (Downloads Folder, Desktop Folder or Documents Folder), or choose another folder ' + where + '.'
+      : `The download folder can't be used. Is the drive connected? Or choose another folder ${where}.`;
+  }
+
+  /* "What's set up": a row per task, with a tick (ready), an amber "!" (needs you) or a grey circle (optional), a
+     line on its state and a button to the right card. Problems that stop something working come first, in amber,
+     with their cause and the fix. */
+  function renderSetup() {
+    if (!STATUS || !SETTINGS) return;
+    const s = SETTINGS;
+    const py = pyVersion() ? 'Python ' + pyVersion() : 'this Python';
+    // Every button here has a border, so it reads as a button and lines up with the others.
+    const go = (label, where) => btn(label, () => goToSetting(where), 'btn small');
+    const change = where => go('Change', where);
+    const ICONS = { ok: 'check', warn: 'alert', problem: 'alert', opt: 'circle', info: 'info' };
+    // The parts of a line, with the Start file's name kept on one line (see fileSafe).
+    const parts = x => [x].flat(2).flatMap(part => (typeof part === 'string' ? fileSafe(part) : [part]));
+    const row = (kind, name, state, button = null, fixes = []) => h('li', { class: 'setup-row ' + kind },
+      icon(ICONS[kind]),
+      h('div', { class: 'setup-text' }, h('b', { text: name }), h('span', { class: 'state' }, ...parts(state)),
+        fixes.map(fix => h('p', { class: 'fix' }, ...parts(fix)))),
+      button);
+    const problems = [], rows = [];
+    // Downloads, AI transcription and Describe video need the video converter; transcripts from captions don't.
+    const NEEDS_CONVERTER = 'Not ready: needs the video converter (see above).';
+
+    if (STATUS.folder_ok === false) {
+      problems.push(row('problem', 'Saving downloads', folderProblemText('below'), go('Change folder', { card: '#s-folder', focus: '#s-download-dir' })));
+    }
+    if (!STATUS.ffmpeg) {
+      problems.push(row('problem', 'Video converter', 'Missing. Downloads, Describe video and transcripts of videos without captions need it. '
+        + 'Caption transcripts still work.', null, [`To install it, ${startAgain()}.`]));
+    }
+
+    rows.push(row('ok', 'Transcripts from captions', 'Ready. YouTube captions need nothing.'));
+    const t = transcriberState();
+    const NO_CAPTIONS = 'Transcripts of videos without captions';
+    const groq = text => [text, btn('Set up Groq', setUpGroq, 'btn small')];
+    if (t.ok && !STATUS.ffmpeg) {
+      rows.push(row('warn', NO_CAPTIONS, NEEDS_CONVERTER));
+    } else if (t.ok) {
+      rows.push(row('ok', NO_CAPTIONS, t.engine === 'local' ? 'Ready: free AI transcriber on this computer.' : `Ready: ${ENGINE_NAMES[t.engine]}.`,
+        change({ card: '#s-transcribe', focus: 'input[name="engine"]:checked' })));
+    } else if (t.why === 'no_key') {
+      problems.push(row('problem', NO_CAPTIONS, `Not ready: add your ${ENGINE_NAMES[t.engine]} key.`,
+        go(`Add ${ENGINE_NAMES[t.engine]} key`, ENGINE_KEY_SETTING[t.engine])));
+    } else if (t.why === 'refused') {
+      problems.push(row('problem', NO_CAPTIONS, `Not ready: ${ENGINE_NAMES[t.engine]} didn't accept your key. Paste it again.`,
+        go('Change key', ENGINE_KEY_SETTING[t.engine])));
+    } else if (t.why === 'too_new') {
+      problems.push(row('problem', NO_CAPTIONS, `Not ready: the free AI transcriber doesn't work with ${py} yet. YouTube captions `
+        + "still work, but videos without captions (most TikToks, Reels and Reddit videos) can't be transcribed.", null, [
+        groq("Quickest fix: use Groq for transcripts. It's free and fast. "),
+        [`Or install Python ${pyNeeded()} from python.org `,
+          h('a', { class: 'btn small', href: 'https://www.python.org/downloads/', target: '_blank', rel: 'noopener noreferrer' }, 'Open python.org', icon('external')),
+          `, then close the black window and start the app again with ${startFile()}: it switches over by itself.`],
+      ]));
+    } else {
+      problems.push(row('problem', NO_CAPTIONS, "Not ready: the free AI transcriber didn't finish installing. YouTube captions still "
+        + "work, but videos without captions can't be transcribed.", null, [
+        `To install it, ${startAgain()}. It needs the internet for a few minutes.`,
+        groq("Or use Groq for transcripts. It's free and fast. "),
+      ]));
+    }
+
+    const p = s.describe_provider || 'claude';
+    const DESCRIBE = 'Describe video';
+    const pickAI = { card: '#s-describe', focus: 'input[name="vprovider"]:checked' };
+    const keyBox = ai => ({ card: '#s-describe', focus: KEY_INPUT[ai], keyFor: ai });
+    let describe;
+    if (p === 'none') describe = ['opt', 'No AI picked: you get frames and the transcript only.', go('Pick an AI', pickAI)];
+    else if (p === 'ollama') describe = ['ok', 'Set to Ollama on this computer. It must be running when you describe a video.', change(pickAI)];
+    else if (aiReady(p)) describe = ['ok', `Ready: ${AI_NAMES[p]}.`, change(pickAI)];
+    else if (aiKeyRefused(p)) {
+      describe = ['warn', `Not ready: ${AI_COMPANIES[p]} didn't accept your ${AI_NAMES[p]} key. Paste it again.`, go('Change key', keyBox(p))];
+    } else if (p === 'gemini') describe = ['warn', 'Needs a key. Gemini has a free one.', go('Add a Gemini key', keyBox('gemini'))];
+    else {
+      // Claude (picked from the start) or OpenAI without a key: add one, or move to the free Gemini.
+      describe = ['warn', `Needs a key: ${AI_NAMES[p]} is paid per use.`, go(`Add ${p === 'openai' ? 'an' : 'a'} ${AI_NAMES[p]} key`, keyBox(p)), [
+        aiReady('gemini') ? ['Or use Gemini: its key is saved. ', btn('Use Gemini', setUpGemini, 'btn small')]
+          : ['Want it free? Gemini has a free key. ', btn('Set up Gemini', setUpGemini, 'btn small')],
+      ]];
+    }
+    // Frames need the video converter, with any AI or none.
+    if (!STATUS.ffmpeg && ['ok', 'opt'].includes(describe[0])) describe = ['warn', NEEDS_CONVERTER];
+    const [kind, state, button, fixes] = describe;
+    rows.push(row(kind, DESCRIBE, state, button, fixes));
+
+    const LOGIN = 'Instagram, Facebook and Reddit';
+    const checkLogin = () => btn('Check login', async () => {
+      await goToSetting({ card: '#s-login', focus: '#s-cookie-check' });
+      $('#s-cookie-check').click();
+    }, 'btn small');
+    if (s.cookies_file) rows.push(row('ok', LOGIN, 'Using your cookies.txt file.', checkLogin()));
+    else if (lockedOnWindows(s.cookies_browser)) {
+      rows.push(row('warn', LOGIN, `${browserName(s.cookies_browser)}'s login can't be read on Windows. Pick Firefox instead (log in to the `
+        + 'sites there once), or upload a cookies.txt file.', go('Change browser', { card: '#s-login', focus: '#s-browser' })));
+    } else if (s.cookies_browser) rows.push(row('ok', LOGIN, `Using your ${browserName(s.cookies_browser)} login.`, checkLogin()));
+    else rows.push(row('opt', LOGIN, 'Not set up. Only needed for these sites: they want you logged in.', go('Set up login', { card: '#s-login', focus: '#s-browser' })));
+
+    const YOUTUBE = 'Exact YouTube channel numbers';
+    const youtube = { card: '#s-youtube', focus: '#s-youtube-key' };
+    if (s.youtube_api_key_set && keyRefused('youtube_api_key')) rows.push(row('warn', YOUTUBE, "Google didn't accept your YouTube key. Paste it again.", go('Change key', youtube)));
+    else if (s.youtube_api_key_set) rows.push(row('ok', YOUTUBE, 'YouTube key saved.', change(youtube)));
+    else rows.push(row('opt', YOUTUBE, 'Optional: a free YouTube key makes channel stats exact and fast.', go('Add a key', youtube)));
+
+    // Not a problem: Describe video works without them.
+    const noOcr = STATUS.ocr === false, noSounds = STATUS.sounds === false;
+    if (noOcr || noSounds) {
+      const they = noSounds ? 'they' : 'it';
+      const name = noOcr && noSounds ? 'On-screen text reader and sound labels' : noOcr ? 'On-screen text reader' : 'Sound labels';
+      const still = noOcr && noSounds ? "Describe video still works: the AI reads on-screen text by itself, but sounds aren't labelled."
+        : noOcr ? 'Describe video still works: the AI reads on-screen text by itself.' : "Describe video still works, but sounds aren't labelled.";
+      rows.push(row('info', name, tooNew()
+        ? `Not installed: ${they} ${noSounds ? "don't" : "doesn't"} work with ${py} yet. ${still}`
+        : `Not installed. ${still} To install ${noSounds ? 'them' : 'it'}, ${startAgain()}.`));
+    }
+    replaceKids($('#s-setup-list'), [...problems, ...rows]);
+  }
+
+  // "About this computer's setup": the parts, for support. A missing part is amber, with what to do about it.
+  function renderStatusList() {
     if (!STATUS) return;
-    const row = (label, ok, text) => [h('dt', { text: label }), h('dd', { class: ok === true ? 'badge-ok' : ok === false ? 'badge-warn' : null }, ok === true ? icon('check') : ok === false ? icon('alert') : null, text)];
-    $('#s-status').replaceChildren(...[
+    // The text is one span (the line is a flex row), with the Start file's name kept on one line (see fileSafe).
+    const row = (label, ok, text) => [h('dt', { text: label }), h('dd', { class: ok === true ? 'badge-ok' : ok === false ? 'badge-warn' : null },
+      ok === true ? icon('check') : ok === false ? icon('alert') : null, h('span', null, ...(typeof text === 'string' ? fileSafe(text) : [text])))];
+    const notYet = `it doesn't work with ${pyVersion() ? 'Python ' + pyVersion() : 'this Python'} yet`;
+    replaceKids($('#s-status'), [
       row('App version', null, STATUS.version),
-      STATUS.folder_ok === false ? row('Download folder', false, STATUS.folder_problem === 'mac_privacy'
-        ? 'macOS is blocking the app from saving in this folder. Open System Settings > Privacy & Security > Files and Folders > Terminal (or the app you started Social Toolkit from) and turn on the folder you picked (Downloads Folder, Desktop Folder or Documents Folder), or choose another folder above.'
-        : "Can't be used. Is the drive connected? Or choose another folder above.") : [],
+      STATUS.folder_ok === false ? row('Download folder', false, folderProblemText('above')) : [],
       row('Video engine (yt-dlp)', true, STATUS.ytdlp && STATUS.ytdlp + (/dev/.test(STATUS.ytdlp) ? ' (nightly build)' : '')),
-      row('Video converter (ffmpeg)', STATUS.ffmpeg, STATUS.ffmpeg ? 'Installed' : 'Missing: run the Start file again'),
+      row('Video converter (ffmpeg)', STATUS.ffmpeg, STATUS.ffmpeg ? 'Installed' : `Missing: ${startAgain()}`),
       row('YouTube helper', STATUS.js_runtime, STATUS.js_runtime ? 'Installed' : 'Missing: some YouTube downloads may fail'),
-      row('AI transcriber', STATUS.local_ai, STATUS.local_ai ? 'Installed' : 'Not installed: use Groq/OpenAI, or run the Start file again'),
-      'ocr' in STATUS ? row('On-screen text reader', STATUS.ocr, STATUS.ocr ? 'Installed' : 'Not installed: the AI reads on-screen text by itself. Run the Start file again to install it') : [],
-      row('AI model', STATUS.model_cached ? true : null, STATUS.model_cached ? 'Downloaded' : 'Downloads automatically the first time it is needed'),
-      row('Claude connector', STATUS.claude_connector, STATUS.claude_connector ? 'Installed' : 'Missing: run the Start file again to describe videos with Claude'),
+      row('AI transcriber', STATUS.local_ai, STATUS.local_ai ? 'Installed'
+        : tooNew() ? `Not installed: ${notYet}. Use Groq, or install Python ${pyNeeded()}.` : `Not installed: use Groq, or ${startAgain()} to finish installing`),
+      'ocr' in STATUS ? row('On-screen text reader', STATUS.ocr, STATUS.ocr ? 'Installed'
+        : tooNew() ? `Not installed: ${notYet}. The AI reads on-screen text by itself.` : `Not installed: the AI reads on-screen text by itself. To install it, ${startAgain()}`) : [],
+      'sounds' in STATUS ? row('Sound labels (Describe video)', STATUS.sounds, STATUS.sounds ? 'Installed'
+        : tooNew() ? `Not installed: ${notYet.replace("it doesn't", "they don't")}.` : `Not installed: to install them, ${startAgain()}`) : [],
+      STATUS.local_ai ? row('AI model', STATUS.model_cached ? true : null, STATUS.model_cached ? 'Downloaded' : 'Downloads automatically the first time it is needed') : [],
+      row('Claude connector', STATUS.claude_connector, STATUS.claude_connector ? 'Installed' : `Missing: to describe videos with Claude, ${startAgain()}`),
       row('Python', null, STATUS.python),
     ].flat());
   }
 
-  $('#s-save').addEventListener('click', async () => {
-    const body = {
-      download_dir: $('#s-download-dir').value,
-      transcribe_engine: ($('input[name="engine"]:checked') || {}).value || 'local',
-      whisper_model: $('#s-model').value,
-      cookies_browser: $('#s-browser').value,
-      transcript_language: $('#s-lang').value,
-      proxy: $('#s-proxy').value,
-      describe_provider: ($('input[name="vprovider"]:checked') || {}).value || 'claude',
-      claude_model: $('#s-claude-model').value,
-      gemini_model: $('#s-gemini-model').value.trim(),
-      gemini_listen: $('#s-gemini-listen').checked,
-      openai_vision_model: $('#s-openai-model').value.trim(),
-      ollama_url: $('#s-ollama-url').value.trim(),
-      ollama_model: $('#s-ollama-model').value.trim(),
-      describe_language: $('#s-describe-lang').value.trim(),
-    };
-    for (const [key, sels] of Object.entries(KEY_FIELDS)) {
-      const typed = sels.map(sel => $(sel).value.trim()).find(Boolean);
-      if (typed) body[key] = typed;
+  /* Where a hint or note that mentions Settings sends the user ({ card, focus, keyFor }), matched by its words, with
+     the top of Settings when nothing matches. null when it doesn't mention the app's Settings: "System Settings" is
+     the Mac's own, and "platform.claude.com (Settings > API keys)" a page on a company's website. (But "a free Groq
+     key (Settings > AI transcription)" is the app's.) */
+  function settingsTarget(...texts) {
+    const t = texts.filter(x => typeof x === 'string').join(' ').replace(/System Settings/g, '')
+      .replace(/\w\.(com|ai|org)\S*\s+\(Settings > [^)]*\)/g, '');
+    if (!/\bSettings\b/.test(t)) return null;
+    if (/proxy/i.test(t)) return { card: '#s-advanced', focus: '#s-proxy' };
+    if (/download folder|another one in Settings/i.test(t)) return { card: '#s-folder', focus: '#s-download-dir' };
+    if (/YouTube API key|YouTube key/i.test(t)) return { card: '#s-youtube', focus: '#s-youtube-key' };
+    if (/browser login|browser where|pick the browser|cookies\.txt|Check login|logged in|Firefox|Safari/i.test(t)) {
+      return { card: '#s-login', focus: /Check login/.test(t) ? '#s-cookie-check' : '#s-browser' };
     }
-    const before = SETTINGS || {};
-    try {
-      const s = await api.post('/api/settings', body);
-      fillSettings(s);
-      // The other tabs keep what the user picked there (say Gemini, after adding its key from the Describe tab's
-      // note), unless this save changed the default itself.
-      if (s.transcript_language !== before.transcript_language) $('#t-lang').value = s.transcript_language;
-      if (s.describe_provider !== before.describe_provider) $('#v-provider').value = s.describe_provider || 'claude';
-      if (s.describe_language !== before.describe_language) $('#v-language').value = s.describe_language || 'English';
-      aiNote();
-      $('#s-saved').textContent = 'Saved.';
-      setTimeout(() => { $('#s-saved').textContent = ''; }, 2500);
-      toast('Settings saved');
-      loadStatusList().then(aiNote); // a saved or removed key can change whether Claude is ready
-    } catch (err) { toast(err.message); }
-  });
-  // Key and cookie buttons update only what they change, so other edits not saved yet stay on the page.
-  $$('[data-clear]').forEach(b => b.addEventListener('click', async () => {
-    try {
-      SETTINGS = await api.post('/api/settings', { [b.dataset.clear]: '' });
-      fillKey(SETTINGS, b.dataset.clear);
-      aiNote();
-      toast('Key removed');
-      loadStatusList().then(aiNote);
+    if (/AI transcription|On this computer|smaller model|Groq/i.test(t)) {
+      const focus = /smaller model/i.test(t) ? '#s-model' : /Groq/.test(t) ? '#s-groq-key' : /OpenAI/.test(t) ? '#s-openai-key' : null;
+      return { card: '#s-transcribe', focus };
     }
-    catch (err) { toast(err.message); }
-  }));
-  $('#s-open-folder').addEventListener('click', () => openFolder());
-  $('#s-cookie-upload').addEventListener('click', () => $('#s-cookie-file').click());
-  $('#s-cookie-file').addEventListener('change', async e => {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    const form = new FormData();
-    form.append('file', file);
-    try {
-      const { login, ...saved } = await api.upload('/api/cookies', form);
-      SETTINGS = saved;
-      fillCookies(saved);
-      showLogin(login || null); // what the file is logged in to (older versions don't say)
-      toast('cookies.txt saved');
+    if (/Describe video|Describe tab|Claude|Gemini|OpenAI|Ollama/.test(t)) {
+      if (/Ollama/.test(t)) return { card: '#s-describe', focus: '#s-ollama-url' };
+      if (/another AI|Pick one/.test(t)) return { card: '#s-describe', focus: 'input[name="vprovider"]:checked' };
+      const model = /another (\w+ )?model|model name/i.test(t); // "Pick another Claude model", "Check the model name"
+      for (const [name, keyFor, key, modelBox] of [['Claude', 'claude', '#s-anthropic-key', '#s-claude-model'],
+        ['Gemini', 'gemini', '#s-gemini-key', '#s-gemini-model'], ['OpenAI', 'openai', '#s-openai-key-v', '#s-openai-model']]) {
+        if (t.includes(name)) return { card: '#s-describe', focus: model ? modelBox : key, keyFor };
+      }
+      return { card: '#s-describe', focus: 'input[name="vprovider"]:checked' };
     }
-    catch (err) { toast(err.message); }
-  });
-  $('#s-cookie-remove').addEventListener('click', async () => {
-    try { SETTINGS = await api.del('/api/cookies'); fillCookies(SETTINGS); showLogin(null); toast('cookies.txt removed'); }
-    catch (err) { toast(err.message); }
-  });
+    return { card: '#s-setup' };
+  }
+
   $('#s-support').addEventListener('click', async () => {
     const details = api.get('/api/support-details').then(d => {
       if (typeof d.text !== 'string' || !d.text) throw new Error('Not Found');
@@ -1744,16 +2453,16 @@
   }
 
   (async function init() {
+    for (const a of $$('#tab-settings a[target="_blank"]')) a.append(icon('external')); // opens a new tab
     showTab(localStorage.getItem('social-toolkit-tab') || 'transcripts');
-    await loadStatus();
-    try {
-      const s = await api.get('/api/settings');
-      SETTINGS = s;
+    await loadStatus(); // reads the settings too, the first time
+    const s = SETTINGS;
+    if (s) {
       if ([...$('#t-lang').options].some(o => o.value === s.transcript_language)) $('#t-lang').value = s.transcript_language;
       if (s.describe_provider) $('#v-provider').value = s.describe_provider;
       if (s.describe_language) $('#v-language').value = s.describe_language;
-    } catch { /* shown by the status pill */ }
-    aiNote();
+    }
+    statusViews();
     restore();
   })();
 })();

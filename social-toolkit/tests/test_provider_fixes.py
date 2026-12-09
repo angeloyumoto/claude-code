@@ -203,9 +203,12 @@ def test_googles_error_for_some_new_aq_keys_says_what_to_do():
             '"details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", '
             '"reason": "ACCESS_TOKEN_TYPE_UNSUPPORTED"}]}}')
     r = Resp(401, {"error": {"message": "API keys are not supported by this API."}}, body)
-    with pytest.raises(ToolkitError, match="ACCESS_TOKEN_TYPE_UNSUPPORTED") as err:
+    with pytest.raises(ToolkitError, match="Google didn't accept this Gemini key") as err:
         vision._raise_for(r, "Gemini", "gemini-3.8-flash", "key hint")
+    # Google answers the same for a mistyped or cut-off AQ. key, so the advice fits both and blames no key type
     assert "AQ." in err.value.hint and "aistudio.google.com/apikey" in err.value.hint
+    assert "Copy the whole key again" in err.value.hint and "make a new one" in err.value.hint
+    assert "newer keys" not in err.value.hint and "Settings > Describe video." in err.value.hint
     # Other providers' 401s keep the usual message
     with pytest.raises(ToolkitError, match="rejected the API key"):
         vision._raise_for(Resp(401, {"error": {"message": "bad key"}}), "OpenAI", "gpt-5.4", "key hint")

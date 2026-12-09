@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import mimetypes
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,8 +24,9 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import ClientDisconnect
 
-from . import APP_NAME, __version__, analytics, applog, describe, downloader, ocr, settings, transcripts, uploads, \
-    vision, whisper_engine, ytdlp_utils
+from . import APP_NAME, __version__, analytics, applog, describe, downloader, ocr, python_rule, settings, sounds, \
+    transcripts, uploads, vision, whisper_engine, youtube_api, ytdlp_utils
+from .errors import ToolkitError
 from .jobs import JobManager
 from .platforms import BROWSER_UA, split_urls
 from .ytdlp_utils import ffmpeg_path, ytdlp_version
@@ -256,33 +258,50 @@ def delete_cookies():
 
 @app.get("/api/status")
 def status():
-    s = settings.load()
+    """What is installed and set up, for the page's header and Settings. The page asks every 15 seconds while
+    nothing runs, so this stays quick: it starts no program and sends nothing over the internet (the parts that
+    take long to look up are looked up once). And it always answers: a part that can't be looked up counts as
+    missing."""
+    s = _quietly(settings.load, None) or dict(settings.DEFAULTS)
     folder_problem = None
     try:
         folder, folder_ok = str(settings.download_dir()), True
-    except (OSError, ValueError) as exc:  # a drive that isn't connected, a file in the way…: the app still runs
-        folder, folder_ok = s["download_dir"], False
+    except Exception as exc:  # noqa: BLE001 - a drive that isn't connected, a file in the way…: the app still runs
+        folder, folder_ok = str(s.get("download_dir") or ""), False
         if settings.is_mac_privacy_block(exc):
             folder_problem = "mac_privacy"
     return {
         "app": APP_NAME,
         "version": __version__,
         "platform": sys.platform,
-        "ytdlp": ytdlp_version(),
-        "ffmpeg": bool(ffmpeg_path()),
-        "js_runtime": ytdlp_utils.js_runtime_available(),
-        "local_ai": whisper_engine.local_available(),
-        "ocr": ocr.available(),
-        "model_cached": whisper_engine.model_cached(s["whisper_model"]),
-        "engine": s["transcribe_engine"],
-        "claude_connector": _has_module("anthropic"),
-        "claude_ready": _claude_ready(s),
+        "ytdlp": _quietly(ytdlp_version, ""),
+        "ffmpeg": bool(_quietly(ffmpeg_path, None)),
+        "js_runtime": bool(_quietly(ytdlp_utils.js_runtime_available, False)),
+        "local_ai": bool(_quietly(whisper_engine.local_available, False)),
+        "ocr": bool(_quietly(ocr.available, False)),
+        "sounds": bool(_quietly(sounds.tagger_installed, False)),
+        # run.py's rule: the free AI parts don't work with this Python yet, only with local_ai_python or older
+        "local_ai_too_new": bool(_quietly(python_rule.too_new, False)),
+        "local_ai_python": _quietly(python_rule.ai_python, "3.14"),
+        "start_file": _quietly(python_rule.start_file, "the Start file"),
+        "model_cached": bool(_quietly(lambda: whisper_engine.model_cached(s["whisper_model"]), False)),
+        "engine": s.get("transcribe_engine"),
+        "claude_connector": bool(_quietly(lambda: _has_module("anthropic"), False)),
+        "claude_ready": bool(_quietly(lambda: _claude_ready(s), False)),
         "describe_provider": s.get("describe_provider"),
         "download_dir": folder,
         "folder_ok": folder_ok,
         "folder_problem": folder_problem,
         "python": sys.version.split()[0],
     }
+
+
+def _quietly(look_up, fallback):
+    """The answer of look_up(), or fallback if it fails: the status must always answer."""
+    try:
+        return look_up()
+    except Exception:  # noqa: BLE001 - a broken install of one part mustn't hide the rest
+        return fallback
 
 
 @app.get("/api/support-details")
@@ -308,6 +327,199 @@ def _has_module(name: str) -> bool:
     import importlib.util
 
     return importlib.util.find_spec(name) is not None
+
+
+# --------------------------------------------------------------------------- Settings' "Check key" buttons
+
+CHECK_SECONDS = 15
+KEY_SETTINGS = {"gemini": "gemini_api_key", "claude": "anthropic_api_key", "openai": "openai_api_key",
+                "groq": "groq_api_key", "youtube": "youtube_api_key"}
+COMPANIES = {"gemini": "Google", "claude": "Anthropic", "openai": "OpenAI", "groq": "Groq", "youtube": "YouTube"}
+# Where each key is made: the same pages as in the README
+KEY_PAGES = {
+    "gemini": ("Open aistudio.google.com", "https://aistudio.google.com/apikey"),
+    "claude": ("Open platform.claude.com", "https://platform.claude.com/settings/keys"),
+    "openai": ("Open platform.openai.com", "https://platform.openai.com/api-keys"),
+    "groq": ("Open console.groq.com", "https://console.groq.com/keys"),
+    "youtube": ("Open Google Cloud Console", "https://console.cloud.google.com/apis/credentials"),
+}
+YOUTUBE_API_PAGE = ("Turn it on", "https://console.cloud.google.com/apis/library/youtube.googleapis.com")
+KEY_WORKS = {
+    "gemini": "Works: Google accepted this key.",
+    "claude": "Works: Anthropic accepted this key. Each description is paid from your account's credit.",
+    "openai": "Works: OpenAI accepted this key. Each use is paid from your account's credit.",
+    "groq": "Works: Groq accepted this key.",
+    "youtube": "Works: YouTube accepted this key.",
+}
+KEY_REFUSED = {
+    "gemini": "Google didn't accept this key. " + vision.GEMINI_KEY_AGAIN,
+    "claude": "Anthropic didn't accept this key. Copy it again from platform.claude.com (Settings > API keys). It "
+              "starts with sk-ant-.",
+    "openai": "OpenAI didn't accept this key. Copy it again from platform.openai.com/api-keys. It starts with sk-.",
+    "groq": "Groq didn't accept this key. Copy it again from console.groq.com/keys. It starts with gsk_.",
+    "youtube": "Google didn't accept this key. Copy it again from Google Cloud Console (APIs & Services > "
+               "Credentials).",
+}
+CLAUDE_SIGN_IN_WORKS = ("Works: Anthropic accepted the sign-in on this computer, so no key is needed. Each "
+                        "description is paid from your account's credit.")
+CLAUDE_SIGN_IN_REFUSED = ("Anthropic didn't accept the sign-in on this computer. Sign in again with Anthropic's "
+                          "tool, or paste a key from platform.claude.com (Settings > API keys).")
+
+
+@app.post("/api/check-key")
+def check_key(body: dict):
+    """Settings' "Check key" button: ask the company whether a key works, with a request that costs nothing. It
+    checks the key typed in the box, or else the saved one (for Claude, also a sign-in with Anthropic's tool).
+
+    Always answers 200 with {ok, message, link, refused}, also for a refused key. ok means the key works and nothing
+    needs fixing: a limit that passes by itself counts as ok, a missing credit doesn't. refused means the company
+    turned the key itself down (for Claude without a key, the sign-in), so it won't work until it's pasted again;
+    an answer that says nothing about the key (no internet, the company in trouble) isn't. The message is a whole
+    sentence for the page to show as it is. The key is never part of the answer, nor of the log: nothing here is
+    logged, and no error's own text is passed on (a web address in one can hold the key).
+    """
+    which = body.get("which")
+    if not isinstance(which, str) or which not in KEY_SETTINGS:
+        raise HTTPException(400, "Unknown key.")
+    typed = body.get("key")
+    key = typed.strip() if isinstance(typed, str) else ""
+    if not key:
+        key = str(_quietly(settings.load, {}).get(KEY_SETTINGS[which]) or "")
+    if key and not re.fullmatch(r"[\x21-\x7e]{1,400}", key):  # a space, a line break or a curly quote came along
+        return _checked(False, "That doesn't look like a key: it has spaces or other characters keys don't "
+                               "have. Copy it again.", KEY_PAGES[which], refused=True)
+    if not key and which != "claude":  # Claude can also use a sign-in with Anthropic's tool
+        return _checked(False, "Paste a key first.")
+    try:
+        return _check_claude(key) if which == "claude" else _check_with_requests(which, key)
+    except Exception:  # noqa: BLE001 - never a 500, and never an error's text, which could hold the key
+        return _checked(False, "The key couldn't be checked: something went wrong on this computer. Try again in "
+                               "a minute.")
+
+
+def _checked(ok: bool, message: str, link: tuple[str, str] | None = None, refused: bool = False) -> dict:
+    return {"ok": ok, "message": message, "link": {"text": link[0], "url": link[1]} if link else None,
+            "refused": refused}
+
+
+def _refused(which: str) -> dict:
+    return _checked(False, KEY_REFUSED[which], KEY_PAGES[which], refused=True)
+
+
+def _limit(company: str) -> dict:
+    # The company only counts requests from keys it accepted: the key works.
+    return _checked(True, f"The key works, but {company} says it has hit a limit for now. Wait a minute, then check "
+                          "again.")
+
+
+def _trouble(company: str) -> dict:
+    return _checked(False, f"{company} is having trouble right now, so the key couldn't be checked. Try again in a "
+                           "few minutes.")
+
+
+def _odd_answer(company: str, status_code: int) -> dict:
+    return _checked(False, f"{company} answered with an error ({status_code}), so the key couldn't be checked. Try "
+                           "again later.")
+
+
+def _no_answer(company: str) -> dict:
+    return _checked(False, f"{company} didn't answer in time. Check your internet connection, then try again.")
+
+
+def _unreachable(company: str) -> dict:
+    return _checked(False, f"Couldn't reach {company}. Check your internet connection, or the proxy in "
+                           "Settings > Advanced.")
+
+
+def _check_with_requests(which: str, key: str) -> dict:
+    """Gemini, OpenAI, Groq and YouTube: one free request, through the proxy from Settings like the rest of the app.
+    Gemini and YouTube are asked about something the app uses: the Gemini model picked in Settings, and the list
+    of YouTube's languages (1 unit of the free daily quota)."""
+    company = COMPANIES[which]
+    s = _quietly(settings.load, None) or dict(settings.DEFAULTS)
+    model = str(s.get("gemini_model") or settings.DEFAULTS["gemini_model"])
+    headers, params = {}, None
+    if which == "gemini":
+        url, headers = f"{vision.GeminiProvider.base}/models/{model}", {"x-goog-api-key": key}
+    elif which == "youtube":
+        url, params = f"{youtube_api.BASE}/i18nLanguages", {"part": "snippet", "key": key}
+    else:  # OpenAI and Groq answer the same way: the list of models
+        url, headers = f"{whisper_engine.API_ENGINES[which]['base']}/models", {"Authorization": f"Bearer {key}"}
+    try:
+        r = requests.get(url, headers=headers, params=params, timeout=CHECK_SECONDS, proxies=vision._proxies())
+    except requests.Timeout:
+        return _no_answer(company)
+    except requests.RequestException:
+        return _unreachable(company)
+    code, text = r.status_code, (r.text or "").lower()
+    if code == 200:
+        return _checked(True, KEY_WORKS[which])
+    if which == "youtube":
+        problem, _ = youtube_api.error_kind(r)
+        if problem == "quota":  # counted against the key: it works
+            return _checked(True, f"The key works. {youtube_api.QUOTA_USED_UP} {youtube_api.QUOTA_RESETS}")
+        if problem == "off":
+            return _checked(False, f"{youtube_api.API_OFF} {youtube_api.TURN_API_ON}", YOUTUBE_API_PAGE)
+        if problem == "key" or code in (400, 401, 403):
+            return _refused(which)
+    if which == "gemini" and code == 404:
+        return _checked(False, f"The key works, but Google has no model called \"{model}\". Check the model name.")
+    if which == "gemini" and code == 400 and "location is not supported" in text:
+        return _checked(False, "Google doesn't offer Gemini in your country or region.")
+    if which == "openai" and code in (401, 403) and ("insufficient permissions" in text or "missing scopes" in text):
+        # A restricted key: OpenAI knows it, but it may not read the list of models
+        return _checked(True, "OpenAI accepted this key, but its permissions are limited. If something fails, make "
+                              "a key with All permissions at platform.openai.com/api-keys.", KEY_PAGES[which])
+    if which == "openai" and code == 403 and ("country" in text or "region" in text or "territory" in text):
+        return _checked(False, "OpenAI doesn't offer its service in your country or region.")
+    if which == "openai" and code == 429 and "insufficient_quota" in text:
+        return _checked(False, "The key works, but your OpenAI account has no credit left. Add some at "
+                               "platform.openai.com (Billing), then check again.")
+    if code in (401, 403) or (which == "gemini" and code == 400 and ("api_key" in text or "api key" in text)):
+        return _refused(which)
+    if code == 429:
+        return _limit(company)
+    if code >= 500:
+        return _trouble(company)
+    return _odd_answer(company, code)
+
+
+def _check_claude(key: str) -> dict:
+    """Claude: look up the model picked in Settings through the same client the descriptions use, so the proxy
+    from Settings applies, and a sign-in with Anthropic's tool counts when no key is typed or saved."""
+    company = COMPANIES["claude"]
+    s = _quietly(settings.load, None) or dict(settings.DEFAULTS)
+    provider = vision.ClaudeProvider(s.get("claude_model") or settings.DEFAULTS["claude_model"], key)
+    try:
+        anthropic, client = provider._client()
+    except ToolkitError as exc:  # the connector isn't installed, the proxy can't be used for Claude, or no key
+        if not key and str(exc) == str(vision._no_claude_key()):  # a sign-in setup that can't be read
+            return _checked(False, "Paste a key first.")
+        return _checked(False, f"{exc} {exc.hint or ''}".strip())
+    if not key and not (client.api_key or client.auth_token or getattr(client, "credentials", None)):
+        return _checked(False, "Paste a key first.")
+    works, turned_down = (KEY_WORKS["claude"], KEY_REFUSED["claude"]) if key else \
+        (CLAUDE_SIGN_IN_WORKS, CLAUDE_SIGN_IN_REFUSED)
+    try:
+        client.with_options(timeout=CHECK_SECONDS, max_retries=0).models.retrieve(provider.model)
+    except anthropic.APITimeoutError:
+        return _no_answer(company)
+    except anthropic.APIConnectionError:
+        return _unreachable(company)
+    except anthropic.AuthenticationError:
+        return _checked(False, turned_down, KEY_PAGES["claude"], refused=True)
+    except (anthropic.PermissionDeniedError, anthropic.NotFoundError):
+        return _checked(False, f"The key works, but it can't use {provider.label}. Pick another Claude model.")
+    except anthropic.RateLimitError:
+        return _limit(company)
+    except anthropic.APIStatusError as exc:
+        if exc.status_code == 402 or getattr(exc, "type", None) == "billing_error":
+            return _checked(False, "The key works, but your Anthropic account is out of credit. Add some at "
+                                   "platform.claude.com (Billing), then check again.")
+        return _trouble(company) if exc.status_code >= 500 else _odd_answer(company, exc.status_code)
+    except (anthropic.AnthropicError, TypeError):  # a sign-in that can't be read or renewed
+        return _checked(False, turned_down, KEY_PAGES["claude"], refused=True)
+    return _checked(True, works)
 
 
 def _safe_file(rel: str) -> Path:

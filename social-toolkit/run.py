@@ -20,6 +20,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import urllib.request
@@ -103,13 +104,24 @@ def this_python() -> dict:
     return {"prefix": os.path.normcase(sys.prefix), "py": sys.version}  # normcase: C:\ and c:\ are one folder
 
 
+def python_rule():
+    """toolkit/python_rule.py: which Pythons the free AI parts work with, the rule the app itself uses too.
+    Imported when first needed, from this folder: run.py may be opened from anywhere, with -I (which leaves this
+    folder off the import path), or copied out of its folder (where it only hands over to the Start file)."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from toolkit import python_rule as rule
+
+    return rule
+
+
 def ai_python() -> str:
-    """Newest Python the AI transcriber's onnxruntime has ready-made packages for (December 2026)."""
-    return "3.13" if sys.platform == "darwin" and platform.machine() == "x86_64" else "3.14"
+    """Newest Python the free AI transcriber's onnxruntime has ready-made packages for."""
+    return python_rule().ai_python()
 
 
 def local_ai_unsupported() -> bool:
-    return sys.version_info[:2] > tuple(map(int, ai_python().split(".")))
+    return python_rule().too_new(newest=ai_python())
 
 
 def node_needed(state: dict) -> bool:
@@ -169,13 +181,24 @@ def ensure_installed() -> bool:
         if name in NEEDS_ONNXRUNTIME and local_ai_unsupported():
             too_new.append(NEEDS_ONNXRUNTIME[name])
     if too_new:
-        parts = " and ".join(too_new)
-        say(f"({parts[0].upper() + parts[1:]} {'don' if len(too_new) > 1 else 'doesn'}'t work with Python "
-            f"{sys.version_info[0]}.{sys.version_info[1]} yet. To get {'them' if len(too_new) > 1 else 'it'}, "
-            f"install Python {ai_python()} from python.org,")
-        say(" delete the .venv folder next to the Start file, then run the Start file again.)")
+        say_python_too_new(too_new)
     importlib.invalidate_caches()  # so modules installed just now are found on import
     return True
+
+
+def say_python_too_new(parts: list[str]) -> None:
+    """Starting again can't fix these, only another Python: say which one. The app's transcript error says the same
+    (toolkit/whisper_engine.py)."""
+    rule = python_rule()
+    names = " and ".join(parts)
+    text = (f"{names[0].upper() + names[1:]} {'don' if len(parts) > 1 else 'doesn'}'t work with Python "
+            f"{rule.this_version()} yet. ")
+    if NEEDS_ONNXRUNTIME["ai"] in parts:  # transcripts have a quicker way out
+        text += "Quickest fix: use a free Groq key (Settings > AI transcription). Or "
+    else:
+        text += f"To get {'them' if len(parts) > 1 else 'it'}, "
+    for number, line in enumerate(textwrap.wrap(f"({text}{rule.switch_advice(ai_python())})", 104)):
+        say(line if number == 0 else " " + line)
 
 
 def engine_spec(deno: bool, nightly: bool, leave: str | None = None) -> str:
@@ -393,6 +416,117 @@ def quick_edit_off() -> None:
         pass
 
 
+# Set by the Start files when they run run.py: they can make the app's .venv again when asked. run.py asks by ending
+# with SWITCH_PYTHON (75, "try again" in the usual list of exit codes); the Start file then deletes the .venv and
+# looks for a Python again. Older Start files don't set it, so they are never asked. The Start files set it for their
+# first run of run.py only, so they are asked at most once per start.
+CAN_REBUILD = "SOCIAL_TOOLKIT_CAN_REBUILD"
+SWITCH_PYTHON = 75
+
+
+def switch_file() -> Path:
+    """Notes the too-new Python the app last switched away from (see python_to_switch_to)."""
+    return DATA / "python-switch.json"
+
+
+def own_environment() -> bool:
+    """This Python is the app's own .venv, the one next to the Start file, which the Start file makes."""
+    try:
+        here, own = Path(sys.prefix).resolve(), (ROOT / ".venv").resolve()
+    except (OSError, RuntimeError):
+        return False
+    return os.path.normcase(str(here)) == os.path.normcase(str(own))
+
+
+def start_file_python(windows: bool = os.name == "nt") -> str | None:
+    """The Python the Start file would make the .venv with now, as "3.13": the first of its usual versions that runs
+    (see python_rule.START_FILE_VERSIONS). Asked the way the Start file asks, so the answer is the one it will find:
+    Start-Windows.bat runs "py -3.13" and so on with the Python install manager's automatic installs off and no
+    input, and only an exit code of exactly 0 counts; start.sh runs python3.13 and so on from the PATH. None when it
+    would find none of them: it then takes the newest Python, too new again."""
+    launcher = shutil.which("py") if windows else None
+    if windows and not launcher:
+        return None
+    show = "import sys; print('%d.%d' % sys.version_info[:2])"
+    for version in python_rule().START_FILE_VERSIONS:
+        if windows:
+            command = [launcher, f"-{version}", "-c", show]
+        else:
+            found = shutil.which(f"python{version}")
+            if not found:
+                continue
+            command = [found, "-c", show + "; sys.exit(0 if sys.version_info >= (3, 11) else 1)"]
+        try:
+            done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  env={**os.environ, "PYTHON_MANAGER_AUTOMATIC_INSTALL": "false"}, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode == 0:
+            shown = re.findall(r"^(\d+\.\d+)\s*$", (done.stdout or b"").decode(errors="replace"), re.M)
+            return shown[-1] if shown else version
+    return None
+
+
+def venv_stamp() -> str | None:
+    """Which .venv this is: when its pyvenv.cfg was written, which is new each time the Start file makes the .venv.
+    None when that can't be read."""
+    try:
+        return str((Path(sys.prefix) / "pyvenv.cfg").stat().st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _switch_note() -> dict:
+    try:
+        note = json.loads(switch_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return note if isinstance(note, dict) else {}
+
+
+def forget_switch() -> None:
+    """This Python suits the AI parts (after a switch, say), so a .venv made later with a too-new one may switch."""
+    try:
+        switch_file().unlink()
+    except OSError:
+        pass
+
+
+def python_to_switch_to() -> str | None:
+    """The Python to move the app over to, as "3.14", or None to start as usual.
+
+    The app's .venv is made once, with the Python the Start file found then. When that Python is too new for the
+    free AI parts and a Python they work with is installed later, only a new .venv helps; the Start file makes it
+    when asked. Asked only when all of these hold: a current Start file started run.py and can make the .venv again;
+    this is that .venv; its Python is too new for the AI parts, which aren't installed in it; --skip-install wasn't
+    given; the Start file would now find a Python they work with; and the app hasn't switched away from this same
+    Python before. The switch is noted in data/ before asking, so one that ends on the same Python again can never
+    go round in circles; without the note, nothing is asked. The note names the .venv that asked: while that same
+    .venv is still here, the Start file couldn't delete it (another window still ran the app from it, say), so the
+    switch never happened and the next start asks again.
+    """
+    rule = python_rule()
+    if not local_ai_unsupported():
+        forget_switch()
+        return None
+    if ("--skip-install" in sys.argv or os.environ.get(CAN_REBUILD) != "1" or not own_environment()
+            or (installed("faster_whisper") and installed("rapidocr"))):  # newer packages came out: they work here
+        return None
+    this = rule.this_version()
+    note, stamp = _switch_note(), venv_stamp()
+    if note.get("from") == this and not (stamp and note.get("venv") == stamp):
+        return None
+    found = start_file_python()
+    if not found or rule.too_new(rule.as_tuple(found), ai_python()) or rule.as_tuple(found) < MIN_PYTHON:
+        return None
+    try:
+        DATA.mkdir(parents=True, exist_ok=True)
+        switch_file().write_text(json.dumps({"from": this, "to": found, "venv": stamp}), encoding="utf-8")
+    except OSError:
+        return None
+    return found
+
+
 # Given to the Start file when run.py hands over to it (see launch): the first so that run.py never hands over
 # twice, the second so the Start file can fall back on the Python run.py was opened with when it finds no other
 HANDED_OVER = "SOCIAL_TOOLKIT_FROM_START_FILE"
@@ -481,6 +615,13 @@ def main() -> int:
         return wait_for_other(no_browser)
     # This is the only copy started from this folder, so it doesn't look for a copy on the first port: one that
     # answers there runs from another folder (an older version, say), and this one starts on the next free port.
+
+    newer = python_to_switch_to()
+    if newer:  # before installing anything into a .venv that is about to go
+        say(f"Python {newer} is installed on this computer now. Switching the app over to it, so the free AI")
+        say("transcriber can be installed. This takes a few minutes.")
+        say()
+        return SWITCH_PYTHON
 
     if "--skip-install" not in sys.argv:
         if not ensure_installed() or not update_engine():

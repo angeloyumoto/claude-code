@@ -48,7 +48,11 @@ PROVIDERS = {
 }
 # How many frames go into one request. Local models get small batches: they are slower and see less at once.
 BATCH_FRAMES = {"claude": 20, "gemini": 20, "openai": 16, "ollama": 4}
-SETTINGS_HINT = "Settings > Video descriptions."
+SETTINGS_HINT = "Settings > Describe video."
+# Google refuses a mistyped or cut-off AQ. key with the same error as a key it won't take
+# (ACCESS_TOKEN_TYPE_UNSUPPORTED), so the advice fits both. Settings' Check key button says the same.
+GEMINI_KEY_AGAIN = ("Copy the whole key again from aistudio.google.com/apikey (new keys start with AQ.), or make a "
+                    "new one there.")
 
 
 class Declined(Exception):
@@ -333,9 +337,11 @@ def _claude_error(exc, label: str, model: str) -> ToolkitError:
 
 
 def _no_claude_key() -> ToolkitError:
+    # A sign-in with Anthropic's own tool works too, but it is a command typed in a terminal: the README tells
+    # people who want it how.
     return ToolkitError("No Claude API key is saved.",
-                        "Paste your key in Settings > Video descriptions, or sign in with Anthropic's "
-                        "`ant auth login` tool. You can create a key at platform.claude.com (Settings > API keys).")
+                        "Paste your Claude key in Settings > Describe video. You can create one at platform.claude.com "
+                        "(Settings > API keys).")
 
 
 # --------------------------------------------------------------------------- HTTP helpers for the others
@@ -448,9 +454,8 @@ def _raise_for(r: requests.Response, label: str, model: str, key_hint: str) -> N
     msg = _error_text(r)
     low = msg.lower()
     if label == "Gemini" and "ACCESS_TOKEN_TYPE_UNSUPPORTED" in (r.text or ""):
-        raise ToolkitError("Google didn't accept this Gemini key (ACCESS_TOKEN_TYPE_UNSUPPORTED).",
-                           "Google gives this error for some of its newer keys, the ones that start with AQ. "
-                           "Create another key at aistudio.google.com/apikey and paste it in " + SETTINGS_HINT)
+        raise ToolkitError("Google didn't accept this Gemini key.",
+                           GEMINI_KEY_AGAIN + " Then paste it in " + SETTINGS_HINT)
     if r.status_code == 401 or "api key not valid" in low or "invalid api key" in low or "incorrect api key" in low:
         raise ToolkitError(f"{label} rejected the API key.", key_hint)
     if r.status_code == 404 or "not found" in low and "model" in low:

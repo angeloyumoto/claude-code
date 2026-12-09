@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 import run
-from toolkit import applog, describe, frames, ocr, settings, uploads, vision
+from toolkit import applog, describe, frames, ocr, python_rule, settings, uploads, vision
 from toolkit.jobs import JobCancelled, JobManager
 from toolkit.ytdlp_utils import ffmpeg_path
 
@@ -811,9 +811,14 @@ def _installed_but(*missing):
 
 
 @pytest.mark.parametrize("missing, expect", [
-    (("rapidocr",), "(The on-screen text reader doesn't work with Python {v} yet. To get it, install Python 3.0 "),
+    (("rapidocr",), "(The on-screen text reader doesn't work with Python {v} yet. To get it, install Python 3.0 "
+                    "from python.org, then close the black window and start the app again with {start}: it "
+                    "switches over by itself.)"),
+    # The transcriber has a quicker way out than another Python
     (("rapidocr", "faster_whisper"), "(The free AI transcriber and the on-screen text reader don't work with "
-                                     "Python {v} yet. To get them, install Python 3.0 "),
+                                     "Python {v} yet. Quickest fix: use a free Groq key (Settings > AI "
+                                     "transcription). Or install Python 3.0 from python.org, then close the black "
+                                     "window and start the app again with {start}: it switches over by itself.)"),
 ])
 def test_the_text_reader_on_too_new_python_says_which_python_to_install(launcher, monkeypatch, capsys, missing,
                                                                         expect):
@@ -825,7 +830,11 @@ def test_the_text_reader_on_too_new_python_says_which_python_to_install(launcher
     launcher.results.extend([False, False])
     assert run.ensure_installed() is True
     out = capsys.readouterr().out
-    assert expect.format(v=f"{sys.version_info[0]}.{sys.version_info[1]}") in out
+    lines = out.splitlines()
+    note = lines[next(n for n, line in enumerate(lines) if "work with Python" in line):]
+    assert len(note) > 1 and max(map(len, note)) <= 110  # wrapped into lines that fit the window
+    words = " ".join(out.split())
+    assert expect.format(v=f"{sys.version_info[0]}.{sys.version_info[1]}", start=python_rule.start_file()) in words
     assert out.count("work with Python") == 1
 
 

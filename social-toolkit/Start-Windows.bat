@@ -10,8 +10,12 @@ echo.
 rem Opened straight from the zip, Windows copies only this file to a temporary folder
 if not exist "%~dp0run.py" goto not_unzipped
 set "VPY=%~dp0.venv\Scripts\python.exe"
+rem Tells run.py that this file can make its environment again, with a Python the free AI transcriber works with:
+rem run.py asks by ending with exit code 75 (see switch_python below). Only for the first run, so only once.
+set "SOCIAL_TOOLKIT_CAN_REBUILD=1"
 if exist "%VPY%" goto run
 
+:find_python
 rem Prefer versions the free AI transcriber supports. py -3 alone takes the newest Python, which can be too new.
 rem Input from nul stops the Python install manager waiting on a hidden question when a version is missing.
 rem "&&" and "||" test for an exit code of exactly 0. "if errorlevel 1" isn't used: the Python install manager
@@ -41,7 +45,28 @@ echo   First-time setup: creating a private Python environment...
 rem Any other exit code is an error, a crash's negative one too; -1073741510 is Ctrl+C
 if "%ERRORLEVEL%"=="0" exit /b 0
 if "%ERRORLEVEL%"=="-1073741510" exit /b 0
+if "%ERRORLEVEL%"=="75" goto switch_python
 goto failed
+
+:switch_python
+rem run.py found a Python the free AI transcriber works with (it says so above): delete the app's own environment
+rem and make it again with that Python. Asked once at most: another 75 means something went wrong.
+if not defined SOCIAL_TOOLKIT_CAN_REBUILD goto failed
+set "SOCIAL_TOOLKIT_CAN_REBUILD="
+rem Renamed first, which works all at once or not at all: while another window still runs the app from it, the
+rem environment stays whole (deleting it straight away would leave half of it), the app starts as before, and the
+rem next start asks again. A .venv-old left from before is deleted first, or the new name would be taken.
+if exist "%~dp0.venv-old" rmdir /s /q "%~dp0.venv-old" 2>nul
+ren "%~dp0.venv" .venv-old 2>nul
+if exist "%~dp0.venv" goto switch_later
+rmdir /s /q "%~dp0.venv-old" 2>nul
+goto find_python
+
+:switch_later
+echo   Couldn't switch the app over now: its files are in use (is another Social Toolkit window open?).
+echo   It starts as before. To switch, close every Social Toolkit window, then start the app again.
+echo.
+goto run
 
 :failed
 echo.

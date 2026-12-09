@@ -37,7 +37,7 @@ DEFAULTS: dict = {
     "cookies_browser": "",  # "" or one of BROWSERS
     "transcript_language": "en",
     "proxy": "",
-    # Video descriptions (the Describe tab)
+    # Describe video (its tab and its card in Settings)
     "describe_provider": "claude",  # claude | gemini | openai | ollama | none
     "anthropic_api_key": "",
     "claude_model": "claude-opus-5-5",
@@ -73,7 +73,11 @@ elif sys.platform == "darwin":
 else:
     _FOLDER_EXAMPLE = "/home/name/Videos"
 
-_lock = threading.Lock()
+_lock = threading.Lock()  # the settings file and the copy of it kept in memory
+# One save at a time, from reading the settings to writing them: Settings saves each change on its own, and two
+# quick saves read at the same time would each write back the other's field unchanged, so one change would be lost.
+# A lock of its own, so a slow folder check in one save doesn't hold up everything that only reads the settings.
+_save_lock = threading.Lock()
 _cache: dict | None = None
 _cache_mtime: float | None = None
 
@@ -192,6 +196,11 @@ def is_mac_privacy_block(exc: BaseException) -> bool:
 
 def save(updates: dict) -> dict:
     """Validate and store the given settings. Unknown keys are ignored."""
+    with _save_lock:
+        return _save(updates)
+
+
+def _save(updates: dict) -> dict:
     global _cache, _cache_mtime
     current = load()
     old_browser = current["cookies_browser"]

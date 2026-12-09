@@ -22,6 +22,9 @@ one runs free on your own computer).
 You need **Python 3.11 or newer**; 3.14 or 3.13 is recommended. The free AI transcriber, the on-screen text
 reader and the sound labels in Describe video don't work with Python 3.15 or newer yet (nor with 3.14 on an older
 Mac with an Intel processor). You can have 3.14 and 3.15 side by side: the Start file picks 3.14 by itself.
+If the app was set up with a Python that's too new, install 3.14 (3.13 on an Intel Mac), close the black window
+and start the app again with the Start file: it switches over to that Python by itself and installs the missing
+parts (a few minutes).
 The first start takes a few minutes because it installs what the app needs (about 700 MB on disk, half of it for the free AI transcriber, plus about 190 MB for the on-screen text reader). After that it starts in seconds.
 
 ### Windows
@@ -53,6 +56,10 @@ The first start takes a few minutes because it installs what the app needs (abou
 
 A black window opens and shows progress, then your browser opens the app at an address like
 `http://127.0.0.1:8765`. **Keep the black window open while you use the app**; close it to quit.
+
+The button at the top right of the app says **Ready** when everything works. When something needs fixing, it
+says what, followed by **How to fix**: click it and Settings opens at the fix. If you closed the black window, it
+says **App stopped**: start the app again with the Start file, then reload the page.
 
 ---
 
@@ -161,18 +168,18 @@ What each platform gives you:
 
 ## 3. Settings
 
-Everything you enter is saved only on this computer, in the app's `data` folder.
+Changes are saved as you make them (there's no Save button), only on this computer, in the app's `data` folder.
 
-**AI transcription** is used when a video has no captions.
+**What's set up**, at the top, shows at a glance what works and what still needs you: transcripts, Describe
+video, Instagram, Facebook and Reddit, and exact YouTube channel numbers. A problem comes first, with its fix.
+Each line has a button that takes you to the right setting.
 
-- **On this computer** (default): free and private. The first time, it downloads a model (about 500 MB for
-  the recommended *Small* model). A 10-minute video takes roughly 1 to 5 minutes, depending on your computer.
-- **Groq**: very fast (a 10-minute video in a few seconds) with a generous free tier.
-  Create a free key at [console.groq.com](https://console.groq.com/keys) and paste it in.
-- **OpenAI**: paid per minute of audio. Needs a key from [platform.openai.com](https://platform.openai.com/api-keys).
+**Keys.** Each key box has a link to the page where you make the key. A key is saved as soon as you paste it,
+and then checked: **Check key** asks the company whether the key works (this costs nothing) and says what to do
+if it doesn't. **Remove key** deletes the saved key.
 
-**Video descriptions** (the Describe tab). Pick the AI that writes them. Only the frames and the transcript of
-the video you're describing are sent, and only to the AI you pick.
+**Describe video** (the Describe tab). Pick the AI that writes the descriptions. Only the frames and the
+transcript of the video you're describing are sent, and only to the AI you pick.
 
 | AI | Cost | Setup |
 |---|---|---|
@@ -185,14 +192,24 @@ the video you're describing are sent, and only to the AI you pick.
 With Claude, if a model declines part of a video for safety reasons, Anthropic automatically retries that part
 on its default fallback model, and the description notes any part that still couldn't be described.
 
+**AI transcription** is used when a video has no captions.
+
+- **On this computer** (default): free and private. The first time, it downloads a model (about 500 MB for
+  the recommended *Small* model). A 10-minute video takes roughly 1 to 5 minutes, depending on your computer.
+  It needs Python 3.14 or older (3.13 on an Intel Mac): see *1. Start it*.
+- **Groq**: very fast (a 10-minute video in a few seconds) with a generous free tier.
+  Create a free key at [console.groq.com](https://console.groq.com/keys) and paste it in.
+- **OpenAI**: paid per minute of audio. Needs a key from [platform.openai.com](https://platform.openai.com/api-keys).
+
 **Use my browser login.** Instagram, Facebook, Reddit, some TikToks and age-restricted YouTube videos only work
 when you're logged in. Pick the browser you're logged in with and the app borrows that login. YouTube gets it only
 when YouTube asks for a login (an age-restricted or members-only video, or a robot check): logged-in downloads
 can put your Google account at risk and often get fewer video qualities.
 
 - On Windows, Chrome, Edge and Brave lock away their logins so no other app can read them, even when they're
-  closed (a security feature added in 2024). Use **Firefox**: install it, log in there once to the sites you
-  need, and pick Firefox in Settings (you can keep using Chrome for everything else). Or:
+  closed (a security feature added in 2024). Use **Firefox**: [install it](https://www.mozilla.org/firefox/),
+  log in there once to the sites you need, and pick Firefox in Settings (you can keep using Chrome for
+  everything else). Or:
 - Upload a **cookies.txt** file: install a browser extension such as *Get cookies.txt LOCALLY*, open
   Instagram (or the site you need) while logged in, export, and upload the file in Settings.
 - Press **Check login** to see which sites the app finds you logged in to. Reddit works best with Firefox.
@@ -202,9 +219,11 @@ can put your Google account at risk and often get fewer video qualities.
 **YouTube API key** (optional, free) makes YouTube channel analytics exact and fast, with likes, comments and
 exact dates for hundreds of videos in seconds:
 
-1. Go to [console.cloud.google.com](https://console.cloud.google.com/), create a project.
-2. Open **APIs & Services → Library**, search **YouTube Data API v3**, click **Enable**.
-3. Open **APIs & Services → Credentials → Create credentials → API key**. Copy it into Settings.
+1. Open [Google Cloud Console](https://console.cloud.google.com/projectcreate) and make a project.
+2. Turn on [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com) (click
+   **Enable**).
+3. Open [Credentials](https://console.cloud.google.com/apis/credentials), click **Create credentials → API key**,
+   then paste the key in Settings.
 
 The free quota covers thousands of videos a day.
 
@@ -230,7 +249,8 @@ personal research, transcripts and backups.
 
 ## 5. If something goes wrong
 
-Most errors show a plain explanation and a suggestion right under them. Common ones:
+Most errors show a plain explanation and a suggestion right under them. When something isn't set up right, the
+button at the top right says what and **How to fix**. Common problems:
 
 | Problem | Fix |
 |---|---|
@@ -242,8 +262,9 @@ Most errors show a plain explanation and a suggestion right under them. Common o
 | "This content isn't available, try again later" (YouTube) | YouTube is limiting your connection for up to an hour after many videos. Wait, then do fewer at once. |
 | A site that used to work suddenly fails | Close the black window and start the app again: it checks for fixes to the download engine once a day. |
 | AI transcription is slow | Choose a smaller model (Settings → Model → *Base*), or use a free Groq key. |
-| AI transcription won't install or start | Use a free Groq key instead (Settings → AI transcription → Groq). On Python 3.15 or newer it can't install yet: install Python 3.14 (3.13 on an Intel Mac), delete the `.venv` folder inside `social-toolkit` and start again. |
-| "No Claude API key is saved" | Settings → Video descriptions → paste a key, or pick another AI. |
+| AI transcription won't install or start (the header says *AI transcriber missing*) | Click it: Settings shows the cause and the fix. The quickest fix is a free Groq key (Settings → AI transcription → Groq). On Python 3.15 or newer the free transcriber can't install yet: install Python 3.14 (3.13 on an Intel Mac) from python.org, then close the black window and start the app again with the Start file. It switches over to that Python by itself. |
+| A key doesn't work | Press **Check key** next to it in Settings: it says what's wrong and links to the page where you can copy the key again. Copy the whole key. |
+| "No Claude API key is saved" | Settings → Describe video → paste a key, or pick another AI. |
 | "Your Anthropic account is out of credit" | Add credit at platform.claude.com (Billing), or use Gemini's free tier. |
 | Gemini says you've hit your limit | Wait a minute, or use *Standard* detail (fewer frames, fewer requests). |
 | Ollama isn't found | Start the Ollama app, and check the address in Settings (normally `http://127.0.0.1:11434`). |
@@ -251,6 +272,7 @@ Most errors show a plain explanation and a suggestion right under them. Common o
 | The app won't start after updating Python | Delete the `.venv` folder inside `social-toolkit` and start again. |
 | The black window says "Unzip the whole folder first" | Right-click the zip file, choose **Extract All**, then open `Start-Windows.bat` inside the extracted folder. |
 | The browser didn't open | Open the address shown in the black window, e.g. `http://127.0.0.1:8765`. |
+| The header says *App stopped* | The black window was closed, or the computer went to sleep. Start the app again with the Start file, then reload the page. |
 
 Still stuck? Settings → *About this computer's setup* → **Copy details for support** copies the app's
 versions and the last lines of its log (no keys or passwords), ready to paste into a message to whoever
@@ -270,6 +292,17 @@ To start completely fresh, delete the `data` folder (this removes your settings,
   environment made for a project, it hands over to the Start file, which makes the app's own `.venv` (unless
   you pass `--skip-install`; on a Mac or Linux only in a terminal, and not from IDLE). Only one copy runs from
   a folder at a time: starting it again opens the copy that's already running.
+- The switch to another Python: the Start files run `run.py` with `SOCIAL_TOOLKIT_CAN_REBUILD=1`. When the
+  app's `.venv` runs a Python too new for onnxruntime (which the free AI transcriber, the text reader and the
+  sound labels need, so they aren't installed), and the Start file would now find one that works (the same
+  search: `py -3.13`, `-3.12`, `-3.14`, `-3.11` on Windows, `python3.13`, `python3.12`, `python3.14`,
+  `python3.11` elsewhere), `run.py` ends with exit code 75. The Start file then renames the `.venv` to
+  `.venv-old`, deletes that and makes the `.venv` again. If the rename fails (another window still runs the app
+  from it), nothing is deleted, the app starts as before and the next start tries again.
+  `data/python-switch.json` notes the switch and the `.venv` it came from, so it happens only once for the same
+  too-new Python. `--skip-install` skips it.
+- **Check key** asks for something free: Gemini's model, the model lists of OpenAI and Groq, Claude's model
+  (a sign-in with `ant auth login` counts too), and YouTube's list of languages (1 unit of the daily quota).
 - The download engine (yt-dlp) is updated from its nightly builds, as yt-dlp recommends, about once a day and
   at the next start after a site's page couldn't be read. To stay on its stable releases, start with
   `--stable-engine` or create an empty file `data/stable-engine`: the next start then swaps a nightly build

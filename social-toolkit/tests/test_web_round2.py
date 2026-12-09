@@ -208,7 +208,8 @@ def test_upload_error_text_is_readable_in_light_and_dark():
 
 
 def test_settings_post_accepts_the_page_body(client):
-    """The page sends every setting at once; gemini_listen goes with them as true or false."""
+    """A save can hold several settings at once (the page now sends each change on its own); gemini_listen goes
+    as true or false."""
     body = {"describe_provider": "claude", "gemini_model": "", "gemini_listen": False, "describe_language": "English"}
     r = client.post("/api/settings", json=body, headers=H)
     assert r.status_code == 200, r.text
@@ -217,13 +218,14 @@ def test_settings_post_accepts_the_page_body(client):
 
 
 def save_handler() -> str:
+    """Settings save as they change (no Save button since setup round 1): every change goes through saveSettings."""
     js = read("app.js")
-    start = js.index("$('#s-save').addEventListener('click'")
-    return js[start:js.index("\n  });", start)]
+    start = js.index("function saveSettings(")
+    return js[start:js.index("\n  }\n", start)]
 
 
 def test_saving_settings_keeps_the_ai_picked_in_the_describe_tab():
-    """Save moves the Describe/Transcripts menus only when the saved default itself changed, so a key added
+    """A save moves the Describe/Transcripts menus only when the saved default itself changed, so a key added
     through the Describe tab's 'Open Settings' link doesn't switch the AI the user picked back to the default."""
     code = save_handler()
     assert "$('#v-provider').value = SETTINGS.describe_provider" not in code

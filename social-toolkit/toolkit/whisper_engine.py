@@ -12,7 +12,7 @@ from functools import lru_cache
 
 import requests
 
-from . import settings
+from . import python_rule, settings
 from .errors import ToolkitError
 from .sounds import SYNC_TO_VIDEO, keep_video_clock
 from .ytdlp_utils import ffmpeg_path
@@ -94,10 +94,15 @@ def _transcribe(path: str, job, translate: bool, progress_range) -> dict:
                 "Open Settings > AI transcription and paste your key, or switch to 'On this computer'.")
         return _transcribe_api(path, engine, key, job, translate, progress_range, s.get("proxy") or "")
     if not local_available():
+        if python_rule.too_new():  # starting again can't help: it needs an older Python (run.py's rule)
+            raise ToolkitError(
+                f"The free AI transcriber doesn't work with Python {python_rule.this_version()} yet.",
+                "Quickest fix: use a free Groq key (Settings > AI transcription). Or " + python_rule.switch_advice())
         raise ToolkitError(
             "The free on-computer AI transcriber isn't installed.",
-            "Close the app and run the Start file again so it can finish installing (if it can't, the Start "
-            "window says why). Meanwhile you can add a free Groq API key in Settings > AI transcription.")
+            f"Close the black window, then start the app again with {python_rule.start_file()} so it can finish "
+            "installing (if it can't, the black window says why). Meanwhile you can add a free Groq API key in "
+            "Settings > AI transcription.")
     return _transcribe_local(path, s["whisper_model"], job, translate, progress_range)
 
 

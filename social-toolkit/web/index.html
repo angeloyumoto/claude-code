@@ -20,7 +20,7 @@
     <button role="tab" id="tabbtn-analytics" data-tab="analytics" aria-controls="tab-analytics" aria-selected="false">Analytics</button>
     <button role="tab" id="tabbtn-settings" data-tab="settings" aria-controls="tab-settings" aria-selected="false">Settings</button>
   </nav>
-  <div class="status-pill" id="status-pill" title="App status"><span class="dot"></span><span class="label">Starting…</span></div>
+  <button type="button" class="status-pill" id="status-pill" title="App status"><span class="dot"></span><span class="label">Starting…</span></button>
 </header>
 
 <main>
@@ -60,6 +60,7 @@
         <span class="spacer"></span>
         <button type="submit" class="btn primary">Get transcripts</button>
       </div>
+      <p class="ai-note small" id="t-ai-note"></p>
       <div class="platform-row" aria-label="Supported sites">
         <span><i class="platform-dot p-youtube"></i>YouTube</span><span><i class="platform-dot p-tiktok"></i>TikTok</span>
         <span><i class="platform-dot p-instagram"></i>Instagram</span><span><i class="platform-dot p-reddit"></i>Reddit</span>
@@ -196,96 +197,106 @@
   <section class="panel" id="tab-settings" role="tabpanel" aria-labelledby="tabbtn-settings" hidden>
     <div class="intro">
       <h1>Settings</h1>
-      <p>Everything here is saved only on this computer.</p>
+      <p>Changes are saved as you make them, only on this computer.</p>
     </div>
     <div class="settings-grid">
-      <div class="card setting">
-        <h2>Where downloads go</h2>
-        <div class="row">
-          <input type="text" id="s-download-dir" spellcheck="false">
-          <button type="button" class="btn" id="s-open-folder">Open folder</button>
-        </div>
-      </div>
-
-      <div class="card setting">
-        <h2>AI transcription</h2>
-        <p>Used when a video has no captions (common on Instagram, TikTok, Reddit and Facebook).</p>
-        <div class="radio-cards" role="radiogroup" aria-label="Transcription engine">
-          <label><span class="t"><input type="radio" name="engine" value="local">On this computer</span>
-            <span class="d">Free and private. The model downloads once; slower on older computers.</span></label>
-          <label><span class="t"><input type="radio" name="engine" value="groq">Groq (fast)</span>
-            <span class="d">Very fast, generous free tier. Needs a free key from console.groq.com.</span></label>
-          <label><span class="t"><input type="radio" name="engine" value="openai">OpenAI</span>
-            <span class="d">Paid per minute of audio. Needs a key from platform.openai.com.</span></label>
-        </div>
-        <div class="row" id="s-model-row">
-          <label class="field" for="s-model">Model</label>
-          <select id="s-model">
-            <option value="tiny">Tiny (fastest, rough)</option>
-            <option value="base">Base (fast)</option>
-            <option value="small">Small (recommended)</option>
-            <option value="medium">Medium (accurate, slow)</option>
-            <option value="large-v3-turbo">Large (best, slowest)</option>
-          </select>
-        </div>
-        <div class="row" id="s-groq-row">
-          <input type="password" id="s-groq-key" autocomplete="off" placeholder="Groq API key (gsk_…)">
-          <button type="button" class="btn ghost small" data-clear="groq_api_key">Remove</button>
-        </div>
-        <div class="row" id="s-openai-row">
-          <input type="password" id="s-openai-key" autocomplete="off" placeholder="OpenAI API key (sk-…)">
-          <button type="button" class="btn ghost small" data-clear="openai_api_key">Remove</button>
-        </div>
+      <div class="card setting" id="s-setup" role="region" aria-labelledby="s-setup-title">
+        <h2 id="s-setup-title">What's set up</h2>
+        <ul class="setup-list" id="s-setup-list"><li class="setup-wait">Checking…</li></ul>
       </div>
 
       <div class="card setting" id="s-describe">
-        <h2>Video descriptions</h2>
+        <div class="card-head"><h2>Describe video</h2><span class="saved-note" aria-live="polite"></span></div>
         <p>The Describe tab shows frames of the video, with its transcript, to an AI that can see pictures. Only those frames and words are sent, and only to the AI you pick here.</p>
-        <div class="radio-cards" role="radiogroup" aria-label="AI for video descriptions">
+        <div class="radio-cards list" role="radiogroup" aria-label="AI for Describe video">
           <label><span class="t"><input type="radio" name="vprovider" value="claude">Claude (recommended)</span>
-            <span class="d">The most detailed descriptions and the best at reading on-screen text. Paid per use: paste an API key from platform.claude.com, or sign in once with Anthropic's <code>ant auth login</code> tool.</span></label>
-          <label><span class="t"><input type="radio" name="vprovider" value="gemini">Gemini</span>
-            <span class="d">Has a free tier with a limit on requests per minute (the app waits when asked). Key from aistudio.google.com.</span></label>
-          <label><span class="t"><input type="radio" name="vprovider" value="openai">OpenAI</span>
-            <span class="d">Paid per use. Uses an OpenAI key from platform.openai.com.</span></label>
-          <label><span class="t"><input type="radio" name="vprovider" value="ollama">Ollama (on this computer)</span>
-            <span class="d">Free and private. Needs Ollama (ollama.com) and a vision model; slow without a strong graphics card.</span></label>
-          <label><span class="t"><input type="radio" name="vprovider" value="none">No AI</span>
-            <span class="d">Free. Frames on a timeline with the transcript, but no written descriptions.</span></label>
-        </div>
-        <div class="row" id="s-claude-row">
-          <input type="password" id="s-anthropic-key" autocomplete="off" placeholder="Claude API key (sk-ant-…)">
-          <button type="button" class="btn ghost small" data-clear="anthropic_api_key">Remove</button>
-          <label class="field" for="s-claude-model">Model</label>
-          <select id="s-claude-model">
-            <option value="claude-opus-5-5">Opus 5.5 (most detailed)</option>
-            <option value="claude-sonnet-5-5">Sonnet 5.5 (half the price)</option>
-            <option value="claude-haiku-5-5">Haiku 5.5 (cheapest)</option>
-          </select>
-        </div>
-        <div class="row" id="s-gemini-row">
-          <input type="password" id="s-gemini-key" autocomplete="off" placeholder="Gemini API key (AQ.… or AIza…)">
-          <button type="button" class="btn ghost small" data-clear="gemini_api_key">Remove</button>
-          <label class="field" for="s-gemini-model">Model</label>
-          <input type="text" id="s-gemini-model" class="short" spellcheck="false">
-          <div class="sub-option">
-            <label class="check"><input type="checkbox" id="s-gemini-listen" aria-describedby="s-gemini-listen-hint" checked> Let Gemini listen to the sound too</label>
-            <span class="muted small" id="s-gemini-listen-hint">Gemini also gets the video's audio, so it can describe music, sound effects and tone of voice. Uses more of your free allowance.</span>
+            <span class="d">Most detailed, best at on-screen text. Paid per use.</span></label>
+          <div class="choice-settings" id="s-claude-row">
+            <div class="key-field">
+              <div class="key-head">
+                <label for="s-anthropic-key">Your Claude key</label>
+                <span class="key-state"></span>
+                <a class="key-link" href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Get a key</a>
+              </div>
+              <div class="row">
+                <input type="password" id="s-anthropic-key" autocomplete="off" spellcheck="false" placeholder="Paste your key here" aria-describedby="s-anthropic-key-hint">
+                <button type="button" class="btn small" data-check="anthropic_api_key">Check key</button>
+                <button type="button" class="btn ghost small" data-clear="anthropic_api_key">Remove key</button>
+              </div>
+              <p class="key-hint" id="s-anthropic-key-hint">Starts with sk-ant-.</p>
+              <p class="key-result" aria-live="polite"></p>
+            </div>
+            <div class="row">
+              <label class="field" for="s-claude-model">Model</label>
+              <select id="s-claude-model">
+                <option value="claude-opus-5-5">Opus 5.5 (most detailed)</option>
+                <option value="claude-sonnet-5-5">Sonnet 5.5 (half the price)</option>
+                <option value="claude-haiku-5-5">Haiku 5.5 (cheapest)</option>
+              </select>
+            </div>
           </div>
-        </div>
-        <div class="row" id="s-openai-v-row">
-          <input type="password" id="s-openai-key-v" autocomplete="off" placeholder="OpenAI API key (sk-…)">
-          <button type="button" class="btn ghost small" data-clear="openai_api_key">Remove</button>
-          <label class="field" for="s-openai-model">Model</label>
-          <input type="text" id="s-openai-model" class="short" spellcheck="false">
-        </div>
-        <div class="row" id="s-ollama-row">
-          <label class="field" for="s-ollama-url">Address</label>
-          <input type="text" id="s-ollama-url" class="short" spellcheck="false">
-          <label class="field" for="s-ollama-model">Model</label>
-          <input type="text" id="s-ollama-model" class="short" spellcheck="false" list="s-ollama-models">
-          <datalist id="s-ollama-models"></datalist>
-          <span class="muted small" id="s-ollama-state"></span>
+          <label><span class="t"><input type="radio" name="vprovider" value="gemini">Gemini</span>
+            <span class="d">Has a free tier. The app waits when you hit the per-minute limit.</span></label>
+          <div class="choice-settings" id="s-gemini-row">
+            <div class="key-field">
+              <div class="key-head">
+                <label for="s-gemini-key">Your Gemini key</label>
+                <span class="key-state"></span>
+                <a class="key-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Get a free key</a>
+              </div>
+              <div class="row">
+                <input type="password" id="s-gemini-key" autocomplete="off" spellcheck="false" placeholder="Paste your key here" aria-describedby="s-gemini-key-hint">
+                <button type="button" class="btn small" data-check="gemini_api_key">Check key</button>
+                <button type="button" class="btn ghost small" data-clear="gemini_api_key">Remove key</button>
+              </div>
+              <p class="key-hint" id="s-gemini-key-hint">Keys that start with AQ. or AIza both work.</p>
+              <p class="key-result" aria-live="polite"></p>
+            </div>
+            <div class="row">
+              <label class="field" for="s-gemini-model">Model</label>
+              <input type="text" id="s-gemini-model" class="short" spellcheck="false">
+            </div>
+            <div class="sub-option">
+              <label class="check"><input type="checkbox" id="s-gemini-listen" aria-describedby="s-gemini-listen-hint" checked> Let Gemini listen to the sound too</label>
+              <span class="muted small" id="s-gemini-listen-hint">Gemini also gets the video's audio, so it can describe music, sound effects and tone of voice. Uses more of your free allowance.</span>
+            </div>
+          </div>
+          <label><span class="t"><input type="radio" name="vprovider" value="openai">OpenAI</span>
+            <span class="d">Paid per use.</span></label>
+          <div class="choice-settings" id="s-openai-v-row">
+            <div class="key-field">
+              <div class="key-head">
+                <label for="s-openai-key-v">Your OpenAI key</label>
+                <span class="key-state"></span>
+                <a class="key-link" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">Get a key</a>
+              </div>
+              <div class="row">
+                <input type="password" id="s-openai-key-v" autocomplete="off" spellcheck="false" placeholder="Paste your key here" aria-describedby="s-openai-key-v-hint">
+                <button type="button" class="btn small" data-check="openai_api_key">Check key</button>
+                <button type="button" class="btn ghost small" data-clear="openai_api_key">Remove key</button>
+              </div>
+              <p class="key-hint" id="s-openai-key-v-hint">Starts with sk-. The same key works for AI transcription.</p>
+              <p class="key-result" aria-live="polite"></p>
+            </div>
+            <div class="row">
+              <label class="field" for="s-openai-model">Model</label>
+              <input type="text" id="s-openai-model" class="short" spellcheck="false">
+            </div>
+          </div>
+          <label><span class="t"><input type="radio" name="vprovider" value="ollama">Ollama (on this computer)</span>
+            <span class="d">Free and private. Needs Ollama and a vision model; slow without a strong graphics card.</span></label>
+          <div class="choice-settings" id="s-ollama-row">
+            <div class="row">
+              <label class="field" for="s-ollama-url">Address</label>
+              <input type="text" id="s-ollama-url" class="short" spellcheck="false">
+              <label class="field" for="s-ollama-model">Model</label>
+              <input type="text" id="s-ollama-model" class="short" spellcheck="false" list="s-ollama-models">
+              <datalist id="s-ollama-models"></datalist>
+            </div>
+            <p class="small"><span id="s-ollama-state"></span> <a class="key-link" href="https://ollama.com" target="_blank" rel="noopener noreferrer">Get Ollama</a></p>
+          </div>
+          <label><span class="t"><input type="radio" name="vprovider" value="none">No AI</span>
+            <span class="d">Free. Frames and transcript on a timeline, no written descriptions.</span></label>
         </div>
         <div class="row">
           <label class="field" for="s-describe-lang">Write descriptions in</label>
@@ -293,8 +304,65 @@
         </div>
       </div>
 
-      <div class="card setting">
-        <h2>Use my browser login</h2>
+      <div class="card setting" id="s-transcribe">
+        <div class="card-head"><h2>AI transcription</h2><span class="saved-note" aria-live="polite"></span></div>
+        <p>Used when a video has no captions (common on Instagram, TikTok, Reddit and Facebook).</p>
+        <div class="radio-cards list" role="radiogroup" aria-label="Transcription engine">
+          <label><span class="t"><input type="radio" name="engine" value="local">On this computer</span>
+            <span class="d">Free and private. Downloads once; slower on older computers.</span></label>
+          <div class="choice-settings" id="s-model-row">
+            <div class="row">
+              <label class="field" for="s-model">Model</label>
+              <select id="s-model">
+                <option value="tiny">Tiny (fastest, rough)</option>
+                <option value="base">Base (fast)</option>
+                <option value="small">Small (recommended)</option>
+                <option value="medium">Medium (accurate, slow)</option>
+                <option value="large-v3-turbo">Large (best, slowest)</option>
+              </select>
+            </div>
+          </div>
+          <label><span class="t"><input type="radio" name="engine" value="groq">Groq (fast)</span>
+            <span class="d">Very fast, with a generous free tier.</span></label>
+          <div class="choice-settings" id="s-groq-row">
+            <div class="key-field">
+              <div class="key-head">
+                <label for="s-groq-key">Your Groq key</label>
+                <span class="key-state"></span>
+                <a class="key-link" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">Get a free key</a>
+              </div>
+              <div class="row">
+                <input type="password" id="s-groq-key" autocomplete="off" spellcheck="false" placeholder="Paste your key here" aria-describedby="s-groq-key-hint">
+                <button type="button" class="btn small" data-check="groq_api_key">Check key</button>
+                <button type="button" class="btn ghost small" data-clear="groq_api_key">Remove key</button>
+              </div>
+              <p class="key-hint" id="s-groq-key-hint">Starts with gsk_.</p>
+              <p class="key-result" aria-live="polite"></p>
+            </div>
+          </div>
+          <label><span class="t"><input type="radio" name="engine" value="openai">OpenAI</span>
+            <span class="d">Paid per minute of audio.</span></label>
+          <div class="choice-settings" id="s-openai-row">
+            <div class="key-field">
+              <div class="key-head">
+                <label for="s-openai-key">Your OpenAI key</label>
+                <span class="key-state"></span>
+                <a class="key-link" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">Get a key</a>
+              </div>
+              <div class="row">
+                <input type="password" id="s-openai-key" autocomplete="off" spellcheck="false" placeholder="Paste your key here" aria-describedby="s-openai-key-hint">
+                <button type="button" class="btn small" data-check="openai_api_key">Check key</button>
+                <button type="button" class="btn ghost small" data-clear="openai_api_key">Remove key</button>
+              </div>
+              <p class="key-hint" id="s-openai-key-hint">Starts with sk-. The same key works for Describe video.</p>
+              <p class="key-result" aria-live="polite"></p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card setting" id="s-login">
+        <div class="card-head"><h2>Use my browser login</h2><span class="saved-note" aria-live="polite"></span></div>
         <p>Instagram, Facebook, Reddit and some YouTube videos only work when you're logged in. The app can borrow the login from a browser on this computer. Nothing is sent anywhere except to that site.</p>
         <div class="row">
           <label class="field" for="s-browser">Browser</label>
@@ -312,7 +380,7 @@
         </div>
         <p class="small">Used for Instagram, Facebook and Reddit, and for YouTube only when a video needs a login (age-restricted, members-only or a robot check). Reddit works best with Firefox: log in to Reddit in Firefox, then pick Firefox here.</p>
         <p class="small" id="s-safari-note" hidden>Safari needs a one-time Mac permission: open System Settings &gt; Privacy &amp; Security &gt; Full Disk Access, turn on Terminal (or the app you started Social Toolkit from), then close the Terminal window and start the app again. Full Disk Access is broad, so you can pick Firefox or Chrome instead.</p>
-        <p class="small" id="s-windows-note">On Windows, Chrome, Edge and Brave lock away their logins so no other app can read them, even when they're closed (a security feature added in 2024). Use Firefox instead: install it, log in to Instagram, YouTube or the site you need there once, then pick Firefox here. You can keep using Chrome for everything else.</p>
+        <p class="small" id="s-windows-note">On Windows, Chrome, Edge and Brave lock away their logins so no other app can read them, even when they're closed (a security feature added in 2024). Use Firefox instead: <a class="ext" href="https://www.mozilla.org/firefox/" target="_blank" rel="noopener noreferrer">install Firefox</a>, log in to Instagram, YouTube or the site you need there once, then pick Firefox here. You can keep using Chrome for everything else.</p>
         <p class="small" id="s-cookies-txt-note">You can also upload a <b>cookies.txt</b> file instead (from a browser extension such as "Get cookies.txt LOCALLY"; export only the sites you need).</p>
         <div class="row">
           <input type="file" id="s-cookie-file" accept=".txt,text/plain" hidden>
@@ -322,32 +390,50 @@
         </div>
       </div>
 
-      <div class="card setting">
-        <h2>YouTube API key <span class="muted small">(optional)</span></h2>
-        <p>Makes channel analytics exact and fast (likes, comments and dates for hundreds of videos in seconds). Free: in Google Cloud Console create a project, enable <b>YouTube Data API v3</b>, then create an API key.</p>
-        <div class="row">
-          <input type="password" id="s-youtube-key" autocomplete="off" placeholder="YouTube Data API key (AIza…)">
-          <button type="button" class="btn ghost small" data-clear="youtube_api_key">Remove</button>
+      <div class="card setting" id="s-youtube">
+        <div class="card-head"><h2>YouTube API key <span class="muted small">(optional)</span></h2><span class="saved-note" aria-live="polite"></span></div>
+        <p>Makes channel analytics exact and fast (likes, comments and dates for hundreds of videos in seconds). It's free. To get a key:</p>
+        <ol class="steps">
+          <li>Open <a class="ext" href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> and make a project.</li>
+          <li>Turn on <a class="ext" href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noopener noreferrer">YouTube Data API v3</a> (click Enable).</li>
+          <li>Open <a class="ext" href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">Credentials</a>, click Create credentials &gt; API key, then paste the key here.</li>
+        </ol>
+        <div class="key-field">
+          <div class="key-head">
+            <label for="s-youtube-key">Your YouTube key</label>
+            <span class="key-state"></span>
+          </div>
+          <div class="row">
+            <input type="password" id="s-youtube-key" autocomplete="off" spellcheck="false" placeholder="Paste your key here" aria-describedby="s-youtube-key-hint">
+            <button type="button" class="btn small" data-check="youtube_api_key">Check key</button>
+            <button type="button" class="btn ghost small" data-clear="youtube_api_key">Remove key</button>
+          </div>
+          <p class="key-hint" id="s-youtube-key-hint">Starts with AIza.</p>
+          <p class="key-result" aria-live="polite"></p>
         </div>
       </div>
 
-      <div class="card setting">
-        <h2>Advanced</h2>
+      <div class="card setting" id="s-folder">
+        <div class="card-head"><h2 id="s-folder-title">Where downloads go</h2><span class="saved-note" aria-live="polite"></span></div>
+        <div class="row">
+          <input type="text" id="s-download-dir" spellcheck="false" aria-labelledby="s-folder-title">
+          <button type="button" class="btn primary" id="s-folder-use" hidden>Use this folder</button>
+          <button type="button" class="btn" id="s-open-folder">Open folder</button>
+        </div>
+      </div>
+
+      <div class="card setting" id="s-advanced">
+        <div class="card-head"><h2>Advanced</h2><span class="saved-note" aria-live="polite"></span></div>
         <div class="row">
           <label class="field" for="s-lang">Default transcript language</label>
           <select id="s-lang"></select>
         </div>
         <div class="row">
-          <input type="text" id="s-proxy" spellcheck="false" placeholder="Proxy (optional), e.g. http://user:pass@host:port">
+          <input type="text" id="s-proxy" spellcheck="false" aria-label="Proxy" placeholder="Proxy (optional), e.g. http://user:pass@host:port">
         </div>
       </div>
 
-      <div class="save-bar">
-        <button type="button" class="btn primary" id="s-save">Save settings</button>
-        <span class="muted small" id="s-saved"></span>
-      </div>
-
-      <div class="card setting">
+      <div class="card setting" id="s-about">
         <h2>About this computer's setup</h2>
         <dl class="status-list" id="s-status"></dl>
         <div class="row">

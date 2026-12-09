@@ -14,6 +14,13 @@ from .platforms import BROWSER_UA, classify
 BASE = "https://www.googleapis.com/youtube/v3"
 TAB_PLAYLIST_PREFIX = {"videos": "UULF", "shorts": "UUSH", "streams": "UULV", "all": "UU"}
 _DURATION = re.compile(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$")
+# Settings' "Check key" button says these too (server.check_key)
+QUOTA_USED_UP = "Your YouTube API key has used up today's free quota."
+QUOTA_RESETS = "It resets at midnight Pacific time."
+API_OFF = "The YouTube Data API v3 isn't switched on for this key."
+TURN_API_ON = "In Google Cloud Console, enable \"YouTube Data API v3\" for the key's project."
+NO_ANSWER = "The YouTube API didn't answer in time."
+UNREACHABLE = "Couldn't reach the YouTube API."
 
 
 class ApiNotFound(ToolkitError):
@@ -49,27 +56,46 @@ def _get(endpoint: str, params: dict, key: str) -> dict:
     try:
         r = requests.get(f"{BASE}/{endpoint}", params={**params, "key": key}, timeout=20,
                          proxies={"http": proxy, "https": proxy} if proxy else None)
+    # Never the error's own text: it holds the web address asked for, key and all, and the message is shown on
+    # screen (Analytics puts it in a note).
+    except requests.Timeout as exc:
+        raise ToolkitError(NO_ANSWER, "Check your internet connection, then try again.") from exc
     except requests.RequestException as exc:
-        raise ToolkitError(f"Couldn't reach the YouTube API: {exc}") from exc
+        raise ToolkitError(UNREACHABLE, "Check your internet connection, or the proxy in Settings > Advanced.") from exc
     if r.status_code == 200:
         return r.json()
-    try:
-        err = r.json().get("error") or {}
-    except ValueError:
-        err = {}
-    reason = ((err.get("errors") or [{}])[0]).get("reason", "")
-    message = err.get("message") or f"status {r.status_code}"
-    if reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"):
-        raise ToolkitError("Your YouTube API key has used up today's free quota.",
-                           "It resets at midnight Pacific time. Until then the normal scan is used.")
-    if reason == "keyInvalid" or "API key not valid" in message:
+    problem, message = error_kind(r)
+    if problem == "quota":
+        raise ToolkitError(QUOTA_USED_UP, QUOTA_RESETS + " Until then the normal scan is used.")
+    if problem == "key":
         raise ToolkitError("The YouTube API key isn't valid.", "Check it in Settings > YouTube API key.")
-    if reason in ("accessNotConfigured", "SERVICE_DISABLED") or "has not been used" in message:
-        raise ToolkitError("The YouTube Data API v3 isn't switched on for this key.",
-                           "In Google Cloud Console, enable \"YouTube Data API v3\" for the key's project.")
+    if problem == "off":
+        raise ToolkitError(API_OFF, TURN_API_ON)
     if r.status_code == 404:
         raise ApiNotFound(f"YouTube API: not found ({message})")
     raise ToolkitError(f"YouTube API error: {message}")
+
+
+def error_kind(r: requests.Response) -> tuple[str, str]:
+    """What an error answer means: "quota" (used up for today), "key" (not valid), "off" (the API isn't switched on
+    for the key's project) or "" (something else), with Google's own message."""
+    try:
+        err = r.json().get("error") or {}
+    except (ValueError, AttributeError):
+        err = {}
+    if not isinstance(err, dict):
+        err = {}
+    errors = err.get("errors")
+    first = errors[0] if isinstance(errors, list) and errors else {}
+    reason = first.get("reason", "") if isinstance(first, dict) else ""
+    message = str(err.get("message") or f"status {r.status_code}")
+    if reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"):
+        return "quota", message
+    if reason == "keyInvalid" or "API key not valid" in message:
+        return "key", message
+    if reason in ("accessNotConfigured", "SERVICE_DISABLED") or "has not been used" in message:
+        return "off", message
+    return "", message
 
 
 def _channel_id_from_page(url: str) -> str | None:

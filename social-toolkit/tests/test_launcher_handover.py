@@ -307,8 +307,9 @@ def test_the_bat_takes_only_an_exit_code_of_0_for_success():
     assert next(line for line in code if line.startswith('"%SOCIAL_TOOLKIT_PYTHON%" -c')).endswith(
         " <nul >nul 2>&1 || goto no_python")
     assert next(line for line in code if " -m venv " in line).endswith(" || goto venv_failed")
-    after_run = code[code.index('"%VPY%" "%~dp0run.py" %*') + 1:][:3]
+    after_run = code[code.index('"%VPY%" "%~dp0run.py" %*') + 1:][:4]
     assert after_run == ['if "%ERRORLEVEL%"=="0" exit /b 0', 'if "%ERRORLEVEL%"=="-1073741510" exit /b 0',
+                         'if "%ERRORLEVEL%"=="75" goto switch_python',  # run.py asks for another Python
                          "goto failed"]  # -1073741510 is Ctrl+C
     # A half-made environment is removed, or the next start would use it as if it were whole
     failed = code[code.index(":venv_failed"):]
