@@ -2,6 +2,8 @@
 
 Order of attempts:
   YouTube  -> YouTube's caption tracks -> captions via yt-dlp -> AI transcription of the audio
+              With NexLev connected (Settings > NexLev): its captions before YouTube's ("first"), or when YouTube
+              blocks the app ("blocked", before the backup ways)
   Reddit   -> post text + top comments (+ AI/captions transcript if the post is a video)
   Others   -> the site's own captions (TikTok often has them) -> AI transcription of the audio
 """
@@ -16,7 +18,7 @@ import requests
 import yt_dlp
 from yt_dlp.networking import Request
 
-from . import captions, reddit, settings, uploads, whisper_engine
+from . import applog, captions, nexlev, reddit, settings, uploads, whisper_engine
 from .errors import ToolkitError, friendly
 from .jobs import JobCancelled
 from .platforms import BROWSER_UA, PLATFORM_NAMES, classify, ytdlp_url
@@ -24,6 +26,11 @@ from .ytdlp_utils import first_media_entry, meta_from_info, open_link, platform_
 
 PROFILE_KINDS = ("channel", "playlist", "subreddit", "reddit_user")
 NO_AUDIO_MESSAGE = "The audio couldn't be downloaded from this link."
+NEXLEV_SOURCE = "YouTube captions (through NexLev)"
+NEXLEV_USED = "That used one NexLev lookup from your allowance."
+# youtube-transcript-api's errors for a video that isn't there (deleted, private, a wrong link): NexLev can't have
+# its captions either, so none of the user's NexLev allowance is spent on it.
+VIDEO_GONE = ("VideoUnavailable", "InvalidVideoId")
 
 
 class NoCaptions(Exception):
@@ -32,6 +39,29 @@ class NoCaptions(Exception):
 
 class TranslationRefused(Exception):
     """YouTube wouldn't hand over its translated captions (it limits them far more than the originals)."""
+
+
+class PaidTranscriptionRefused(ToolkitError):
+    """A job Claude started would need AI transcription billed to the user's own account, which they haven't
+    allowed (Settings: "Let Claude use paid services")."""
+
+
+def refuse_paid_for_claude(job, what: str = "no captions") -> None:
+    """Jobs started from Claude may use the paid Groq or OpenAI transcription only when the user allows Claude to
+    spend money. Checked before the sound is downloaded for it, so nothing is sent to them. Transcribing on this
+    computer is free, so it is always allowed."""
+    if not (getattr(job, "options", None) or {}).get("from_claude"):
+        return
+    s = settings.load()
+    engine = s.get("transcribe_engine")
+    if engine not in whisper_engine.API_ENGINES or s.get("claude_can_spend") is True:
+        return
+    lead = {"ai": "Transcribing this video with AI",
+            "file": "Transcribing this file"}.get(what, "This video has no captions, and transcribing it")
+    raise PaidTranscriptionRefused(
+        f"{lead} would use your {whisper_engine.API_ENGINES[engine]['label']} account, which costs money.",
+        "To let Claude do that, turn on \"Let Claude use paid services\" in Social Toolkit's Settings, or switch "
+        "Settings to free transcription on this computer.")
 
 
 def _is_english(lang: str) -> bool:
@@ -70,27 +100,99 @@ def run(job) -> dict:
         return reddit_transcript(job, job.url, opts, lang, translate, force_ai)
 
     if link.platform == "youtube" and link.kind == "video" and not force_ai:
-        try:
-            return youtube_captions(job, job.url, link.id, lang, translate)
-        except JobCancelled:
-            raise
-        except NoCaptions:
-            note = "This video has no YouTube captions, so it was transcribed another way."
-        except TranslationRefused:
-            note = "YouTube wouldn't translate the captions, so the audio was translated into English by AI."
-        except Exception as exc:  # noqa: BLE001 - fall back to yt-dlp / AI
-            name = type(exc).__name__
-            if name in ("RequestBlocked", "IpBlocked"):
-                note = "YouTube blocked the caption request from your network, so a backup method was used."
-            else:
-                note = "YouTube's caption service didn't work for this video, so a backup method was used."
-        result = media_transcript(job, job.url, lang, translate, False, "youtube")
-        if note.endswith("by AI.") and "captions" in result["source"].lower():
-            note = "YouTube's caption service wouldn't translate the captions, so they were fetched another way."
-        result["notes"].insert(0, note)
-        return result
+        return youtube_video(job, link.id, lang, translate)
 
     return media_transcript(job, job.url, lang, translate, force_ai, link.platform)
+
+
+def youtube_video(job, video_id: str, lang: str, translate: bool) -> dict:
+    """A YouTube video's transcript: its captions (from NexLev too, when it's connected and Settings say so), then
+    the backup ways (captions through yt-dlp, then AI transcription)."""
+    url = job.url
+    # NexLev hands out the captions in the video's own language, so it can't help with a translation
+    mode = "off" if translate else _nexlev_mode()
+    before: list[str] = []  # notes on what was tried before YouTube
+    why = ""  # what went wrong with YouTube's captions, when it was more than "there are none"
+    if mode == "first":
+        result, why_not = _nexlev_captions(job, url, video_id, lang)
+        if result:
+            result["notes"].insert(0, f"The captions came through NexLev. {NEXLEV_USED}")
+            return result
+        before.append(why_not)
+    try:
+        result = youtube_captions(job, url, video_id, lang, translate)
+        result["notes"][:0] = before
+        return result
+    except JobCancelled:
+        raise
+    except NoCaptions:
+        note, blocked = "This video has no YouTube captions, so it was transcribed another way.", False
+    except TranslationRefused:
+        note = "YouTube wouldn't translate the captions, so the audio was translated into English by AI."
+        blocked = False
+    except Exception as exc:  # noqa: BLE001 - fall back to NexLev, yt-dlp or AI
+        name = type(exc).__name__
+        if name in ("RequestBlocked", "IpBlocked"):
+            why = "YouTube blocked the caption request from your network"
+        else:
+            why = "YouTube's caption service didn't work for this video"
+        note, blocked = why + ", so a backup method was used.", name not in VIDEO_GONE
+    after: list[str] = []
+    if blocked and mode == "blocked":  # before the slow backup ways: download the sound, transcribe it
+        result, why_not = _nexlev_captions(job, url, video_id, lang)
+        if result:
+            result["notes"].insert(0, f"{why}, so the captions came through NexLev. {NEXLEV_USED}")
+            return result
+        after.append(why_not)
+    result = media_transcript(job, url, lang, translate, False, "youtube")
+    if note.endswith("by AI.") and "captions" in result["source"].lower():
+        note = "YouTube's caption service wouldn't translate the captions, so they were fetched another way."
+    result["notes"][:0] = [*before, note, *after]
+    return result
+
+
+def _nexlev_mode() -> str:
+    """When to ask NexLev for a YouTube video's captions: "first", "blocked" or "off". Off while NexLev isn't
+    connected: then nothing changes, and nothing is said about it."""
+    try:
+        return nexlev.captions_mode() if nexlev.status_brief()["connected"] else "off"
+    except Exception:  # noqa: BLE001 - the transcript works without NexLev
+        return "off"
+
+
+def _nexlev_captions(job, url: str, video_id: str, lang: str) -> tuple[dict | None, str | None]:
+    """The video's captions from NexLev (one lookup from the user's NexLev allowance), as a transcript result. If
+    NexLev can't help: (None, a note saying why), and the caller goes on the usual way."""
+    job.update(0.1, "Asking NexLev for the captions…")
+    try:
+        got = nexlev.transcript(video_id, stop=lambda: bool(job.cancelled))
+    except JobCancelled:
+        raise
+    except nexlev.NoCaptions:
+        job.check_cancel()
+        return None, "NexLev has no captions for this video."
+    except ToolkitError as exc:
+        job.check_cancel()  # Cancel stops the lookup; that ends the job here
+        message, hint = friendly(exc)
+        return None, " ".join(part for part in ("NexLev couldn't get the captions.", message, hint) if part)
+    except Exception:  # noqa: BLE001 - a fault here mustn't cost the transcript
+        job.check_cancel()
+        applog.exception(f"NexLev's captions for {video_id} couldn't be read")
+        return None, "NexLev couldn't get the captions: something went wrong in Social Toolkit."
+    raw = got["segments"]
+    segments = captions.clean_segments(raw)
+    if not segments:  # only sound notes like [Music]
+        return None, "NexLev has no captions for this video."
+    job.check_cancel()
+    job.update(0.85, "Getting video details…")
+    meta = youtube_oembed(video_id)
+    language, code = got.get("language") or "", got.get("language_code")
+    notes = []
+    if code and not captions.lang_matches(code, lang):
+        notes.append(f"NexLev's captions are in {language or code}, not in your language.")
+    result = build_result(url, "youtube", meta, segments, NEXLEV_SOURCE, code or language or None, notes)
+    result["sound_tags"] = captions.sound_tags(raw)  # [Music] and the like, as with YouTube's own captions
+    return result, None
 
 
 def build_result(url, platform, meta, segments, source, language, notes=None, extra=None, text=None) -> dict:
@@ -414,6 +516,7 @@ def media_transcript(job, url: str, lang: str, translate: bool, force_ai: bool, 
                         return build_result(url, platform, meta, segments, source, code.replace("-orig", ""), notes)
 
             refuse_live(entry, "transcribed")  # captions of a live stream are fine; recording it is not
+            refuse_paid_for_claude(job, "ai" if force_ai else "no captions")
             job.update(at(0.05), "No captions here, downloading the audio for AI transcription…")
             try:
                 ydl.process_ie_result(ydl.sanitize_info(entry, True), download=True)
@@ -451,6 +554,7 @@ def file_transcript(job, upload_id: str, translate: bool, lang: str = "en") -> d
     path = uploads.path_for(upload_id)
     if not path:
         raise ToolkitError("The uploaded file isn't there any more.", "Choose the file again.")
+    refuse_paid_for_claude(job, "file")
     job.update(0.03, "Reading the file…")
     info = probe(str(path))
     if not info["has_audio"]:
@@ -489,7 +593,9 @@ def _reddit_video_transcript(job, post: dict, lang: str, translate: bool, force_
             error = exc
             if not _media_unreachable(exc):
                 break  # the video was there but transcribing it failed: another link to it would fail too
-    message, _ = friendly(error)
+    message, hint = friendly(error)
+    if isinstance(error, PaidTranscriptionRefused) and hint:  # how to allow it, as the job's own error would say
+        message = f"{message} {hint}"
     notes.append(f"The video in this post couldn't be transcribed: {message}")
     return None
 

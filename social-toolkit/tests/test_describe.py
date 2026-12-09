@@ -552,6 +552,41 @@ def test_no_ai_gives_frames_and_transcript(media, fake_job, speech):
     assert uploads.path_for(up["id"]) is None
 
 
+def test_the_result_keeps_its_full_folder(media, fake_job, speech):
+    """Where the files were saved, in full: the download folder in Settings may change later (Claude reads it)."""
+    r, _, _ = describe_upload(fake_job, media["cuts"], provider="none")
+    folder = (settings.download_dir() / r["folder"]).resolve()
+    assert r["folder_path"] == str(folder) and (folder / "description.txt").is_file()
+    assert json.loads((folder / "description.json").read_text(encoding="utf-8"))["folder_path"] == str(folder)
+
+
+PAID_HINT = ("To let Claude do that, turn on \"Let Claude use paid services\" in Social Toolkit's Settings, or "
+             "switch Settings to free transcription on this computer.")
+
+
+@pytest.mark.parametrize("engine, label", [("groq", "Groq"), ("openai", "OpenAI")])
+def test_a_description_claude_started_doesnt_pay_for_whats_said(media, fake_job, speech, engine, label):
+    """The same rule as for Claude's transcripts: Groq or OpenAI only while the user lets Claude use paid services.
+    The pictures are still described (here with no AI, which is free), without what's said."""
+    settings.save({"transcribe_engine": engine, f"{engine}_api_key": "made-up-key-for-tests"})
+    r, _, _ = describe_upload(fake_job, media["cuts"], provider="none", from_claude=True)
+    assert speech == [] and r["transcript"] is None and r["frames_used"] == 6  # nothing was sent to transcribe
+    assert (f"What's said couldn't be transcribed: Transcribing this file would use your {label} account, which "
+            f"costs money. {PAID_HINT}") in r["notes"]
+
+
+@pytest.mark.parametrize("change, from_claude", [
+    ({"claude_can_spend": True}, True),  # the user allowed it
+    ({"transcribe_engine": "local"}, True),  # free, on this computer
+    ({}, False),  # the user's own description in the app
+])
+def test_a_description_transcribes_when_allowed(media, fake_job, speech, change, from_claude):
+    settings.save({"transcribe_engine": "groq", "groq_api_key": "made-up-key-for-tests", **change})
+    r, _, _ = describe_upload(fake_job, media["cuts"], provider="none", from_claude=from_claude)
+    assert len(speech) == 1 and r["transcript"]["source"] == "AI transcription (stand-in)"
+    assert not any("couldn't be transcribed" in n for n in r["notes"])
+
+
 def test_video_without_sound_skips_transcription(media, fake_job, speech):
     r, _, _ = describe_upload(fake_job, media["vertical"], provider="none")
     assert speech == [] and r["transcript"] is None and "The video has no sound." in r["notes"]
@@ -649,6 +684,19 @@ def test_describe_a_link_with_ai_transcription(site, fake_job, speech):
     r = describe.run(fake_job(f"{site}/cuts.mp4", {"provider": "none", "force_ai": True}))
     assert len(speech) == 1 and r["transcript"]["source"] == "AI transcription (stand-in)"
     assert r["frames_used"] == 6 and leftover_workdirs() == []
+
+
+@pytest.mark.parametrize("force_ai, lead", [
+    (False, "This video has no captions, and transcribing it"),
+    (True, "Transcribing this video with AI"),
+])
+def test_a_link_claude_describes_isnt_transcribed_with_a_paid_service(site, fake_job, speech, force_ai, lead):
+    settings.save({"transcribe_engine": "openai", "openai_api_key": "made-up-key-for-tests"})
+    r = describe.run(fake_job(f"{site}/cuts.mp4", {"provider": "none", "force_ai": force_ai, "from_claude": True}))
+    assert speech == [] and r["transcript"] is None and r["frames_used"] == 6
+    assert (f"What's said couldn't be transcribed: {lead} would use your OpenAI account, which costs money. "
+            f"{PAID_HINT}") in r["notes"]
+    assert leftover_workdirs() == []
 
 
 # --------------------------------------------------------------------------- small helpers

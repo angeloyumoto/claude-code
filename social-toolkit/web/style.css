@@ -195,7 +195,7 @@ button.btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { background: var(--surface-2); border-radius: 999px; padding: 3px 10px; font-size: 13px; color: var(--text-2); }
 .chip b { color: var(--text); font-weight: 600; }
-.notes { margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--surface-2); color: var(--text-2); font-size: 13px; list-style: none; display: grid; gap: 2px; }
+.notes { margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--surface-2); color: var(--text-2); font-size: 13px; list-style: none; display: grid; gap: 2px; overflow-wrap: anywhere; }
 .notes .note-btn { margin-left: 8px; padding: 0 8px; vertical-align: baseline; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .toolbar .grow { flex: 1; }
@@ -452,7 +452,7 @@ ol.steps { margin: 0; padding-left: 22px; color: var(--text-2); font-size: 14px;
 .setup-row.warn > svg, .setup-row.problem > svg { color: var(--warning-ink); }
 .setup-row.opt > svg, .setup-row.info > svg { color: var(--text-2); }
 .setup-text { display: grid; gap: 2px; min-width: 0; }
-.setup-text .state { color: var(--text-2); font-size: 14px; }
+.setup-text .state { color: var(--text-2); font-size: 14px; overflow-wrap: anywhere; }
 .setup-row > .btn { align-self: center; }
 .setup-row.problem { background: var(--warning-wash); border: 1px solid color-mix(in srgb, var(--warning) 60%, transparent); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
 .setup-row.problem + .setup-row:not(.problem) { border-top: 0; }
@@ -476,6 +476,65 @@ ol.steps { margin: 0; padding-left: 22px; color: var(--text-2); font-size: 14px;
 .setting p.bad-note { color: var(--critical-text); }
 .login-check { display: grid; gap: 4px; }
 .login-check p { overflow-wrap: anywhere; }
+
+/* ---------- "Use Social Toolkit in Claude" and "NexLev" */
+/* Something to do before the card can work (restart with the Start file, get the Claude app): amber, like the notes
+   on the tabs. */
+.setting p.warn-note { color: var(--text); border-left: 3px solid var(--warning); padding: 2px 0 2px 10px; }
+.setting h3 { font-size: 14px; }
+/* What a button did, under it: a tick or an alert sign, then its lines (a file path can be long). */
+.card-result { display: flex; align-items: flex-start; gap: 6px; font-size: 14px; color: var(--text); min-width: 0; }
+.card-result:empty { display: none; }
+.card-result.wait { color: var(--text-2); }
+.card-result.bad { color: var(--critical-text); }
+.card-result > svg { width: 15px; height: 15px; flex: none; margin-top: 3px; }
+.card-result.ok > svg { color: var(--good); }
+.card-result.bad > svg { color: var(--critical); }
+.card-result.note > svg { color: var(--text-2); }
+.card-result .lines { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.card-result code, .file-line code {
+  background: var(--surface-2); padding: 1px 6px; border-radius: 6px; font-size: 12px; color: var(--text);
+  overflow-wrap: anywhere;
+}
+.setting p.file-line:empty { display: none; }
+.file-line .in-file { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; color: var(--good-text); }
+.file-line .in-file svg { width: 14px; height: 14px; }
+/* "Other ways": closed until opened, each way under a thin line. */
+details.other-ways { border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+details.other-ways > summary { cursor: pointer; width: fit-content; font-size: 14px; font-weight: 600; }
+details.other-ways > summary::marker { color: var(--text-2); }
+details.other-ways .way { display: grid; gap: 8px; padding: 12px 0 6px; }
+details.other-ways .way + .way { border-top: 1px solid var(--border); }
+/* The line for Claude Code: as tall as its text, in a monospace font, to read or copy. */
+.setting .command-row { align-items: flex-start; }
+/* A long folder name with no spaces wraps anywhere: the box grows taller, never wider than the card. */
+textarea.command {
+  flex: 1 1 260px; min-height: 0; min-width: 0; resize: none; field-sizing: content; overflow-wrap: anywhere;
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--surface-2);
+}
+input[type="number"] {
+  font: inherit; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 8px;
+}
+.setting .row > input.tiny { flex: 0 0 auto; width: 84px; min-width: 0; }
+.example-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; }
+.example-list li { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); font-size: 14px; }
+.example-list .example-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* The NexLev card's two parts (connected or not) are spaced like the card itself. */
+.nexlev-part { display: grid; gap: 10px; min-width: 0; }
+/* A choice's name sits closer to its choices than to what's above it. */
+.setting .choice { display: grid; gap: 6px; margin-top: 4px; }
+.setting p.choice-label { color: var(--text); font-weight: 600; }
+/* Choices with no description next to them: one column, the text wraps under itself. */
+.radio-cards.list.stack > label { grid-template-columns: minmax(0, 1fr); }
+.connected-as { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.connected-as svg { width: 16px; height: 16px; flex: none; color: var(--good); }
+.connected-as.needs svg { color: var(--warning-ink); } /* NexLev turned the sign-in down: sign in again */
+.connected-as:focus { outline: none; }
+.connected-as:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.confirm { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); }
+.setting .confirm p { color: var(--text); }
+.btn.danger-text { color: var(--critical-text); border-color: color-mix(in srgb, var(--critical) 55%, transparent); }
 
 .empty { text-align: center; color: var(--text-2); padding: 28px 12px; font-size: 14px; }
 .platform-row { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--text-2); font-size: 13px; margin-top: 10px; }
@@ -528,6 +587,10 @@ ol.steps { margin: 0; padding-left: 22px; color: var(--text-2); font-size: 14px;
   .status-list dt { margin-top: 10px; }
   .status-list dt:first-child { margin-top: 0; }
   .status-list dd { margin-top: 2px; }
+}
+/* Phones: the line for Claude Code gets the whole width, its Copy button goes under it. */
+@media (max-width: 560px) {
+  textarea.command { flex-basis: 100%; }
 }
 
 /* Narrow phones: a menu's name sits above it, so the chosen option has the whole width and isn't cut off. */

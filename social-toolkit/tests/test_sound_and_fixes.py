@@ -10,9 +10,10 @@ import subprocess
 import tarfile
 
 import pytest
+import requests
 from test_describe import SPEECH, FakeProvider, describe_upload, moment, use_provider  # noqa: F401
 
-from toolkit import captions, describe, downloader, frames, settings, sounds, vision, whisper_engine
+from toolkit import applog, captions, describe, downloader, frames, settings, sounds, vision, whisper_engine
 from toolkit.errors import ToolkitError
 from toolkit.ytdlp_utils import ffmpeg_path
 
@@ -411,6 +412,31 @@ def test_no_ai_moments_list_the_measured_sounds(sound_media, fake_job, monkeypat
     assert any("couldn't be downloaded (no downloads in tests)" in n for n in r["notes"])
     assert "SOUNDS MEASURED IN THE AUDIO" in (settings.download_dir() / r["files"]["txt"]["path"]).read_text(
         encoding="utf-8")
+
+
+@pytest.mark.parametrize("problem, reason", [
+    (requests.ConnectionError("HTTPSConnectionPool(host='github.com', port=443): Max retries exceeded with url: "
+                              "/k2-fsa/sherpa-onnx/releases/download/audio-tagging-models/made-up.tar.bz2 (Caused by "
+                              "ProxyError('Unable to connect to proxy', OSError('127.0.0.1:9')))"),
+     "github.com, where it's kept, couldn't be reached"),
+    (OSError(28, "No space left on device"), "it couldn't be saved on this computer"),
+])
+def test_a_failed_recognizer_download_is_said_plainly(sound_media, fake_job, monkeypatch, speech, problem, reason):
+    """The download's own error (addresses, a proxy, a long line that won't wrap on a phone) goes to the log for
+    support; the note says what happened in plain words."""
+    def fail(*args, **kwargs):
+        raise problem
+
+    monkeypatch.setattr(sounds, "tagger_installed", lambda: True)
+    monkeypatch.setattr(sounds, "model_ready", lambda: False)
+    monkeypatch.setattr(sounds, "ensure_model", fail)
+    use_provider(monkeypatch, None)
+    r, _, _ = describe_upload(fake_job, sound_media["levels"], provider="none")
+    assert [n for n in r["notes"] if "sound recognizer" in n] == [
+        f"The sound recognizer couldn't be downloaded ({reason}), so music and sound effects weren't identified. "
+        "Silences and sudden loud sounds were still measured."]
+    assert str(problem)[:40] in applog.log_path().read_text(encoding="utf-8")
+    assert any(c["label"] == "Silence" for c in r["sounds"])
 
 
 class ListeningProvider(FakeProvider):

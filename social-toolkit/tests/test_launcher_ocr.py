@@ -423,7 +423,7 @@ def test_the_text_reader_is_its_own_optional_part_after_the_transcriber():
 
 def test_a_failed_text_reader_install_does_not_stop_the_app(launcher, monkeypatch, capsys):
     run.save_state({**run.this_python(), "core": run.file_hash(ROOT / "requirements.txt"), "deno_ok": True,
-                    "ai_ok": True, "last_update": time.time()})
+                    "ai_ok": True, "claude_ok": True, "last_update": time.time()})
     monkeypatch.setattr(run, "installed", lambda module: module != "rapidocr")
     launcher.results.append(False)
     assert run.ensure_installed() is True

@@ -135,6 +135,9 @@ class JobManager:
             else:
                 job.error, job.hint = friendly(exc)
                 job.hint = _better_hint(job)
+                # The page shows these, and Claude reads them through the Claude app connection (so they reach
+                # Anthropic): a saved key, or one in a web address an error quotes, mustn't be in them
+                job.error, job.hint = applog.hide_keys(job.error), applog.hide_keys(job.hint)
                 # The details go to data/logs/app.log (a long traceback in the black window helps nobody there),
                 # before the job shows as failed, so whoever sees that finds the log written
                 applog.exception(f"[job {job.id}] {job.kind} failed for {job.url}")

@@ -218,6 +218,7 @@ def test_why_ai_transcription_cant_run():
 # ---------------------------------------------------------------- the Settings page
 
 CARDS = [("s-setup", "What's set up"), ("s-describe", "Describe video"), ("s-transcribe", "AI transcription"),
+         ("s-claude", "Use Social Toolkit in Claude"), ("s-nexlev", "NexLev"),
          ("s-login", "Use my browser login"), ("s-youtube", "YouTube API key"), ("s-folder", "Where downloads go"),
          ("s-advanced", "Advanced"), ("s-about", "About this computer's setup")]
 

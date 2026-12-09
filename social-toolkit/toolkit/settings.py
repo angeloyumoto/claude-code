@@ -48,6 +48,12 @@ DEFAULTS: dict = {
     "ollama_model": "qwen3-vl",
     "describe_language": "English",
     "gemini_listen": True,  # Gemini also gets each part's sound
+    # Using Social Toolkit in the Claude app (its card in Settings)
+    "claude_can_spend": False,  # Claude may start jobs that are paid from the user's own keys
+    "claude_describe_per_day": 10,  # the most videos Claude may describe in one day
+    # When the app asks NexLev for YouTube captions, if NexLev is connected: "blocked" (only when YouTube won't
+    # give them to the app), "first" (before YouTube) or "off" (never)
+    "nexlev_captions": "blocked",
     # Folders used for downloads before the current one, so files saved there can still be opened.
     # Kept by the app itself; never taken from the browser.
     "past_download_dirs": [],
@@ -55,7 +61,9 @@ DEFAULTS: dict = {
 INTERNAL_KEYS = ("past_download_dirs",)
 MAX_PAST_DIRS = 10
 
-BOOL_KEYS = ("gemini_listen",)
+BOOL_KEYS = ("gemini_listen", "claude_can_spend")
+INT_KEYS = {"claude_describe_per_day": (1, 100)}  # key: (lowest, highest)
+NEXLEV_CAPTIONS = ("blocked", "first", "off")
 SECRET_KEYS = ("groq_api_key", "openai_api_key", "youtube_api_key", "anthropic_api_key", "gemini_api_key")
 DESCRIBE_PROVIDERS = ("claude", "gemini", "openai", "ollama", "none")
 CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
@@ -103,19 +111,19 @@ def load() -> dict:
                 stored = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
                 if isinstance(stored, dict):
                     data.update({k: v for k, v in stored.items() if k in DEFAULTS})
-                    for k in BOOL_KEYS:  # a hand-edited file may hold "yes" or 0
-                        if not isinstance(data[k], bool):
-                            try:
-                                data[k] = _clean(k, data[k])
-                            except ValueError:
-                                data[k] = DEFAULTS[k]
+                    # A hand-edited file may hold "yes", 0, "lots" or 500: a value that can't be used counts as unset
+                    for k in (*BOOL_KEYS, *INT_KEYS, "nexlev_captions"):
+                        try:
+                            data[k] = _clean(k, data[k])
+                        except ValueError:
+                            data[k] = DEFAULTS[k]
             except (OSError, ValueError):
                 pass
         _cache, _cache_mtime = data, mtime
         return dict(data)
 
 
-def _clean(key: str, value) -> str | bool:
+def _clean(key: str, value) -> str | bool | int:
     if key in BOOL_KEYS:
         if isinstance(value, bool):
             return value
@@ -124,6 +132,8 @@ def _clean(key: str, value) -> str | bool:
         if str(value).strip().lower() in ("false", "0", "no", "off", ""):
             return False
         raise ValueError(f"{key} must be on or off")
+    if key in INT_KEYS:
+        return _whole_number(value, *INT_KEYS[key])
     if value is None:
         value = ""
     if not isinstance(value, str):
@@ -161,7 +171,23 @@ def _clean(key: str, value) -> str | bool:
         value = _folder_text(value)
         if not os.path.isabs(value):
             raise ValueError(f"Type the full folder path, for example {_FOLDER_EXAMPLE}")
+    if key == "nexlev_captions" and value not in NEXLEV_CAPTIONS:
+        raise ValueError("Unknown choice for YouTube captions through NexLev")
     return value
+
+
+def _whole_number(value, low: int, high: int) -> int:
+    """A number typed in a box arrives as text ("10") or a number (10 or 10.0); true and false are no number."""
+    problem = f"Type a whole number from {low} to {high}."
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(problem)
+    try:
+        number = float(value.strip()) if isinstance(value, str) else float(value)
+    except ValueError:
+        raise ValueError(problem) from None
+    if not number.is_integer() or not low <= number <= high:
+        raise ValueError(problem)
+    return int(number)
 
 
 def _folder_text(value: str) -> str:

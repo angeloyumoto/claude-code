@@ -24,12 +24,22 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import ClientDisconnect
 
-from . import APP_NAME, __version__, analytics, applog, describe, downloader, ocr, python_rule, settings, sounds, \
-    transcripts, uploads, vision, whisper_engine, youtube_api, ytdlp_utils
+from . import APP_NAME, __version__, analytics, applog, claude_setup, describe, downloader, ocr, python_rule, \
+    settings, sounds, transcripts, uploads, vision, whisper_engine, youtube_api, ytdlp_utils
 from .errors import ToolkitError
 from .jobs import JobManager
 from .platforms import BROWSER_UA, split_urls
 from .ytdlp_utils import ffmpeg_path, ytdlp_version
+
+# Connecting NexLev has its own files. The app must start without them: everything else works either way.
+try:
+    from . import nexlev
+except ImportError:  # pragma: no cover - only while the part is missing or can't load
+    nexlev = None
+try:
+    from . import nexlev_api
+except ImportError:  # pragma: no cover
+    nexlev_api = None
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 RUNNERS = {"transcript": transcripts.run, "download": downloader.run, "analytics": analytics.run,
@@ -111,11 +121,26 @@ def create_jobs(req: JobRequest):
                             (" or choose a file." if req.type in ("transcript", "describe") else "."))
     if req.type == "describe" and len(urls) + len(files) > MAX_DESCRIBE:
         raise HTTPException(400, f"Describe up to {MAX_DESCRIBE} videos at a time.")
+    if req.type == "describe" and req.options.get("from_claude"):
+        _allow_claude_describes(req.options.get("provider"), len(urls) + len(files))
     options = {k: v for k, v in req.options.items() if k != "upload_id"}
     created = [jobs.submit(req.type, url, dict(options), RUNNERS[req.type]) for url in urls]
     created += [jobs.submit(req.type, name, {**options, "upload_id": upload_id}, RUNNERS[req.type])
                 for upload_id, name in files]
     return {"jobs": [j.to_dict() for j in created]}
+
+
+def _allow_claude_describes(provider, count: int) -> None:
+    """Describe jobs started by Claude (through toolkit_mcp.py): a paid AI only when the user allowed paid services,
+    and no more than the user's number a day. Refused with 403 and what to change; counted when accepted."""
+    s = settings.load()
+    provider = provider or s.get("describe_provider") or "claude"
+    if provider not in vision.PROVIDERS:
+        raise HTTPException(400, f"Unknown AI \"{provider}\". Choose one of: {', '.join(vision.PROVIDERS)}.")
+    try:
+        claude_setup.allow_describes(provider, count, s)
+    except claude_setup.Refused as exc:
+        raise HTTPException(403, str(exc)) from exc
 
 
 def _save_failed(exc: OSError) -> HTTPException:
@@ -295,7 +320,21 @@ def status():
         "folder_ok": folder_ok,
         "folder_problem": folder_problem,
         "python": sys.version.split()[0],
+        # The Claude app connection (run.py's optional part "claude"), not the "claude_connector" above, which is
+        # the Anthropic package Describe video uses
+        "mcp": bool(_quietly(claude_setup.mcp_installed, False)),
+        "nexlev": _quietly(_nexlev_brief, {"connected": False, "account": None, "captions": "blocked"}),
     }
+
+
+def _nexlev_brief() -> dict:
+    """Whether NexLev is connected, and as whom: read from data/nexlev.json only, without asking NexLev. captions:
+    when YouTube captions come through NexLev (Settings > NexLev; each time uses one of the user's NexLev lookups)."""
+    brief = nexlev.status_brief() if nexlev is not None else {}
+    account = brief.get("account")
+    return {"connected": bool(brief.get("connected")),
+            "account": account if isinstance(account, str) and account else None,
+            "captions": nexlev.captions_mode() if nexlev is not None else "blocked"}
 
 
 def _quietly(look_up, fallback):
@@ -534,6 +573,53 @@ def _check_claude(key: str) -> dict:
     except (anthropic.AnthropicError, TypeError):  # a sign-in that can't be read or renewed
         return _checked(False, turned_down, KEY_PAGES["claude"], refused=True)
     return _checked(True, works)
+
+
+# --------------------------------------------------------------------------- Settings' "Use Social Toolkit in Claude"
+# The Claude app (or Claude Code) starts toolkit_mcp.py, which uses the app through the routes above like the page
+# does. These routes set that up; describe-plan is the one toolkit_mcp.py asks itself, so it never reads Settings.
+
+@app.get("/api/claude/setup")
+def claude_setup_info():
+    return claude_setup.setup_info()
+
+
+@app.post("/api/claude/bundle")
+def claude_bundle():
+    """"Add to Claude app": write data/claude/Social Toolkit.mcpb and open it, so Claude shows its install window."""
+    return claude_setup.add_bundle()
+
+
+class ClaudeConfigRequest(BaseModel):
+    action: Literal["add", "remove"]
+
+
+@app.post("/api/claude/config")
+def claude_config(req: ClaudeConfigRequest):
+    """"Other ways": add Social Toolkit to Claude's settings file, or take it out."""
+    if req.action == "add" and not claude_setup.ready():
+        file = claude_setup.find_desktop()["config_file"]
+        return {"ok": False, "message": claude_setup.NOT_INSTALLED, "file": str(file or ""), "backup": None}
+    return claude_setup.change_config(req.action)
+
+
+@app.post("/api/claude/test")
+def claude_test():
+    """Start toolkit_mcp.py the way Claude does and ask it for its tools (at most 30 seconds)."""
+    return claude_setup.self_test()
+
+
+@app.get("/api/claude/describe-plan")
+def claude_describe_plan(url: str = "", detail: str = "standard", provider: str = ""):
+    """Who would describe a video and whether that costs money, for Claude to tell the user before it starts."""
+    try:
+        return claude_setup.describe_plan(url, detail, provider)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+if nexlev_api is not None:
+    app.include_router(nexlev_api.router)  # Settings' NexLev card: /api/nexlev/...
 
 
 def _safe_file(rel: str) -> Path:

@@ -59,6 +59,11 @@ OPTIONAL_PARTS = (
     # Its own part, so existing installs get it and a failure here can't hold back the transcriber
     ("ocr", ["rapidocr>=3.10.1", "onnxruntime"], "rapidocr", "the on-screen text reader (about 190 MB)",
      "On-screen text will be read by the AI only."),
+    # The Claude app connection (toolkit_mcp.py). Not in requirements.txt: on Windows mcp brings pywin32 and other
+    # packages built separately for each Python version, which may not exist yet for a brand-new Python, and
+    # anything in requirements.txt that fails to install stops the whole app from starting.
+    ("claude", ["mcp>=2.3,<3"], "mcp", "the Claude app connection",
+     "Everything else works; only using Social Toolkit in the Claude app has to wait."),
 )
 # Parts that need onnxruntime, which has ready-made packages only up to ai_python()
 NEEDS_ONNXRUNTIME = {"ai": "the free AI transcriber", "ocr": "the on-screen text reader"}

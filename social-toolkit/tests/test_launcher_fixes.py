@@ -71,7 +71,8 @@ def launcher(tmp_path, monkeypatch, capsys):
 
 def _good_state(**extra) -> dict:
     return {**run.this_python(), "core": CORE_HASH, "last_update": time.time(),
-            "deno_ok": True, "deno_tries": 1, "ai_ok": True, "ai_tries": 1, "ocr_ok": True, "ocr_tries": 1, **extra}
+            "deno_ok": True, "deno_tries": 1, "ai_ok": True, "ai_tries": 1, "ocr_ok": True, "ocr_tries": 1,
+            "claude_ok": True, "claude_tries": 1, **extra}
 
 
 # ----------------------------------------------------------------------------- record tied to the .venv
@@ -86,7 +87,7 @@ def test_record_from_another_environment_is_not_trusted(launcher):
     # data/ copied from an older copy of the app, or a .venv rebuilt with another Python
     launcher.state(**_good_state(prefix="/old/social-toolkit/.venv", py="3.12.1 (main)"))
     assert run.ensure_installed() is True
-    assert launcher.installs() == ["core", "deno", "ai", "rapidocr"]
+    assert launcher.installs() == ["core", "deno", "ai", "rapidocr", "mcp"]
     saved = launcher.saved()
     assert saved["prefix"] == os.path.normcase(sys.prefix) and saved["py"] == sys.version
     assert saved["core"] == CORE_HASH
@@ -97,7 +98,7 @@ def test_old_record_without_environment_is_not_trusted(launcher):
     # Written by the previous launcher, which did not record the environment
     launcher.state(core=CORE_HASH, last_update=time.time(), deno_ok=True, deno_tries=1, ai_ok=False, ai_tries=3)
     assert run.ensure_installed() is True
-    assert launcher.installs() == ["core", "deno", "ai", "rapidocr"]
+    assert launcher.installs() == ["core", "deno", "ai", "rapidocr", "mcp"]
 
 
 def test_deleted_venv_rebuilt_in_place_reinstalls_core(launcher):
@@ -105,7 +106,7 @@ def test_deleted_venv_rebuilt_in_place_reinstalls_core(launcher):
     launcher.state(**_good_state())
     launcher.missing = {"uvicorn", "fastapi", "yt_dlp", "faster_whisper", "deno"}
     assert run.ensure_installed() is True
-    assert launcher.installs() == ["core", "deno", "ai", "rapidocr"]
+    assert launcher.installs() == ["core", "deno", "ai", "rapidocr", "mcp"]
 
 
 def test_ai_marked_ok_but_missing_is_installed_again(launcher):

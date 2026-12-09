@@ -14,6 +14,8 @@ one runs free on your own computer).
 | Download videos (or just the audio) from YouTube, TikTok, Instagram, Reddit, Facebook, X and 1,000+ other sites | **Download** tab |
 | Numbers for one video or post: views, likes, comments, shares, saves | **Analytics** tab |
 | Every post on a channel, profile or subreddit compared, with outliers highlighted | **Analytics** tab |
+| Ask Claude for transcripts, downloads and channel numbers right in a chat | **Settings → Use Social Toolkit in Claude** |
+| YouTube captions through your NexLev account when YouTube blocks the app | **Settings → NexLev** |
 
 ---
 
@@ -171,8 +173,8 @@ What each platform gives you:
 Changes are saved as you make them (there's no Save button), only on this computer, in the app's `data` folder.
 
 **What's set up**, at the top, shows at a glance what works and what still needs you: transcripts, Describe
-video, Instagram, Facebook and Reddit, and exact YouTube channel numbers. A problem comes first, with its fix.
-Each line has a button that takes you to the right setting.
+video, Instagram, Facebook and Reddit, exact YouTube channel numbers, NexLev and the Claude app. A problem comes
+first, with its fix. Each line has a button that takes you to the right setting.
 
 **Keys.** Each key box has a link to the page where you make the key. A key is saved as soon as you paste it,
 and then checked: **Check key** asks the company whether the key works (this costs nothing) and says what to do
@@ -229,7 +231,94 @@ The free quota covers thousands of videos a day.
 
 ---
 
-## 4. What it can't do
+## 4. Use Social Toolkit in Claude
+
+Ask Claude for transcripts, downloads and channel numbers right in a chat, while this app is open. Claude uses
+Social Toolkit on your computer to do the work, so this works in the **Claude desktop app** and in **Claude Code**
+on this computer, not on claude.ai in a web browser and not in Claude's phone app.
+
+**Add it** (once):
+
+1. Install the [Claude app](https://claude.ai/download) if you don't have it yet, and open it once.
+2. In Social Toolkit, open **Settings → Use Social Toolkit in Claude** and press **Add to Claude app**.
+3. Claude opens its install window: click **Install**, then start a new chat in Claude.
+   If nothing opens, the card says where it saved the file `Social Toolkit.mcpb`: double-click it, or drag it
+   onto Claude's window.
+4. Press **Test** to check that Claude can start it. It says how many Social Toolkit tools Claude can use.
+
+If Claude's install window never opens, open **Other ways** in the same card:
+
+- **Add it to Claude's settings file instead** puts Social Toolkit in Claude's own settings file. A backup of the
+  file is made first, and nothing else in it changes. Then quit Claude completely and open it again (on Windows,
+  right-click Claude's icon near the clock and choose **Quit**: closing the window isn't enough). **Remove**
+  takes it out again.
+- **Claude Code**: copy the line shown there and run it once in a terminal.
+
+**Then ask Claude**, for example (the card lists these with a **Copy** button each):
+
+- *Get the transcript of this video with Social Toolkit: [paste a YouTube link]*
+- *Use Social Toolkit to show this channel's best videos and how far above its usual views they did: [paste a
+  channel link]*
+- *Get the transcripts of that channel's 3 best videos and tell me what their first 30 seconds have in common.*
+- *Download this video's sound as an MP3 with Social Toolkit: [paste a link]*
+- *Describe this video scene by scene with Social Toolkit, and tell me what it costs before you start: [paste a
+  link]*
+- *Find outlier videos in my niche with NexLev, then get their transcripts with Social Toolkit.* (when NexLev is
+  added to your Claude)
+
+Keep Social Toolkit open while you ask (the black window too): when it's closed, Claude says so and asks you to
+start it. Long jobs keep working in the app while Claude checks on them. Downloads go to the same folder as
+yours (`Downloads/Social Toolkit` unless you changed it). Claude gets the transcripts, numbers and file names it
+asked for, never your keys or your browser login.
+
+**What Claude may spend.** Transcripts from captions, downloads and channel numbers are free. (With NexLev
+connected, a YouTube video's captions may come through NexLev, which uses one lookup from your NexLev allowance:
+see section 5. Claude is told so, and tells you before transcribing many YouTube videos at once.)
+
+- **Let Claude use paid services** is off until you turn it on. Describing videos with Claude, Gemini or OpenAI,
+  and transcribing with Groq or OpenAI, are billed to your own accounts. While it's off, Claude can still
+  transcribe with the free AI transcriber on this computer and describe videos with *No AI* (or Ollama), and it
+  says when something needs the switch. (If your AI transcription is set to Groq or OpenAI, a description Claude
+  makes of a video without captions then leaves out what's said.) While it's on, Claude may transcribe with Groq
+  or OpenAI without asking each time, but before describing a video with a paid AI it tells you the cost and asks
+  you first.
+- **Most videos Claude may describe a day** (10 at first, up to 100). The card shows how many are left today.
+  Descriptions you start yourself in the Describe tab don't count.
+
+## 5. Connect NexLev
+
+If you have a [NexLev](https://nexlev.io) account (Free, Lite or Pro), Social Toolkit can get YouTube captions
+through it when YouTube blocks this app. YouTube sometimes refuses caption requests from a busy network or after
+many videos; without NexLev the app then downloads the sound and transcribes it with AI, which is slower.
+
+1. Open **Settings → NexLev** and press **Connect NexLev**.
+2. A NexLev tab opens: sign in there and choose **Allow**. (If your browser doesn't open the tab, the card shows
+   a link: **Open NexLev's sign-in page**.)
+3. The card says **Connected as** your NexLev account. You can close the NexLev tab.
+
+**Use NexLev for YouTube captions**:
+
+- **Only when YouTube blocks this app** (recommended): YouTube first; NexLev only when YouTube refuses.
+- **Always, before YouTube**: NexLev first; if NexLev can't help, the app carries on as before.
+- **Never**: NexLev stays connected but isn't used for captions.
+
+A transcript that came through NexLev says *YouTube captions (through NexLev)* on its card, with a note that it
+used one NexLev lookup.
+
+**The allowance.** Each video counts as one lookup from your NexLev allowance, the same one Claude uses when
+you use NexLev in Claude. Free NexLev accounts get 5 caption lookups a day (Lite 150, Pro 300), and NexLev also
+limits all its tools together per week. When the allowance is used up, the app carries on without NexLev, as it
+did before you connected it.
+
+**If NexLev stops accepting the sign-in** (for example after you change your NexLev password), the card says so
+and shows **Connect NexLev again**: press it and sign in on NexLev's page once more.
+
+**Disconnect**: **Settings → NexLev → Disconnect**. Social Toolkit forgets the sign-in; NexLev in Claude isn't
+affected. To connect again, press **Connect NexLev**.
+
+---
+
+## 6. What it can't do
 
 - **Private numbers.** Watch time, retention, impressions, click-through rate, revenue and audience
   demographics are only visible to the account owner inside YouTube Studio, TikTok Studio or Instagram
@@ -247,7 +336,7 @@ personal research, transcripts and backups.
 
 ---
 
-## 5. If something goes wrong
+## 7. If something goes wrong
 
 Most errors show a plain explanation and a suggestion right under them. When something isn't set up right, the
 button at the top right says what and **How to fix**. Common problems:
@@ -273,12 +362,21 @@ button at the top right says what and **How to fix**. Common problems:
 | The black window says "Unzip the whole folder first" | Right-click the zip file, choose **Extract All**, then open `Start-Windows.bat` inside the extracted folder. |
 | The browser didn't open | Open the address shown in the black window, e.g. `http://127.0.0.1:8765`. |
 | The header says *App stopped* | The black window was closed, or the computer went to sleep. Start the app again with the Start file, then reload the page. |
+| Claude says Social Toolkit isn't open | Start the app with the Start file and keep the black window open, then ask Claude again. |
+| **Add to Claude app** saved a file, but Claude didn't open | Open the Claude app once, then press **Add to Claude app** again. Or double-click `Social Toolkit.mcpb` (the card says where it is), or use **Other ways → Add it to Claude's settings file instead**. |
+| Claude doesn't show Social Toolkit after adding it to its settings file | Quit Claude completely and open it again: on Windows, right-click Claude's icon near the clock and choose **Quit**; on a Mac, press Cmd+Q in Claude. |
+| The Claude card or the NexLev card says to open the app again with the Start file | The part that connects to Claude (and NexLev) installs when the app starts. Close the black window and start the app again with the Start file. |
+| You moved the `social-toolkit` folder, and Claude can't start Social Toolkit any more | Press **Add to Claude app** again (and **Add** again under *Other ways*, if you used that), so Claude finds the new folder. |
+| Claude says it needs "Let Claude use paid services" | Turn it on in **Settings → Use Social Toolkit in Claude**, or switch Settings to free transcription on this computer (or *No AI* for descriptions). |
+| "The connection wasn't allowed on NexLev's page" | Press **Connect NexLev** again and choose **Allow** on NexLev's page. |
+| "NexLev ended your sign-in" | **Settings → NexLev → Connect NexLev** to sign in again. |
 
 Still stuck? Settings → *About this computer's setup* → **Copy details for support** copies the app's
 versions and the last lines of its log (no keys or passwords), ready to paste into a message to whoever
 is helping you.
 
-To start completely fresh, delete the `data` folder (this removes your settings, keys and saved login file).
+To start completely fresh, delete the `data` folder (this removes your settings, keys, saved login file and the
+NexLev connection).
 
 ---
 
@@ -317,6 +415,24 @@ To start completely fresh, delete the `data` folder (this removes your settings,
   summary and the list of people seen so far, and the AI answers in a fixed JSON format. A final request
   writes the overall summary. Sounds are tagged with the CED-mini AudioSet model (via onnxruntime) and the
   loudness of the audio.
+- Social Toolkit in Claude: `toolkit_mcp.py` is a small MCP server (stdio) that Claude starts with the app's own
+  Python (`.venv`) and absolute paths. It talks only to the open app at `127.0.0.1`, through the routes the page
+  uses, never reads `data/settings.json`, cookies or support details, and passes every text through the app's key
+  cleaning first. Its tools: status, transcripts (one, or several as jobs), check jobs, read a result in pages,
+  cancel, download, a channel's numbers, plan a description (free) and describe. The `mcp` package it needs is an
+  optional part that `run.py` installs (not in `requirements.txt`: on Windows it pulls in packages built for each
+  Python version, which may not exist yet for a brand-new Python). **Add to Claude app** writes a desktop
+  extension, `data/claude/Social Toolkit.mcpb`, and opens it. The settings-file way edits only
+  `mcpServers["social-toolkit"]` in `claude_desktop_config.json` (on Windows in
+  `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude` for the Microsoft Store version,
+  otherwise `%APPDATA%\Claude`; on a Mac in `~/Library/Application Support/Claude`), keeping the last 5 backups next
+  to it. Claude Code: `claude mcp add --scope user social-toolkit -- "<python>" "<toolkit_mcp.py>"`. Descriptions
+  Claude starts are counted per day in `data/claude_usage.json`.
+- NexLev: the app signs in to NexLev's MCP server the way Claude does (OAuth 2.1 with its own registration and
+  PKCE, a return address on `127.0.0.1`), keeps the sign-in in `data/nexlev.json` (readable only by your user
+  account), renews it before it runs out, and calls only NexLev's caption tool (`get_video_transcript`). The page
+  only learns whether NexLev is connected and as which account; support details never include that file.
 - Run the tests: `pip install -r requirements-dev.txt`, then `pytest`.
 - Your settings are in `data/settings.json`, a saved login file (if you upload one) in `data/cookies.txt`,
-  and AI models in `data/models`. Don't share the `data` folder: it contains your keys and login.
+  the NexLev sign-in (if you connect it) in `data/nexlev.json`, the file for Claude in `data/claude`, and AI models
+  in `data/models`. Don't share the `data` folder: it contains your keys and logins.

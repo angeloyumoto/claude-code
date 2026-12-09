@@ -48,8 +48,15 @@ def _file_handler() -> None:
 _SECRET_IN_TEXT = [
     (re.compile(r"((?:api[_-]?key|key|token|access_token|password|sig|signature)=)[^&\s'\"]+", re.I),
      r"\1[hidden]"),
-    (re.compile(r"(Bearer\s+)[\w.~+/=-]+", re.I), r"\1[hidden]"),
+    # Not a plain word after it: transcripts that pass through hide_keys say "the bearer of bad news"
+    (re.compile(r"(Bearer\s+)(?![A-Za-z]{1,15}(?:[\s,;:!?)\"']|\.(?:\s|$)|$))[\w.~+/=-]+", re.I), r"\1[hidden]"),
     (re.compile(r"(//)[^/@\s:]+:[^/@\s]+@"), r"\1[hidden]@"),  # user:password@ in a proxy address
+]
+# Keys of the services the app uses, by their look, wherever they are: Anthropic and OpenAI (sk-...), Groq (gsk_),
+# Google (AIza..., and the newer AQ. Gemini keys) and sign-in tokens (three dotted parts starting with eyJ)
+_KEY_SHAPES = [
+    (re.compile(r"\b(?:sk-[\w-]{20,}|gsk_\w{20,}|AIza[\w-]{30,}|AQ\.[\w.-]{20,}|"
+                r"eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})"), "[hidden]"),
 ]
 
 
@@ -57,19 +64,39 @@ def _home_folder() -> str:
     return os.path.expanduser("~")
 
 
+def _saved_secrets() -> list[str]:
+    try:
+        s = settings.load()
+        return [str(s.get(k) or "") for k in (*settings.SECRET_KEYS, "proxy")]
+    except Exception:  # noqa: BLE001 - a damaged settings file must not stop the logging
+        return []
+
+
+def hide_keys(text: str, saved: bool = True) -> str:
+    """The text without API keys and passwords: the ones saved in Settings, ones in web addresses (key=...,
+    token=..., Bearer ..., user:password@) and anything shaped like the key of a service the app uses.
+
+    Job errors go through this (the page shows them, and through the Claude app connection Claude reads them), and
+    so does every text toolkit_mcp.py hands to Claude, with saved=False: that program never reads Settings. Folder
+    paths are kept as they are: the page shows real folders. Never raises.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        for value in sorted(_saved_secrets() if saved else [], key=len, reverse=True):
+            if len(value) >= 6:
+                text = text.replace(value, "[hidden]")
+        for pattern, replacement in (*_SECRET_IN_TEXT, *_KEY_SHAPES):
+            text = pattern.sub(replacement, text)
+    except Exception:  # noqa: BLE001 - an error must still reach the page
+        pass
+    return text
+
+
 def redact(text: str) -> str:
     """The text without the keys and passwords saved in Settings, or ones in web addresses: the log may be sent
     to someone for help. The home folder becomes "~": on Windows and Mac its name is often the person's name."""
-    try:
-        s = settings.load()
-        saved = [str(s.get(k) or "") for k in (*settings.SECRET_KEYS, "proxy")]
-    except Exception:  # noqa: BLE001 - a damaged settings file must not stop the logging
-        saved = []
-    for value in sorted(saved, key=len, reverse=True):
-        if len(value) >= 6:
-            text = text.replace(value, "[hidden]")
-    for pattern, replacement in _SECRET_IN_TEXT:
-        text = pattern.sub(replacement, text)
+    text = hide_keys(text)
     home = _home_folder().rstrip("\\/")
     if len(home) > 3:  # not "~" (unknown), a drive or the root
         # As written, inside quotes (C:\\Users\\Ana in an error message) and with forward slashes
@@ -85,6 +112,18 @@ def exception(message: str) -> None:
         with _lock:
             _file_handler()
             _logger.error(text)
+    except Exception:  # noqa: BLE001 - a full or read-only disk
+        pass
+
+
+def note(message: str) -> None:
+    """Log one line for support (no traceback): something worth knowing that the page says in plainer words.
+    Never raises."""
+    try:
+        text = redact(str(message))
+        with _lock:
+            _file_handler()
+            _logger.info(text)
     except Exception:  # noqa: BLE001 - a full or read-only disk
         pass
 

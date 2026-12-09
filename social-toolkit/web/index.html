@@ -361,6 +361,88 @@
         </div>
       </div>
 
+      <div class="card setting" id="s-claude" role="region" aria-labelledby="s-claude-title">
+        <div class="card-head"><h2 id="s-claude-title">Use Social Toolkit in Claude</h2><span class="saved-note" aria-live="polite"></span></div>
+        <p>Ask Claude for transcripts, downloads and channel numbers right in a chat, while this app is open.</p>
+        <p>It works in the Claude desktop app and in Claude Code on this computer, not in claude.ai in a web browser or in the Claude phone app.</p>
+        <p class="warn-note" id="s-claude-install" hidden></p>
+        <p class="warn-note" id="s-claude-get" hidden>The Claude app isn't on this computer yet. <a href="https://claude.ai/download" target="_blank" rel="noopener noreferrer">Get the Claude app</a>, open it once, then press Add to Claude app.</p>
+        <div class="row">
+          <button type="button" class="btn primary" id="s-claude-add">Add to Claude app</button>
+          <button type="button" class="btn" id="s-claude-test">Test</button>
+        </div>
+        <div class="card-result" id="s-claude-result" aria-live="polite"></div>
+        <details class="other-ways" id="s-claude-other">
+          <summary>Other ways</summary>
+          <div class="way">
+            <h3>Add it to Claude's settings file instead</h3>
+            <p>Use this if Claude's install window doesn't open. Only Social Toolkit's part of the file changes, and a backup of the file is made first.</p>
+            <p class="small file-line" id="s-claude-file"></p>
+            <div class="row">
+              <button type="button" class="btn small" id="s-claude-config-add" aria-label="Add Social Toolkit to Claude's settings file">Add</button>
+              <button type="button" class="btn small" id="s-claude-config-remove" aria-label="Remove Social Toolkit from Claude's settings file">Remove</button>
+            </div>
+            <div class="card-result" id="s-claude-config-result" aria-live="polite"></div>
+          </div>
+          <div class="way">
+            <h3>Claude Code</h3>
+            <p>Run this line in a terminal (Command Prompt or PowerShell on Windows, Terminal on a Mac), then start Claude Code again.</p>
+            <div class="row command-row">
+              <textarea class="command" id="s-claude-command" rows="2" readonly spellcheck="false" aria-label="The line that adds Social Toolkit to Claude Code"></textarea>
+              <button type="button" class="btn small" id="s-claude-command-copy" aria-label="Copy the Claude Code line">Copy</button>
+            </div>
+          </div>
+        </details>
+        <div class="sub-option">
+          <label class="check"><input type="checkbox" id="s-claude-spend" aria-describedby="s-claude-spend-hint"> Let Claude use paid services</label>
+          <span class="muted small" id="s-claude-spend-hint">Describing videos with Claude, Gemini or OpenAI, and transcribing with Groq or OpenAI, are billed to your own accounts.</span>
+        </div>
+        <div class="row">
+          <label class="field" for="s-claude-per-day">Most videos Claude may describe a day</label>
+          <input type="number" id="s-claude-per-day" class="tiny" min="1" max="100" step="1" inputmode="numeric" aria-describedby="s-claude-left">
+          <span class="muted small" id="s-claude-left"></span>
+        </div>
+        <div class="examples" id="s-claude-try" hidden>
+          <h3>Try asking Claude:</h3>
+          <ul class="example-list" id="s-claude-examples"></ul>
+        </div>
+      </div>
+
+      <div class="card setting" id="s-nexlev" role="region" aria-labelledby="s-nexlev-title">
+        <div class="card-head"><h2 id="s-nexlev-title">NexLev</h2><span class="saved-note" aria-live="polite"></span></div>
+        <div class="nexlev-part" id="s-nexlev-off">
+          <p>Connect your NexLev account to get YouTube captions through NexLev when YouTube blocks this app. Each time counts toward your NexLev allowance, the same one Claude uses.</p>
+          <p class="warn-note" id="s-nexlev-install" hidden></p>
+          <div class="row">
+            <button type="button" class="btn primary" id="s-nexlev-connect">Connect NexLev</button>
+          </div>
+        </div>
+        <div class="nexlev-part" id="s-nexlev-on" hidden>
+          <div class="row">
+            <span class="connected-as" id="s-nexlev-account" tabindex="-1"></span>
+            <button type="button" class="btn small primary" id="s-nexlev-again" hidden>Connect NexLev again</button>
+            <button type="button" class="btn small" id="s-nexlev-disconnect">Disconnect</button>
+          </div>
+          <div class="confirm" id="s-nexlev-confirm" role="group" aria-labelledby="s-nexlev-confirm-text" hidden>
+            <p id="s-nexlev-confirm-text">Disconnect NexLev from Social Toolkit? This doesn't change NexLev in Claude.</p>
+            <div class="row">
+              <button type="button" class="btn small danger-text" id="s-nexlev-confirm-yes">Disconnect</button>
+              <button type="button" class="btn small" id="s-nexlev-confirm-no">Cancel</button>
+            </div>
+          </div>
+          <div class="choice">
+            <p class="choice-label" id="s-nexlev-captions-label">Use NexLev for YouTube captions</p>
+            <div class="radio-cards list stack" role="radiogroup" aria-labelledby="s-nexlev-captions-label">
+              <label><span class="t"><input type="radio" name="nexlev_captions" value="blocked">Only when YouTube blocks this app (recommended)</span></label>
+              <label><span class="t"><input type="radio" name="nexlev_captions" value="first">Always, before YouTube</span></label>
+              <label><span class="t"><input type="radio" name="nexlev_captions" value="off">Never</span></label>
+            </div>
+          </div>
+          <p class="small">Each time counts toward your NexLev allowance, the same one Claude uses. Free NexLev accounts get 5 a day.</p>
+        </div>
+        <div class="card-result" id="s-nexlev-state" aria-live="polite"></div>
+      </div>
+
       <div class="card setting" id="s-login">
         <div class="card-head"><h2>Use my browser login</h2><span class="saved-note" aria-live="polite"></span></div>
         <p>Instagram, Facebook, Reddit and some YouTube videos only work when you're logged in. The app can borrow the login from a browser on this computer. Nothing is sent anywhere except to that site.</p>

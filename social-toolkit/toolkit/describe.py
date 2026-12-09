@@ -28,9 +28,10 @@ import time
 import unicodedata
 from pathlib import Path
 
+import requests
 import yt_dlp
 
-from . import captions, ocr, python_rule, settings, sounds, transcripts, uploads, vision, whisper_engine
+from . import applog, captions, ocr, python_rule, settings, sounds, transcripts, uploads, vision, whisper_engine
 from . import frames as framelib
 from .downloader import file_entry, split_stream
 from .errors import ToolkitError, friendly
@@ -353,8 +354,12 @@ def _site_captions(job, ydl, url, link, entry, platform, lang, workdir) -> dict 
             "language": code.replace("-orig", ""), "sound_tags": captions.sound_tags(parsed)}
 
 
-def _transcribe(job, path: str, notes: list[str]) -> dict | None:
+def _transcribe(job, path: str, notes: list[str], what: str = "no captions") -> dict | None:
+    """What's said, by AI transcription. what: why it's needed ("no captions", "ai" when asked for, "file")."""
     try:
+        # A description Claude started may not spend money on Groq or OpenAI unless the user allows Claude to: the
+        # same rule as for its transcripts. The pictures are still described, without what's said.
+        transcripts.refuse_paid_for_claude(job, what)
         r = whisper_engine.transcribe(path, job=job, progress_range=(0.26, 0.42))
     except JobCancelled:
         raise
@@ -386,8 +391,14 @@ def _measure_sounds(job, path: str, duration: float | None, notes: list[str]) ->
             raise
         except Exception as exc:  # noqa: BLE001 - the pictures and words matter more
             tag = False
-            message, _ = friendly(exc)
-            notes.append(f"The sound recognizer couldn't be downloaded ({message}), so music and sound effects "
+            if isinstance(exc, ToolkitError):  # already in plain words
+                reason = str(exc).rstrip(".")
+                reason = reason[:1].lower() + reason[1:]
+            else:  # the download's own error names addresses and proxies: that goes to the log for support
+                applog.exception("The sound recognizer couldn't be downloaded")
+                reason = ("github.com, where it's kept, couldn't be reached"
+                          if isinstance(exc, requests.RequestException) else "it couldn't be saved on this computer")
+            notes.append(f"The sound recognizer couldn't be downloaded ({reason}), so music and sound effects "
                          "weren't identified. Silences and sudden loud sounds were still measured.")
     job.update(0.44, "Listening to the sound…")
     try:
@@ -1219,7 +1230,8 @@ def run(job) -> dict:
         if transcript is None:
             if info["has_audio"]:
                 job.update(0.26, "Transcribing what's said…")
-                transcript = _transcribe(job, video_path, notes)
+                transcript = _transcribe(job, video_path, notes,
+                                         "file" if upload_id else "ai" if force_ai else "no captions")
                 speech_status = "transcribed" if transcript is not None else "failed"
             else:
                 notes.append("The video has no sound.")
@@ -1362,6 +1374,8 @@ def run(job) -> dict:
         files["json"] = file_entry(str(folder / "description.json"), base)
         result["files"] = files
         result["folder"] = folder.resolve().relative_to(base.resolve()).as_posix()
+        # The full folder too: the download folder in Settings may change later, and the files stay where they are
+        result["folder_path"] = str(folder.resolve())
         (folder / "description.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         files["json"]["size"] = (folder / "description.json").stat().st_size
         if upload_id:

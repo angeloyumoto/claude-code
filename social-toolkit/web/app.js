@@ -467,6 +467,7 @@
       p.hidden = p.id !== 'tab-' + name;
     }
     localStorage.setItem('social-toolkit-tab', name);
+    if (name !== 'settings') stopNexlevPoll(); // the NexLev card closes: it asks again when Settings opens
     if (name === 'analytics' && lastAnalytics) requestAnimationFrame(() => redrawChart());
     return name === 'settings' ? loadSettings(keyFor) : Promise.resolve();
   }
@@ -481,14 +482,14 @@
   });
 
   /* Opens Settings at one card: scrolls to it, focuses the box named (or the card itself, when the box is hidden
-     behind a choice that isn't picked) and flashes the card. keyFor shows that AI's key box under its choice;
-     prepare runs once the form is filled (for example to pick Groq, so its key box shows). */
+     behind a choice that isn't picked) and flashes the card. focus may be a list: the first one shown is focused.
+     keyFor shows that AI's key box under its choice; prepare runs once the form is filled (for example to pick Groq,
+     so its key box shows). */
   async function goToSetting({ card = '#s-setup', focus = null, keyFor = null, prepare = null } = {}) {
     await showTab('settings', keyFor); // the form is filled first, so nothing moves after the scroll
     if (prepare) prepare();
     const box = $(card) || $('#s-setup');
-    let target = focus && $(focus);
-    if (target && target.closest('[hidden]')) target = null;
+    let target = [focus].flat().map(sel => sel && $(sel)).find(el => el && !el.closest('[hidden]')) || null;
     if (!target) { box.tabIndex = -1; target = box; }
     box.scrollIntoView({ block: 'start' }); // html's scroll-padding-top keeps it below the top bar
     // A box further down a tall card (in a narrow window) is brought into view with as little scrolling as possible,
@@ -1812,6 +1813,9 @@
     '#s-browser': () => ({ cookies_browser: $('#s-browser').value }),
     '#s-lang': () => ({ transcript_language: $('#s-lang').value }),
     '#s-proxy': () => ({ proxy: $('#s-proxy').value.trim() }),
+    '#s-claude-spend': () => ({ claude_can_spend: $('#s-claude-spend').checked }),
+    // A number (NaN, sent as null, when the box is empty), so the app says what it takes
+    '#s-claude-per-day': () => ({ claude_describe_per_day: $('#s-claude-per-day').valueAsNumber }),
   };
   for (const [sel, body] of Object.entries(AUTO_SAVE)) {
     const el = $(sel);
@@ -1831,12 +1835,15 @@
       fieldError(el);
       // The box shows what was kept (an empty model name means the usual one), unless typing went on meanwhile.
       if (typed && el.value.trim() === value) el.value = s[field] ?? '';
+      if (el.type === 'number' && el.valueAsNumber === value) el.value = s[field] ?? '';
       if (el.id === 's-ollama-url') loadOllamaModels();
+      if (el.id === 's-claude-per-day') loadClaudeSetup(); // "N left today" follows the new number
     } catch (err) {
       fieldError(el, err.message, stoppedSave(err, field, value));
-      // A menu or tick box goes back to what's saved (say Chrome on Windows); a text box keeps what was typed.
+      // A menu, tick box or number goes back to what's saved (say Chrome on Windows); a text box keeps what was typed.
       if (!typed && SETTINGS) {
-        if (el.type === 'checkbox') el.checked = SETTINGS[field] !== false;
+        // A tick box the app doesn't know yet (an older version) shows as it was made: Gemini's ticked, Claude's not
+        if (el.type === 'checkbox') el.checked = field in SETTINGS ? SETTINGS[field] !== false : el.defaultChecked;
         else el.value = SETTINGS[field] ?? '';
       }
       if (el.id === 's-browser') browserNotes();
@@ -2213,6 +2220,328 @@
     catch (err) { toast(err.message); }
   });
 
+  // ---- results in a card
+  /* What a button in a card did, right under it: a tick, an alert sign or nothing (while it works), then the lines
+     (a line: text, or text with elements such as a file path). kind '' empties it. */
+  function cardResult(el, kind, lines = []) {
+    el.className = 'card-result' + (kind ? ' ' + kind : '');
+    const mark = { ok: icon('check'), bad: icon('alert'), note: icon('info') }[kind] || null;
+    const line = parts => h('span', null, ...[parts].flat().filter(p => p != null && p !== false && p !== '')
+      .flatMap(p => (typeof p === 'string' ? fileSafe(p) : [p])));
+    replaceKids(el, kind ? [mark, h('div', { class: 'lines' }, lines.filter(Boolean).map(line))] : []);
+  }
+  const pathCode = path => h('code', { text: path });
+  // A button whose request is on its way stays focusable (a disabled button drops the keyboard focus) and ignores
+  // more clicks meanwhile.
+  async function busyButton(button, run) {
+    if (button.disabled || button.getAttribute('aria-disabled') === 'true') return;
+    button.setAttribute('aria-disabled', 'true');
+    try { await run(); } finally { button.removeAttribute('aria-disabled'); }
+  }
+
+  // ---- Use Social Toolkit in Claude
+  /* The card asks the app each time Settings opens: whether the Claude part is installed (it's one of the parts the
+     Start file installs), where the Claude app keeps its settings file, the line for Claude Code, the examples and
+     how many videos Claude may still describe today. Its buttons answer in the card. */
+  let CLAUDE_SETUP = null;
+  let claudeAsked = 0, claudeSeenMcp;
+  async function loadClaudeSetup() {
+    const ask = ++claudeAsked;
+    claudeSeenMcp = STATUS ? STATUS.mcp : undefined;
+    try {
+      const info = await api.get('/api/claude/setup');
+      if (ask === claudeAsked) CLAUDE_SETUP = info;
+    } catch (err) {
+      if (err.offline) setOnline(false);
+    }
+    if (ask === claudeAsked) {
+      drawClaude();
+      renderSetup(); // its "Claude app" line
+    }
+  }
+  // The card's own answer, or until it comes, the status (an older app version says neither: then it's left on).
+  const claudePartReady = () => (CLAUDE_SETUP ? CLAUDE_SETUP.ready !== false : !(STATUS && STATUS.mcp === false));
+  /* "Add to Claude app" opened Claude's install window for Social Toolkit in this folder. The app can't see Claude's
+     extensions, so the page remembers it (for these paths: a moved folder has to be added again). */
+  const CLAUDE_ADDED = 'social-toolkit-claude-added';
+  function claudeAdded() {
+    try {
+      const added = JSON.parse(localStorage.getItem(CLAUDE_ADDED) || 'null');
+      return !!(added && CLAUDE_SETUP && added.python === CLAUDE_SETUP.python && added.script === CLAUDE_SETUP.script);
+    } catch { return false; }
+  }
+  const CLAUDE_BUTTONS = ['#s-claude-add', '#s-claude-test', '#s-claude-config-add', '#s-claude-config-remove', '#s-claude-command-copy'];
+
+  function drawClaude() {
+    const info = CLAUDE_SETUP || {};
+    const ready = claudePartReady();
+    const install = $('#s-claude-install');
+    install.hidden = ready;
+    replaceKids(install, ready ? [] : fileSafe("The Claude app connection isn't installed yet. Close Social Toolkit (the black "
+      + `window) and open it again with ${startFile()} to finish installing this part.`));
+    for (const sel of CLAUDE_BUTTONS) $(sel).disabled = !ready;
+    // Only once the app has looked: "isn't on this computer" mustn't flash up while it's being asked
+    const desktop = info.desktop && typeof info.desktop === 'object' ? info.desktop : null;
+    $('#s-claude-get').hidden = !desktop || desktop.found !== false;
+    replaceKids($('#s-claude-file'), desktop && desktop.found && typeof desktop.config_file === 'string' && desktop.config_file
+      ? [`The ${desktop.where || 'Claude app'} reads this file: `, pathCode(desktop.config_file),
+        desktop.in_config && h('span', { class: 'in-file' }, icon('check'), 'Social Toolkit is in it.')]
+      : []);
+    const command = info.code && typeof info.code.command === 'string' ? info.code.command : '';
+    if ($('#s-claude-command').value !== command) $('#s-claude-command').value = command;
+    const examples = Array.isArray(info.examples) ? info.examples.filter(x => typeof x === 'string' && x) : [];
+    $('#s-claude-try').hidden = !examples.length;
+    // Each Copy button is described by its example, so a screen reader says which one it copies
+    replaceKids($('#s-claude-examples'), examples.map((text, i) => h('li', null,
+      h('span', { class: 'example-text', id: 's-claude-example-' + i, text }),
+      btn('Copy', () => copyText(text), 'btn small', 'copy', { 'aria-describedby': 's-claude-example-' + i }))));
+    const left = info.describes_left_today;
+    $('#s-claude-left').textContent = Number.isInteger(left) && left >= 0 ? `${nf.format(left)} left today` : '';
+  }
+
+  // "Add to Claude app", "Test" and the settings file's Add and Remove: what each did shows under its buttons.
+  async function claudeAction(button, where, waiting, request, lines) {
+    await busyButton(button, async () => {
+      cardResult(where, 'wait', [waiting]);
+      try {
+        const r = await request();
+        const kind = !r.ok ? 'bad' : r.opened === false ? 'note' : 'ok'; // saved, but Claude didn't open it
+        cardResult(where, kind, lines(r));
+      } catch (err) {
+        cardResult(where, 'bad', [err.message]);
+        if (err.offline) setOnline(false);
+      }
+    });
+    loadClaudeSetup(); // Claude may have been installed meanwhile, and the file now lists Social Toolkit (or not)
+  }
+  const said = r => [typeof r.message === 'string' && r.message ? r.message : 'Something went wrong.'];
+  $('#s-claude-add').addEventListener('click', e => claudeAction(e.currentTarget, $('#s-claude-result'),
+    'Making the file for Claude and opening it…', async () => {
+      const r = await api.post('/api/claude/bundle');
+      if (r && r.ok && r.opened === true && CLAUDE_SETUP) {
+        try { localStorage.setItem(CLAUDE_ADDED, JSON.stringify({ python: CLAUDE_SETUP.python, script: CLAUDE_SETUP.script })); } catch { /* private window */ }
+      }
+      return r;
+    }, said));
+  $('#s-claude-test').addEventListener('click', e => claudeAction(e.currentTarget, $('#s-claude-result'),
+    'Starting it the way Claude does… (up to 30 seconds)', () => api.post('/api/claude/test'), said));
+  for (const [sel, action] of [['#s-claude-config-add', 'add'], ['#s-claude-config-remove', 'remove']]) {
+    $(sel).addEventListener('click', e => claudeAction(e.currentTarget, $('#s-claude-config-result'),
+      action === 'add' ? 'Adding Social Toolkit to the file…' : 'Taking Social Toolkit out of the file…',
+      () => api.post('/api/claude/config', { action }),
+      r => [...said(r), typeof r.file === 'string' && r.file && ['File: ', pathCode(r.file)],
+        typeof r.backup === 'string' && r.backup && ['Backup of the file from before: ', pathCode(r.backup)]]));
+  }
+  $('#s-claude-command-copy').addEventListener('click', () => {
+    const line = $('#s-claude-command').value;
+    if (line) copyText(line);
+  });
+  $('#s-claude-command').addEventListener('focus', e => e.target.select()); // to copy it by hand
+
+  // ---- NexLev
+  /* Connecting signs in on NexLev's own page, in a new tab. The tab is opened inside the click (a browser blocks one
+     opened later) and sent to NexLev's page once the app has its address. Meanwhile the card asks how it went every
+     2 seconds: until NexLev is connected or the sign-in failed, for at most 10 minutes, and only while Settings is
+     open (it asks again when Settings opens). The page never sees the sign-in itself, only the account's name. */
+  const NEXLEV_POLL_MS = 2000, NEXLEV_POLL_LIMIT_MS = 10 * 60 * 1000;
+  let NEXLEV = null; // the last /api/nexlev/status: { connected, account, signing_in, needs_sign_in, error, captions }
+  let nexlevNote = null; // what the last button here did: { kind, lines }, until Settings opens again
+  let nexlevLink = null; // NexLev's sign-in page, when no tab could be opened for it
+  let nexlevLinkUsed = false; // and whether that link was opened
+  let nexlevTabClosed = false; // whether a tab was opened for it but closed before NexLev's page could load
+  let nexlevUntil = 0; // when to stop asking about the sign-in started here
+  let nexlevPoll = null; // while a sign-in runs: { until, timer, busy }
+  let nexlevAsked = 0;
+  const settingsShown = () => !$('#tab-settings').hidden;
+  const nexlevConnected = () => !!((STATUS && STATUS.nexlev) || NEXLEV || {}).connected;
+
+  async function loadNexlev() {
+    const ask = ++nexlevAsked;
+    let st;
+    try { st = await api.get('/api/nexlev/status'); } catch (err) { if (err.offline) setOnline(false); return; }
+    if (ask !== nexlevAsked || !st || typeof st !== 'object') return;
+    const was = nexlevSetupLine();
+    NEXLEV = st;
+    if (STATUS) STATUS.nexlev = { connected: !!st.connected, account: st.account ?? null }; // the same file: both agree
+    if (st.signing_in) { // connecting, or signing in again while connected
+      if (!nexlevPoll && settingsShown()) pollNexlev(nexlevUntil > Date.now() ? nexlevUntil : Date.now() + NEXLEV_POLL_LIMIT_MS);
+    } else {
+      stopNexlevPoll();
+      nexlevLink = null;
+    }
+    drawNexlev();
+    if (was !== nexlevSetupLine()) renderSetup();
+  }
+  // What "What's set up" says about NexLev comes from these: it is drawn again when one of them changes.
+  const nexlevSetupLine = () => [nexlevConnected(), ((STATUS && STATUS.nexlev) || {}).account, (NEXLEV || {}).error,
+    !!(NEXLEV || {}).needs_sign_in].join('|');
+  function pollNexlev(until) {
+    if (nexlevPoll) nexlevPoll.until = until;
+    else nexlevPoll = { until, timer: 0, busy: false };
+    nextNexlevCheck();
+  }
+  function nextNexlevCheck(ms = NEXLEV_POLL_MS) {
+    const poll = nexlevPoll;
+    if (!poll || poll.busy) return;
+    clearTimeout(poll.timer);
+    poll.timer = setTimeout(async () => {
+      if (nexlevPoll !== poll) return;
+      if (Date.now() >= poll.until) {
+        stopNexlevPoll();
+        nexlevNote = { kind: 'bad', lines: ['Stopped waiting for the NexLev sign-in. Press Connect NexLev to try again.'] };
+        drawNexlev();
+        return;
+      }
+      poll.busy = true;
+      try { await loadNexlev(); } finally { poll.busy = false; }
+      if (nexlevPoll === poll) nextNexlevCheck();
+    }, ms);
+  }
+  function stopNexlevPoll() {
+    if (nexlevPoll) clearTimeout(nexlevPoll.timer);
+    nexlevPoll = null;
+  }
+  // Back from NexLev's tab: ask at once
+  const nexlevBack = () => { if (nexlevPoll && !document.hidden) nextNexlevCheck(0); };
+  window.addEventListener('focus', nexlevBack);
+  document.addEventListener('visibilitychange', nexlevBack);
+
+  // Where the tab may be sent: a web page on https (NexLev's sign-in page), or the stand-in NexLev on this computer
+  // in the tests. Never a script (javascript:) or a page made up on the spot (data:).
+  function nexlevAddress(url) {
+    try {
+      const u = new URL(url);
+      return u.protocol === 'https:' || (u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname));
+    } catch { return false; }
+  }
+
+  function drawNexlev() {
+    const brief = (STATUS && STATUS.nexlev) || NEXLEV || {};
+    const connected = !!brief.connected;
+    const off = $('#s-nexlev-off'), on = $('#s-nexlev-on'), again = $('#s-nexlev-again');
+    const had = document.activeElement;
+    // NexLev turned the kept sign-in down when it was last asked: the way out is signing in again
+    const needs = connected && !!(NEXLEV && NEXLEV.needs_sign_in);
+    const signingIn = !!(nexlevPoll || (NEXLEV && NEXLEV.signing_in));
+    off.hidden = connected;
+    on.hidden = !connected;
+    again.hidden = !(connected && (needs || signingIn));
+    $('#s-nexlev-account').classList.toggle('needs', needs);
+    replaceKids($('#s-nexlev-account'), [icon(needs ? 'alert' : 'check'), h('span', { text: brief.account ? `Connected as ${brief.account}` : 'Connected' })]);
+    if (!connected) closeNexlevConfirm(false);
+    // The part that connects to NexLev comes with the Claude part (the Start file installs it)
+    const missing = !!(STATUS && STATUS.mcp === false);
+    $('#s-nexlev-install').hidden = !missing;
+    replaceKids($('#s-nexlev-install'), missing ? fileSafe('Connecting NexLev needs a part of Social Toolkit that isn\'t '
+      + `installed yet. Close Social Toolkit (the black window) and open it again with ${startFile()} to finish installing it.`) : []);
+    $('#s-nexlev-connect').disabled = missing;
+    again.disabled = missing;
+    // Under it: what the last button here did, the sign-in on its way, or why the last one failed
+    const state = $('#s-nexlev-state');
+    if (nexlevNote) cardResult(state, nexlevNote.kind, nexlevNote.lines);
+    else if (signingIn && nexlevLink) {
+      // No tab could be opened (a blocker, or it was closed at once): NexLev's page opens from this link instead.
+      // Once it's used, the card says what to do in that tab, and keeps the link for a tab closed too soon.
+      const link = h('a', { href: nexlevLink, target: '_blank', rel: 'noopener noreferrer' }, "Open NexLev's sign-in page", icon('external'));
+      link.addEventListener('click', () => setTimeout(() => { // after the browser opened it
+        const had = document.activeElement === link;
+        nexlevLinkUsed = true;
+        drawNexlev();
+        if (had && $('#s-nexlev-state a')) $('#s-nexlev-state a').focus(); // the new link keeps the keyboard
+      }));
+      cardResult(state, 'wait', nexlevLinkUsed ? ['Finish signing in in the NexLev tab…', link]
+        : [nexlevTabClosed ? 'The NexLev tab was closed.' : "Your browser didn't open a new tab for NexLev.", [link, ' and sign in there.']]);
+    } else if (signingIn) cardResult(state, 'wait', ['Finish signing in in the NexLev tab…']);
+    else if (NEXLEV && typeof NEXLEV.error === 'string' && NEXLEV.error) cardResult(state, 'bad', [NEXLEV.error]);
+    else cardResult(state, '');
+    // The button that had the keyboard is gone: the focus goes to what took its place
+    if (had && had !== document.body) {
+      if (connected && (off.contains(had) || (had === again && again.hidden))) $('#s-nexlev-account').focus();
+      else if (!connected && on.contains(had)) $('#s-nexlev-connect').focus();
+    }
+  }
+
+  // Connect NexLev, and Connect NexLev again (shown while connected, when NexLev turned the kept sign-in down)
+  let nexlevConnecting = false;
+  async function connectNexlev(e) {
+    const button = e.currentTarget;
+    if (nexlevConnecting || button.disabled) return;
+    nexlevConnecting = true;
+    button.setAttribute('aria-disabled', 'true');
+    let tab = null;
+    try { tab = window.open('', '_blank'); } catch { tab = null; }
+    if (tab) {
+      try {
+        tab.opener = null; // NexLev's page can't reach back into this one
+        tab.document.title = 'NexLev';
+        tab.document.documentElement.style.colorScheme = 'light dark';
+        tab.document.body.style.font = '15px/1.5 system-ui, sans-serif';
+        tab.document.body.style.margin = '32px';
+        tab.document.body.textContent = "Opening NexLev's sign-in page…";
+      } catch { /* the tab still works without the words */ }
+    }
+    nexlevNote = { kind: 'wait', lines: ["Opening NexLev's sign-in page…"] };
+    nexlevLink = null;
+    drawNexlev();
+    try {
+      const { url } = await api.post('/api/nexlev/connect');
+      if (!nexlevAddress(url)) throw new Error("NexLev's sign-in page has an address Social Toolkit doesn't trust. Try again later.");
+      if (tab && !tab.closed) tab.location.replace(url);
+      else { nexlevLink = url; nexlevLinkUsed = false; nexlevTabClosed = !!tab; } // no tab (or it was closed): a link to open it
+      nexlevNote = null;
+      nexlevUntil = Date.now() + NEXLEV_POLL_LIMIT_MS;
+      NEXLEV = { ...(NEXLEV || {}), signing_in: true, error: null };
+      if (settingsShown()) pollNexlev(nexlevUntil);
+    } catch (err) {
+      if (tab && !tab.closed) tab.close();
+      nexlevNote = { kind: 'bad', lines: [err.message] };
+      if (err.offline) setOnline(false);
+      else loadNexlev(); // the app keeps the same error, and What's set up says it too
+    } finally {
+      nexlevConnecting = false;
+      button.removeAttribute('aria-disabled');
+      drawNexlev();
+    }
+  }
+  $('#s-nexlev-connect').addEventListener('click', connectNexlev);
+  $('#s-nexlev-again').addEventListener('click', connectNexlev);
+
+  // Disconnect asks first, in the card.
+  function closeNexlevConfirm(refocus) {
+    const box = $('#s-nexlev-confirm');
+    if (box.hidden) return;
+    const had = box.contains(document.activeElement);
+    box.hidden = true;
+    $('#s-nexlev-disconnect').hidden = false;
+    if (refocus && had) $('#s-nexlev-disconnect').focus();
+  }
+  $('#s-nexlev-disconnect').addEventListener('click', () => {
+    $('#s-nexlev-confirm').hidden = false;
+    $('#s-nexlev-disconnect').hidden = true;
+    $('#s-nexlev-confirm-no').focus(); // the safe choice first
+  });
+  $('#s-nexlev-confirm-no').addEventListener('click', () => closeNexlevConfirm(true));
+  $('#s-nexlev-confirm').addEventListener('keydown', e => { if (e.key === 'Escape') closeNexlevConfirm(true); });
+  $('#s-nexlev-confirm-yes').addEventListener('click', e => busyButton(e.currentTarget, async () => {
+    try {
+      await api.post('/api/nexlev/disconnect');
+      stopNexlevPoll();
+      nexlevLink = null;
+      NEXLEV = { ...(NEXLEV || {}), connected: false, account: null, signing_in: false, needs_sign_in: false, error: null };
+      if (STATUS) STATUS.nexlev = { connected: false, account: null };
+      nexlevNote = { kind: 'ok', lines: ['NexLev is disconnected from Social Toolkit.'] };
+      drawNexlev(); // the focus goes to Connect NexLev
+      renderSetup();
+      loadStatus();
+    } catch (err) {
+      nexlevNote = { kind: 'bad', lines: [err.message] };
+      drawNexlev();
+      if (err.offline) setOnline(false);
+    }
+  }));
+  // "Use NexLev for YouTube captions" saves as it changes
+  saveChoice('nexlev_captions', 'nexlev_captions', () => {});
+
   // ---- filling the form
   function fillSettings(s) {
     SETTINGS = s;
@@ -2236,6 +2565,9 @@
     if (!$('#s-lang').options.length) for (const o of $('#t-lang').options) $('#s-lang').append(new Option(o.text, o.value));
     $('#s-lang').value = s.transcript_language || 'en';
     put('#s-proxy', s.proxy || '');
+    $('#s-claude-spend').checked = s.claude_can_spend === true;
+    $('#s-claude-per-day').value = s.claude_describe_per_day ?? '';
+    for (const r of $$('input[name="nexlev_captions"]')) r.checked = r.value === (s.nexlev_captions || 'blocked');
     engineRows();
     describeRows();
     statusViews();
@@ -2297,8 +2629,13 @@
   }
   async function loadSettings(keyFor = null) {
     keyRowFor = keyFor;
+    nexlevNote = null; // what a NexLev button did last time
     try { fillSettings(await fetchSettings()); } catch (err) { toast(err.message); }
     loadStatus();
+    loadClaudeSetup();
+    // Waited for: a button that sends the user to the NexLev card focuses what the card shows now (Connect NexLev
+    // again after NexLev turned the sign-in down while another tab was open)
+    await loadNexlev();
   }
 
   // ---- what's set up
@@ -2310,6 +2647,17 @@
     tAiNote();
     aiNote();
     providerLabels();
+    claudeNexlevViews();
+  }
+  /* The Claude and NexLev cards follow the status, and ask again when it changed what they show: the app was started
+     again with the Claude part installed, or NexLev was connected or disconnected in another window. */
+  function claudeNexlevViews() {
+    if (STATUS && settingsShown()) {
+      if (CLAUDE_SETUP && 'mcp' in STATUS && STATUS.mcp !== claudeSeenMcp) loadClaudeSetup();
+      if (STATUS.nexlev && NEXLEV && !!STATUS.nexlev.connected !== !!NEXLEV.connected) loadNexlev();
+    }
+    drawClaude();
+    drawNexlev();
   }
 
   // How to run the Start file again, in words: "close the black window, then double-click Start-Windows again".
@@ -2439,6 +2787,36 @@
     else if (s.youtube_api_key_set) rows.push(row('ok', YOUTUBE, 'YouTube key saved.', change(youtube)));
     else rows.push(row('opt', YOUTUBE, 'Optional: a free YouTube key makes channel stats exact and fast.', go('Add a key', youtube)));
 
+    // NexLev and the Claude app (an older app version doesn't say: then there are no rows for them)
+    if (STATUS.nexlev && typeof STATUS.nexlev === 'object') {
+      const NEXLEV_ROW = 'NexLev';
+      const connect = go('Set up NexLev', { card: '#s-nexlev', focus: '#s-nexlev-connect' });
+      const failed = typeof NEXLEV === 'object' && NEXLEV && typeof NEXLEV.error === 'string' && NEXLEV.error;
+      const needs = typeof NEXLEV === 'object' && NEXLEV && NEXLEV.needs_sign_in;
+      if (STATUS.nexlev.connected && needs) {
+        const who = STATUS.nexlev.account ? `Connected as ${STATUS.nexlev.account}, but` : 'Connected, but';
+        rows.push(row('warn', NEXLEV_ROW, `${who} NexLev didn't accept the sign-in the last time it was asked for captions. Sign in again to keep using it.`,
+          go('Sign in again', { card: '#s-nexlev', focus: '#s-nexlev-again' })));
+      } else if (STATUS.nexlev.connected) {
+        const who = STATUS.nexlev.account ? `Connected as ${STATUS.nexlev.account}.` : 'Connected.';
+        const use = { first: 'Gets YouTube captions first, before YouTube is asked.', off: 'Not used for YouTube captions (Never is picked).' };
+        rows.push(row('ok', NEXLEV_ROW, `${who} ${use[s.nexlev_captions] || 'Gets YouTube captions when YouTube blocks this app.'}`,
+          change({ card: '#s-nexlev', focus: 'input[name="nexlev_captions"]:checked' })));
+      } else if (STATUS.mcp === false) {
+        rows.push(row('info', NEXLEV_ROW, `Not connected. Connecting needs a part that isn't installed yet: to install it, ${startAgain()}.`));
+      } else if (failed) rows.push(row('warn', NEXLEV_ROW, `Not connected. ${failed}`, connect));
+      else rows.push(row('opt', NEXLEV_ROW, 'Not connected. Optional: gets YouTube captions through your NexLev account when YouTube blocks this app.', connect));
+    }
+    if ('mcp' in STATUS) {
+      const CLAUDE_APP = 'Claude app';
+      const card = { card: '#s-claude', focus: '#s-claude-add' };
+      const inFile = typeof CLAUDE_SETUP === 'object' && CLAUDE_SETUP && CLAUDE_SETUP.desktop && CLAUDE_SETUP.desktop.in_config;
+      if (!claudePartReady()) rows.push(row('info', CLAUDE_APP, `Needs a restart to finish installing: ${startAgain()}.`));
+      else if (inFile) rows.push(row('ok', CLAUDE_APP, "Added to the Claude app's settings file. Ask Claude in a chat while this app is open.", change(card)));
+      else if (claudeAdded()) rows.push(row('ok', CLAUDE_APP, 'Added with Add to Claude app. Ask Claude in a chat while this app is open.', change(card)));
+      else rows.push(row('opt', CLAUDE_APP, 'Ready to add. Then you can ask Claude for transcripts, downloads and channel numbers in a chat.', go('Add to Claude', card)));
+    }
+
     // Not a problem: Describe video works without them.
     const noOcr = STATUS.ocr === false, noSounds = STATUS.sounds === false;
     if (noOcr || noSounds) {
@@ -2473,7 +2851,9 @@
       'sounds' in STATUS ? row('Sound labels (Describe video)', STATUS.sounds, STATUS.sounds ? 'Installed'
         : tooNew() ? `Not installed: ${notYet.replace("it doesn't", "they don't")}.` : `Not installed: to install them, ${startAgain()}`) : [],
       STATUS.local_ai ? row('AI model', STATUS.model_cached ? true : null, STATUS.model_cached ? 'Downloaded' : 'Downloads automatically the first time it is needed') : [],
-      row('Claude connector', STATUS.claude_connector, STATUS.claude_connector ? 'Installed' : `Missing: to describe videos with Claude, ${startAgain()}`),
+      row('Claude connector (Describe video)', STATUS.claude_connector, STATUS.claude_connector ? 'Installed' : `Missing: to describe videos with Claude, ${startAgain()}`),
+      'mcp' in STATUS ? row('Claude app connection', STATUS.mcp, STATUS.mcp ? 'Installed'
+        : `Not installed: to use Social Toolkit in the Claude app (and to connect NexLev), ${startAgain()}`) : [],
       row('Python', null, STATUS.python),
     ].flat());
   }
@@ -2486,6 +2866,11 @@
     const t = texts.filter(x => typeof x === 'string').join(' ').replace(/System Settings/g, '')
       .replace(/\w\.(com|ai|org)\S*\s+\(Settings > [^)]*\)/g, '');
     if (!/\bSettings\b/.test(t)) return null;
+    // Before the AIs: "Let Claude use paid services" names Claude, Ollama and "on this computer" too
+    if (/Settings > NexLev|Connect NexLev/.test(t)) return { card: '#s-nexlev', focus: ['#s-nexlev-again', '#s-nexlev-connect'] };
+    if (/Let Claude use paid services|Most videos Claude may describe a day|Use Social Toolkit in Claude/.test(t)) {
+      return { card: '#s-claude', focus: /describe a day/.test(t) ? '#s-claude-per-day' : '#s-claude-spend' };
+    }
     if (/proxy/i.test(t)) return { card: '#s-advanced', focus: '#s-proxy' };
     if (/download folder|another one in Settings/i.test(t)) return { card: '#s-folder', focus: '#s-download-dir' };
     if (/YouTube API key|YouTube key/i.test(t)) return { card: '#s-youtube', focus: '#s-youtube-key' };
