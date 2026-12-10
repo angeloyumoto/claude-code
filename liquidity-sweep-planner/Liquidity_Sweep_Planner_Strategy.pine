@@ -174,7 +174,7 @@ scoreAp     = input.int(5, "", minval = 2, maxval = 10, inline = "gm", group = G
 entryGaps   = input.string("Chart + 3m / 5m map", "Entry zones from", options = ["Chart + 3m / 5m map", "Chart timeframe only"], group = G7, tooltip = "1m: 3m/5m map gaps since the sweep count too; IFVG: chart TF")
 useBreaker  = input.bool(true, "Breaker block entries", group = G7)
 showBreaker = input.bool(true, "Draw breaker blocks", group = G7, tooltip = "Last old-way close at broken swing; FVG overlap = Unicorn")
-useOte      = input.bool(true, "OTE entries (62–79 % retrace of the displacement leg)", group = G7, tooltip = "Entry 70.5%, stop = sweep wick, 79% must hold. 1 per sweep")
+useOte      = input.bool(false, "OTE entries (62–79 % retrace of the displacement leg)", group = G7, tooltip = "Entry 70.5%, stop = sweep wick, 79% must hold. 1 per sweep")
 showPlan    = input.string("Position boxes", "Draw the plan", options = ["Position boxes", "Lines", "Off"], group = G7, tooltip = "Off: no plan drawing; alerts still fire")
 entryRefIn  = input.string("50%", "FVG entry reference", options = ["Near Edge", "50%", "Far Edge", "Confirmation Close"], group = G7, tooltip = "50% = CE · Confirmation Close: live at the current close")
 stopRefIn   = input.string("Structure (sweep wick → pivot → gap)", "Stop reference (FVG models)", options = ["Structure (sweep wick → pivot → gap)", "FVG far edge", "Trade Idea High/Low", "Latest High/Low", "Internal High/Low", "ATR Stop"], group = G7, tooltip = "Structure: sweep wick ≤ Max stop, else pivot, else far edge")
@@ -237,6 +237,13 @@ edgePosIn   = input.string("Bottom Left", "", options = ["Bottom Left", "Bottom 
 shadowMode  = input.string("Same grade or better", "Shadow ideas (filtered setups)", options = ["Same grade or better", "All grades", "Off"], group = G7, tooltip = "Refused setups tracked: no plan, no alert, faint outcome tag")
 markKeep    = input.int(80, "Keep idea tags · for (days)", minval = 1, maxval = 150, inline = "mk2", group = G7)
 markDays    = input.int(3, "", minval = 1, maxval = 30, inline = "mk2", group = G7, tooltip = "Grade · ✓ TP1 / ✗ stop / ○ expired; pruned by count or age")
+// ⑩ Backtest inputs (strategy build only), right after the inputs the first backtest build had, so the indicator's later inputs
+// come after them and a saved tester chart keeps 'Contracts per trade' in place
+const string GBT = "⑩ Backtest"
+btQty       = input.float(3, "Contracts per trade", minval = 0.01, step = 1, group = GBT, tooltip = "Order size of every backtest trade. It replaces the order size of the Properties tab.")
+btExit      = input.string("Scale out at each target", "Exits", options = ["Scale out at each target", "All at TP1", "All at the last target"], group = GBT, tooltip = "Scale out: thirds / halves in whole contracts · All at TP1: win rate ≈ TP1 hit rate (a timed-out plan closes at market)")
+// added after every older input so a saved chart keeps its settings (TradingView matches inputs by their order)
+vpLedOn     = input.bool(false, "VP-led entries (VP Hold / VP Retest)", group = G7, tooltip = "Off: VP levels stay as context, grade points and targets")
 
 // Alerts: the NEW IDEA alert() fires whenever a plan is saved; it does not depend on any checkbox
 // (so a stale setting can never silence them).
@@ -2378,7 +2385,7 @@ if confirmed and st.swDir != 2 and dirNow != 0
                 structStop := d == 1 ? math.min(structStop, loC) : math.max(structStop, hiC)
             family := model != "FVG Retest" or not r5Vp ? "Liquidity Inversion" : st.vpKind == "Rotation" ? "Value Rotation" : "Value Continuation"
     // VP-led models (Value Rotation)
-    if model == "" and st.vpModel != "" and st.vpModelBar == bar_index and r5Vp
+    if model == "" and st.vpModel != "" and st.vpModelBar == bar_index and r5Vp and vpLedOn
         model := st.vpModel
         led := "VP-led"
         family := "Value Rotation"
@@ -2386,6 +2393,10 @@ if confirmed and st.swDir != 2 and dirNow != 0
         entry := close        // VP-led ideas are live at this close: the level itself is a price that has already traded
         structStop := d * math.min(d * st.vpModelExt, d * L0)     // the lower (long) / higher (short) of the extreme and the level
         liveNow := true
+    // VP-led entries off: the VP model is dropped where a refused VP-led idea used to drop it (a save slot, no pending plan), so the hold count restarts as before
+    if model == "" and st.vpModel != "" and st.vpModelBar == bar_index and r5Vp and not vpLedOn and saveSlot and st.plState != 1
+        st.vpModel := ""
+        st.holdCount := 0
     r5VpLed = led == "VP-led"
     // the buffered structural stop (read only where model != "" and the entry is set)
     buf = math.max(slBufTicks * tick, math.max(slBufAtr * atr, slBufLegPct / 100 * nz(leg, 0)))
@@ -2823,7 +2834,7 @@ if barstate.islast
         pndTxt = confirmFill ? "PENDING · " + side + (st.plTouched ? " · tapped, GO needs " : " · tap the zone, then ") + f_closesTxt(confirmBars - st.plConfirmN) : "GO · limit " + r6At + " · wait for the fill"
         noWhy = pvFresh and st.pvBlock != "" and st.pvDir == dirNow and not st.pvSlot ? st.pvBlock : r6Two or dirNow == 0 ? "" : slotWhy
         r6Leg = math.abs(st.legExt - st.swExt)
-        scanTxt = noWhy != "" ? "NO · " + noWhy : "WAIT · " + (r6Two ? "two-sided sweep, let it resolve" : dirNow == 0 ? "no liquidity sweep or value context yet" : r6Same and not st.reactOK ? (beyondN > 0 ? "closed back beyond the swept level" : "sweep in, no displacement / reversal yet") : r6Same and needMss and not st.mssOK ? "no structure shift (CISD / MSS) yet" : r6Same and r6Leg < legMinAtr * atr ? "leg " + str.tostring(r6Leg / atr, "#.#") + " < " + str.tostring(legMinAtr) + " ATR" : st.vpDir == dirNow and not r6Same ? (st.vpKind == "Rotation" ? "value context, no retest / hold yet" : "value breakout, needs an FVG retest") : "no zone retest yet")
+        scanTxt = noWhy != "" ? "NO · " + noWhy : "WAIT · " + (r6Two ? "two-sided sweep, let it resolve" : dirNow == 0 ? "no liquidity sweep or value context yet" : r6Same and not st.reactOK ? (beyondN > 0 ? "closed back beyond the swept level" : "sweep in, no displacement / reversal yet") : r6Same and needMss and not st.mssOK ? "no structure shift (CISD / MSS) yet" : r6Same and r6Leg < legMinAtr * atr ? "leg " + str.tostring(r6Leg / atr, "#.#") + " < " + str.tostring(legMinAtr) + " ATR" : st.vpDir == dirNow and not r6Same ? (st.vpKind != "Rotation" ? "value breakout, needs an FVG retest" : vpLedOn ? "value context, no retest / hold yet" : "value context, needs an FVG retest") : "no zone retest yet")
         decTxt = r6Act ? livTxt : r6Pend ? pndTxt : resultFresh and bar_index - st.plEndBar <= 1 ? "END · " + st.lastResult : scanTxt
         decCol = r6Act or str.startswith(decTxt, "GO") ? okCol : str.startswith(decTxt, "NO") ? bearCol : warnCol
         decTip = pvFresh ? "Last complete setup · " + st.pvModel + " · " + st.pvLed + "\n" + st.pvGates + "\n" + st.pvPts : "No complete setup yet"
@@ -2905,16 +2916,20 @@ if newPlan or planGo or planEv != ""
 // Enters at the close of the bar on which a plan becomes ACTIVE (the indicator books its entry at that same
 // close), scales out at the targets with the plan's own stop (the Breakeven setting of the plan moves it to
 // the entry after TP1), and flattens when the plan ends or another plan takes its place (a runner handed
-// over to a setup that is live at once re-enters on the next bar's close).
-const string GBT = "⑩ Backtest"
-btQty       = input.float(3, "Contracts per trade", minval = 0.01, step = 1, group = GBT, tooltip = "Order size of every backtest trade. It replaces the order size of the Properties tab.")
-btSplit     = input.bool(true, "Scale out at each target", group = GBT, tooltip = "Whole contracts: a third each with three targets, half each with two; the last takes the rest. Off: one exit.")
+// over to a setup that is live at once re-enters on the next bar's close). 'All at TP1' exits everything at TP1,
+// so the tester's win rate comes close to the TP1 hit rate the panel shows (the tester also counts a plan closed
+// at its time-out, and fills on the raw high / low); 'All at the last target' is one exit at the farthest one.
+// (The ⑩ Backtest inputs are declared after the markDays input, see there.)
+btSplit = btExit == "Scale out at each target"
 var int btPlanBar = na
 // a plan that has just become ACTIVE while the tester is flat: enter at this close
 btNew = confirmed and st.plState == 2 and strategy.position_size == 0 and (na(btPlanBar) or btPlanBar != st.plBar)
 btPlanBar := btNew ? st.plBar : btPlanBar
 if btNew
-    strategy.entry("LSP", st.plDir == 1 ? strategy.long : strategy.short, qty = btQty, comment = st.plGrade + " " + st.plModel)
+    // the trade list carries what R needs: grade · model · sweep (ext / int) · the plan's risk in points (entry → original stop,
+    // so a late entry after the stop moved to breakeven still shows it) · TP1 in R
+    btRisk = st.plR
+    strategy.entry("LSP", st.plDir == 1 ? strategy.long : strategy.short, qty = btQty, comment = st.plGrade + " " + st.plModel + (nz(st.plCat) >= 10 ? " ext " : " int ") + str.tostring(btRisk, "#.##") + "pt TP1 " + str.tostring(math.abs(array.get(st.plTps, 0) - st.plEntry) / btRisk, "#.##") + "R")
 // the exits are sent on the entry bar and again on every bar in the position, so they follow the plan's stop; none while the tester is flat
 if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or strategy.position_size != 0)
     slNow = st.plSl
@@ -2927,6 +2942,6 @@ if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or strateg
         strategy.exit("TP1", "LSP", qty = btPart, limit = array.get(st.plTps, 0), stop = slNow)
     if btSplit and nT == 3 and btPart > 0 and (btNew or strategy.position_size * st.plDir > btQty - 2 * btPart)
         strategy.exit("TP2", "LSP", qty = btPart, limit = array.get(st.plTps, 1), stop = slNow)
-    strategy.exit("TP last", "LSP", limit = array.get(st.plTps, nT - 1), stop = slNow)
+    strategy.exit("TP last", "LSP", limit = array.get(st.plTps, btExit == "All at TP1" ? 0 : nT - 1), stop = slNow)
 if confirmed and strategy.position_size != 0 and (st.plState != 2 or btPlanBar != st.plBar)
     strategy.close("LSP", comment = "plan ended")
