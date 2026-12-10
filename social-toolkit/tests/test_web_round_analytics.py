@@ -162,8 +162,13 @@ def test_every_hand_over_goes_one_way():
         const showTab = name => calls.push(['tab', name]);
         const addToDescribe = (urls, options) => calls.push(['describe', urls, options]);
         const analyzeLink = url => calls.push(['analytics', url]);
-        const startTranscripts = async (urls, uploads, facts) => { calls.push(['transcripts', urls, uploads, facts]); return true; };
-        const startDownloads = async urls => { calls.push(['download', urls]); return urls.length < 3; };
+        // keys: the form's button, which gets the keyboard if the app says no (see formError)
+        const startTranscripts = async (urls, uploads, facts, keys) => { calls.push(['transcripts', urls, uploads, facts, keys.tag]); return true; };
+        const startDownloads = async (urls, keys) => {
+          calls.push(['download', urls, keys.tag]);
+          if (urls.length >= 3) { keys.focus(); return false; }  // the app said no: formError puts the keyboard there
+          return true;
+        };
         const showNew = card => calls.push(['show', card.tag]);
         """, js_function("sendLinks"), """
         async function main(cases) {
@@ -190,15 +195,16 @@ def test_every_hand_over_goes_one_way():
         ["analytics", ["https://www.tiktok.com/@nature.facts", b]],
     ])
     # The button pressed is in a hidden tab then: the first new card is shown, with the keyboard on it
-    assert got[0] == {"calls": [["tab", "transcripts"], ["transcripts", [a, b], [], facts],
+    t_button, d_button = '#transcript-form button[type="submit"]', '#download-form button[type="submit"]'
+    assert got[0] == {"calls": [["tab", "transcripts"], ["transcripts", [a, b], [], facts, t_button],
                                 ["show", "#t-results > .card"]], "toasts": []}
-    assert got[1] == {"calls": [["tab", "download"], ["download", [b]], ["show", "#d-results > .card"]],
+    assert got[1] == {"calls": [["tab", "download"], ["download", [b], d_button], ["show", "#d-results > .card"]],
                       "toasts": []}
     assert got[2] == {"calls": [], "toasts": ["Select up to 50 posts at a time (you selected 51)."]}
-    assert got[3]["calls"][-2:] == [["transcripts", many[:50], [], None], ["show", "#t-results > .card"]]
+    assert got[3]["calls"][-2:] == [["transcripts", many[:50], [], None, t_button], ["show", "#t-results > .card"]]
     assert got[4] == {"calls": [], "toasts": ["Tick at least one post first"]}
     # Not started (the form's red line says why): the keyboard goes to the form's button, next to that line
-    assert got[5]["calls"] == [["tab", "download"], ["download", many[:3]], ["keyboard", '#download-form button[type="submit"]']]
+    assert got[5]["calls"] == [["tab", "download"], ["download", many[:3], d_button], ["keyboard", d_button]]
     assert got[6]["calls"] == [["describe", many, {"lengths": {a: 60}, "skipped": 2}]]  # Describe says its own limit
     assert got[7]["calls"] == [["analytics", "https://www.tiktok.com/@nature.facts"]]
 
@@ -214,7 +220,10 @@ def test_a_hand_over_puts_the_keyboard_on_the_new_card():
         El.prototype.getBoundingClientRect = function () { return { top: cardEnds - 150 - window.scrollY, bottom: cardEnds - window.scrollY }; };
         const showTab = () => {}, addToDescribe = () => {}, analyticsSite = () => {};
         let starts = true;
-        const startTranscripts = async () => starts, startDownloads = async () => starts, startAnalysis = async () => starts;
+        // The app said no: formError puts the keyboard on the button it's given (the form's main one)
+        const said = keys => { if (!starts) keys.focus(); return starts; };
+        const startTranscripts = async (urls, uploads, facts, keys) => said(keys), startDownloads = async (urls, keys) => said(keys);
+        const startAnalysis = async (url, keys) => said(keys);
         """, js_function("scrollPage"), js_function("sendLinks"), js_function("analyzeLink"), """
         async function main() {
           const out = [];
@@ -285,11 +294,12 @@ def test_transcripts_and_downloads_start_with_their_tabs_options_and_keep_the_bo
         assert f"await startJobs({{ type: '{kind}', urls" in code  # counted in the title while they run
         # A refusal is said under the tab's form (a hand-over that fails too), and a start that works clears it
         assert f"formError('{form}');\n      return true;" in code
-        assert f"catch (err) {{ formError('{form}', err.message); return false; }}" in code
+        assert f"catch (err) {{ formError('{form}', err.message, {{ keys }}); return false; }}" in code
     js = read("app.js")
-    # The forms empty their box only once the jobs were made
-    assert "if (await pressed('t', () => startTranscripts(text, files.map(f => f.id)))) {\n      $('#t-urls').value = '';" in js
-    assert "if (await pressed('d', () => startDownloads(text))) $('#d-urls').value = '';" in js
+    # The forms take what started out of their box only once the jobs were made
+    assert ("if (!await startTranscripts(text, files.map(f => f.id))) return false;\n      takeOut($('#t-urls'), text);\n"
+            "      tUploader.clear(upTo);") in js
+    assert "if (!await startDownloads(text)) return false;\n      takeOut($('#d-urls'), text);" in js
     # What Analytics knew goes with each card, and is kept for a reload
     transcripts = js_function("startTranscripts")
     assert "const known = (facts && facts[normalizeLink(job.url)]) || null;" in transcripts
@@ -304,12 +314,15 @@ def describe_code() -> str:
                      js_function("youtubeId"), js_const_block("PLATFORMS"), js_function("platformOf"),
                      js_function("videoKey"), """
     let waitingFiles = 0;
-    const window = {};
+    const window = { innerHeight: 800, scrollY: 0 };
     const vUploader = { count: () => waitingFiles };
     const tabs = [], lines = [];
     const showTab = name => tabs.push(name);
     const formError = (...said) => lines.push(said);
-    """, js_function("scrollPage"), js_function("addToDescribe"), """
+    // A laptop's window: the form fits in it, with its button, over the message at the bottom
+    El.prototype.getBoundingClientRect = function () { return { top: 100, bottom: 600, left: 0, right: 900 }; };
+    const getComputedStyle = () => ({ scrollPaddingTop: '76px', bottom: '24px' });
+    """, js_function("scrollPage"), js_function("addToDescribe"), js_function("showStart"), """
     function main(cases) {
       return cases.map(([box, files, urls, options]) => {
         for (const k of Object.keys(PAGE)) delete PAGE[k];

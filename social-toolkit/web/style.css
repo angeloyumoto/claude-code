@@ -116,12 +116,23 @@ h3 { font-size: 15px; font-weight: 650; }
 }
 .tabs button[aria-selected="true"] > svg { color: var(--accent); }
 @media (prefers-color-scheme: dark) { .tabs button[aria-selected="true"] { background: var(--surface-3); } }
-/* How many results came in on a tab while another one was shown: on the tab's corner, so the tab keeps its size */
+/* How many results came in on a tab while another one was shown: on the tab's top corner, so the tab keeps its size,
+   inside the grey row of tabs and off the next tab */
 .tab-badge {
-  position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+  position: absolute; top: -2px; right: 0; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
   background: var(--accent-strong); color: #fff; box-shadow: 0 0 0 2px var(--surface-2);
   font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums;
   pointer-events: none;
+}
+/* A wide window, where each tab is as wide as its name: a smaller badge, and the name moves over to the left to make
+   room for it, so the badge doesn't cover its last letters (the tab keeps its size: what goes from one side of the
+   name goes to the other) */
+@media (min-width: 1051px) {
+  .tab-badge { min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; line-height: 16px; }
+  .tabs button:has(> .tab-badge:not([hidden])) { padding-left: 10px; padding-right: 18px; }
+}
+@media (min-width: 1051px) and (max-width: 1320px) {
+  .tabs button:has(> .tab-badge:not([hidden])) { padding-left: 4px; padding-right: 18px; }
 }
 /* The header's status button: "Ready", or an amber pill that says what's wrong with an underlined "How to fix", or
    "App stopped" in red. A shorter label in a narrower window (see the 1265 px rule below). */
@@ -177,6 +188,9 @@ textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); ou
 ::placeholder { color: var(--placeholder); opacity: 1; }
 /* The name over a form's main box ("Links") */
 .field-label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 600; color: var(--text); }
+/* A box with its name over it, brought into sight (after a press with nothing in it): its name shows too, not under
+   the top bar */
+.field-label + textarea { scroll-margin-top: 30px; }
 input[type="text"], input[type="password"], input[type="url"] { width: 100%; }
 input.short, .setting .row > input.short { width: 180px; flex: 0 1 180px; min-width: 120px; }
 select { padding-right: 28px; max-width: 100%; }

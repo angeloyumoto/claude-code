@@ -214,24 +214,30 @@
   });
 
   /* Every scroll the page makes goes through here: smooth, unless the computer asks for less motion (then it jumps).
-     target: an element, or 'top' for the top of the page. smooth: false for a jump that is never animated. */
+     target: an element, 'top' for the top of the page, or how far down the page to go (in px). smooth: false for a
+     jump that is never animated. */
   function scrollPage(target, { block = 'start', smooth = true } = {}) {
     const less = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     const behavior = smooth && !less ? 'smooth' : 'auto';
     if (target === 'top') window.scrollTo({ top: 0, behavior });
+    else if (typeof target === 'number') window.scrollTo({ top: Math.max(0, target), behavior });
     else target.scrollIntoView({ block, behavior });
   }
 
   /* Why a press of a form's main button (or Ctrl+Enter) started nothing: in red under the button, with an alert icon,
      read out by screen readers at once, and brought into sight (see inSight). While it shows, the form's main box is
-     marked as wrong for screen readers and described by it. It stays until the form is changed (typed in, an option
-     picked, a file chosen or removed, links added from Analytics) or the next start from it works. prefix: t, v, d or
-     a (Transcripts, Describe video, Download, Analytics). No message: the line goes. empty: the press found nothing to
-     start, so the box may get the keyboard. */
+     marked as wrong for screen readers and described by it (tie: false when nothing is wrong in the box, as when the
+     line only says to wait for the files). It stays until the form is changed (typed in, an option picked, a file
+     chosen or removed, links added from Analytics) or the next start from it works. prefix: t, v, d or a
+     (Transcripts, Describe video, Download, Analytics). No message: the line goes. empty: the press found nothing to
+     start, so the box may get the keyboard. keys: the button that gets the keyboard (after a hand-over from
+     Analytics that the app said no to, the form's main button, next to the line). */
   const FORMS = { t: '#transcript-form', v: '#describe-form', d: '#download-form', a: '#analytics-form' };
   const BOXES = { t: '#t-urls', v: '#v-urls', d: '#d-urls', a: '#a-url' };
-  const WAIT_FOR_UPLOADS = 'Wait for the files to finish uploading';
-  function formError(prefix, msg = '', { empty = false } = {}) {
+  const WAIT_FOR_UPLOADS = ['Wait for the file to finish uploading', 'Wait for the files to finish uploading'];
+  // A press while files are still uploading: "the file" when only one is still on its way
+  const waitForUploads = uploader => WAIT_FOR_UPLOADS[uploader.left() === 1 ? 0 : 1];
+  function formError(prefix, msg = '', { empty = false, tie = true, keys = null } = {}) {
     const line = $(`#${prefix}-error`), box = $(BOXES[prefix]);
     if (!line) return;
     if (!msg) {
@@ -241,8 +247,8 @@
       return;
     }
     line.replaceChildren(icon('alert'), h('span', null, ...fileSafe(String(msg)))); // "Start-Windows" on one line
-    tieToLine(box, line, true);
-    inSight(line, empty ? box : null);
+    tieToLine(box, line, tie);
+    inSight(line, empty ? box : null, keys);
   }
   // The box is "invalid" for screen readers, and described by the line, while the line shows (Analytics' box keeps
   // the site line that describes it too)
@@ -257,19 +263,36 @@
   }
   /* The line in sight, so a press never seems to do nothing: in a narrow window it can be below the bottom edge (the
      button ends a tall form), and after a hand-over from Analytics above the top. box (an empty press): the box gets
-     the keyboard too when it fits in the window with the line, and both are brought into sight. In a phone the box is
-     far above the button: the line comes first, and the keyboard stays where it was. */
-  function inSight(line, box = null) {
+     the keyboard too when it fits in the window with the line (and with its name above it: see style.css), and both
+     are brought into sight. In a phone the box is far above the button: the line comes first, and the keyboard stays
+     where it was, unless that's the box and it would end up under the top bar (a short window, or zoomed in): then it
+     goes to the form's main button, over the line. keys: that button gets the keyboard, and shows with the line
+     (not under the top bar). */
+  function inSight(line, box = null, keys = null) {
     const l = line.getBoundingClientRect();
     if (!l.height) return; // its tab isn't shown
     const bar = $('.topbar').getBoundingClientRect().bottom;
     const pad = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || bar;
     const end = window.innerHeight;
+    if (keys) {
+      if (keys.getBoundingClientRect().top < bar) scrollPage(keys); // the line is just under it
+      else if (l.bottom > end) scrollPage(line, { block: 'end' });
+      keys.focus({ preventScroll: true });
+      return;
+    }
     const b = box && box.getBoundingClientRect();
-    const both = !!b && l.bottom - b.top <= end - pad - 8;
+    const top = b && b.top - (parseFloat(getComputedStyle(box).scrollMarginTop) || 0); // the box's name too
+    const both = !!b && l.bottom - top <= end - pad - 8;
     if (both && document.activeElement !== box) box.focus({ preventScroll: true });
-    if (both && b.top < bar) scrollPage(box);
-    else if (l.top < bar || l.bottom > end) scrollPage(line, { block: 'end' });
+    if (both && top < bar) scrollPage(box);
+    else if (l.top < bar || l.bottom > end) {
+      // how far the page goes (it can't go past its end), and where that leaves the box: worked out first, as with
+      // less motion on the page jumps at once
+      const down = Math.min(l.bottom - (end - 8), document.documentElement.scrollHeight - end - window.scrollY);
+      const lost = !!b && document.activeElement === box && b.bottom - down < bar + 24;
+      scrollPage(line, { block: 'end' });
+      if (lost) box.form.querySelector('button[type="submit"]').focus({ preventScroll: true });
+    }
   }
   const TEXT_BOXES = 'textarea, input:not([type]), input[type="text"], input[type="url"], input[type="search"]';
   for (const [prefix, form] of Object.entries(FORMS)) {
@@ -281,35 +304,69 @@
   // The files of a form are all uploaded (or failed): "Wait for the files to finish uploading" is out of date
   function uploadsSettled(prefix) {
     const line = $(`#${prefix}-error`);
-    if (line && line.textContent === WAIT_FOR_UPLOADS) formError(prefix);
+    if (line && WAIT_FOR_UPLOADS.includes(line.textContent)) formError(prefix);
   }
 
   /* A second press of a form's main button straight after the first is a slip (a double-click, Enter pressed twice):
      while the first start is still on its way (a busy computer) it would start the same links again, and just after a
-     start that worked it finds the form emptied and would say to paste a link. Such a press is let go without a word.
-     pressing[prefix]: whether a start from that form is on its way, and when the last one worked. */
-  const pressing = { t: { busy: false, at: 0 }, v: { busy: false, at: 0 }, d: { busy: false, at: 0 }, a: { busy: false, at: 0 } };
+     start that worked it finds the form emptied and would say to paste a link (or, in Analytics, which keeps its
+     link, start the same analysis again). Such a press is let go without a word. A press while a start is on its way
+     with something else in the form (a link added to it) isn't lost: once that start has worked, the form starts
+     again with what's left in it. pressing[prefix]: whether a start from that form is on its way, what it's of,
+     whether a press with something else waits for it, and when the last start worked. */
+  const pressing = Object.fromEntries(Object.keys(FORMS).map(p => [p, { busy: false, what: null, again: false, at: 0 }]));
   const SLIP_MS = 1500;
-  // empty: the form has nothing to start (no link, no file chosen)
-  const slip = (prefix, empty) => pressing[prefix].busy || (empty && Date.now() - pressing[prefix].at < SLIP_MS);
-  // A start from the form's button: run gives true when it worked
-  async function pressed(prefix, run) {
+  // what: what the form would start now (its links, files and options, as text); empty: it has nothing to start
+  function slip(prefix, what, empty) {
     const p = pressing[prefix];
-    p.busy = true;
+    if (p.busy) {
+      if (!empty && what !== p.what) p.again = true;
+      return true;
+    }
+    return Date.now() - p.at < SLIP_MS && (empty || what === p.what);
+  }
+  // A start from the form's button: run gives true when it worked (and has taken what started out of the form)
+  async function pressed(prefix, what, run) {
+    const p = pressing[prefix];
+    Object.assign(p, { busy: true, what, again: false });
+    let ok = false;
     try {
-      const ok = await run();
+      ok = await run();
       if (ok) p.at = Date.now();
       return ok;
-    } finally { p.busy = false; }
+    } finally {
+      // The press that waited starts now; not after a start the app said no to (its red line says why)
+      const again = p.again && ok;
+      p.busy = false;
+      p.again = false;
+      if (again) {
+        const form = $(FORMS[prefix]);
+        if (form.requestSubmit) form.requestSubmit();
+        else form.querySelector('button[type="submit"]').click(); // an older browser: the button itself
+      }
+    }
+  }
+  /* After a start: the box keeps only what was put in it while the start was on its way (a link added), without
+     what started. started: the box's text when it was pressed. */
+  function takeOut(box, started) {
+    if (box.value.trim() === started) { box.value = ''; return; }
+    const left = new Map(); // each word of what started, and how many times it's still to take out
+    for (const word of started.split(/\s+/)) if (word) left.set(word, (left.get(word) || 0) + 1);
+    box.value = box.value.split('\n').map(row => row.split(/(\s+)/).filter(part => {
+      if (!left.get(part)) return true;
+      left.set(part, left.get(part) - 1);
+      return false;
+    }).join('').trim()).filter(Boolean).join('\n');
   }
 
   /* Keys in those forms. Ctrl+Enter (⌘+Enter on a Mac) starts the form, as its main button does, with the same checks;
      not while an input method is still putting a word together (Chinese, Japanese, Korean…): that Enter picks the word.
      Enter alone in a box or on a tick box of Transcripts, Describe video or Download (Write in, Always transcribe with
-     AI…) starts nothing: a description can cost money, so those start from their button or Ctrl+Enter only. Enter on a
-     tick box ticks it, in Analytics too, whose link box still starts on Enter (that costs nothing). A key held down
-     repeats: a repeat never starts the form again (Enter held in a box of links still adds lines). The hint next to
-     the button (and its tooltip) says which keys; phones don't show it. */
+     AI…) starts nothing: a description can cost money, so those start from their button or Ctrl+Enter only. On a Mac
+     that goes for their menus too (Detail, AI…), where the browser would start the form on Enter (in Windows it opens
+     the menu). Enter on a tick box ticks it, in Analytics too, whose link box still starts on Enter (that costs
+     nothing). A key held down repeats: a repeat never starts the form again (Enter held in a box of links still adds
+     lines). The hint next to the button (and its tooltip) says which keys; phones don't show it. */
   const MAC = /mac|iphone|ipad|ipod/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '');
   const START_KEYS = MAC ? '⌘+Enter' : 'Ctrl+Enter';
   function formKeys(e) {
@@ -324,7 +381,7 @@
     } else if (el.type === 'checkbox') {
       e.preventDefault();
       if (!e.ctrlKey && !e.metaKey && !e.altKey) el.click();
-    } else if (el.tagName === 'INPUT' && form.id !== 'analytics-form') e.preventDefault();
+    } else if (form.id !== 'analytics-form' && (el.tagName === 'INPUT' || (el.tagName === 'SELECT' && MAC))) e.preventDefault();
   }
   for (const form of Object.values(FORMS)) {
     $(form).addEventListener('keydown', formKeys);
@@ -644,6 +701,7 @@
     const form = zone.closest('form');
     const items = [];
     let active = null;
+    let chosen = 0; // how many files were chosen so far: each one's number (see mark)
 
     $(`#${prefix}-pick`).addEventListener('click', () => input.click());
     input.addEventListener('change', () => { add([...input.files]); input.value = ''; });
@@ -671,7 +729,7 @@
       for (const file of files) {
         if (!accepts(file)) { skipped.push(file.name); continue; }
         if (items.length >= max) { toastError(`Up to ${max} files at a time`); break; }
-        const item = { file, id: null, state: 'waiting', error: '', loaded: 0, xhr: null };
+        const item = { file, n: ++chosen, id: null, state: 'waiting', error: '', loaded: 0, xhr: null };
         item.row = h('div', { class: 'file upload-row' });
         items.push(item);
         list.append(item.row);
@@ -754,6 +812,7 @@
     function drop(item) {
       const i = items.indexOf(item);
       if (i < 0) return;
+      keepKeys([item], items[i + 1] || items[i - 1]);
       items.splice(i, 1);
       item.row.remove();
       if (item.xhr) { const x = item.xhr; item.xhr = null; x.abort(); }
@@ -762,15 +821,29 @@
       onChange();
     }
 
-    function busy() { return items.some(i => i.state === 'waiting' || i.state === 'uploading'); }
+    // Rows that go with the keyboard in them (on a Remove button): it moves to the Remove button of the file next to
+    // them, or to "Choose … files" when none is left, so it isn't lost (a screen reader would start from the top)
+    function keepKeys(going, near) {
+      if (!going.some(i => i.row.contains(document.activeElement))) return;
+      const to = near ? near.row.querySelector('button') : null;
+      (to || $(`#${prefix}-pick`)).focus();
+    }
+
+    const left = () => items.filter(i => i.state === 'waiting' || i.state === 'uploading').length;
+    function busy() { return left() > 0; }
 
     return {
       busy,
+      left, // how many are still to upload
       ready: () => items.filter(i => i.state === 'ready').map(i => ({ id: i.id, name: i.file.name })),
       count: () => items.length,
-      // After the jobs are made the saved files belong to them, so only the list is cleared here.
-      clear() {
-        for (const item of items.filter(i => i.state === 'ready' || i.state === 'error')) {
+      mark: () => chosen, // the files chosen up to now: clear(mark) leaves the ones chosen after
+      // After the jobs are made the saved files belong to them, so only the list is cleared here: the files that were
+      // chosen when the button was pressed (upTo), not one chosen while the start was on its way.
+      clear(upTo = Infinity) {
+        const going = items.filter(i => i.n <= upTo && (i.state === 'ready' || i.state === 'error'));
+        keepKeys(going, items.find(i => !going.includes(i)));
+        for (const item of going) {
           items.splice(items.indexOf(item), 1);
           item.row.remove();
         }
@@ -1013,8 +1086,9 @@
     reddit_comments: Number($('#t-reddit').value),
   });
   /* Starts transcripts of these links (a list, or pasted text) and files, with the tab's options as they are now.
-     facts: what Analytics knew about each link (see factsLine). True when the jobs were made. */
-  async function startTranscripts(urls, uploads = [], facts = null) {
+     facts: what Analytics knew about each link (see factsLine). keys: the button that gets the keyboard if the app
+     says no (see formError). True when the jobs were made. */
+  async function startTranscripts(urls, uploads = [], facts = null, keys = null) {
     const options = transcriptOptions();
     try {
       const { jobs } = await startJobs({ type: 'transcript', urls, uploads, options });
@@ -1025,20 +1099,22 @@
       }
       formError('t');
       return true;
-    } catch (err) { formError('t', err.message); return false; } // a hand-over that fails says it here too
+    } catch (err) { formError('t', err.message, { keys }); return false; } // a hand-over that fails says it here too
   }
 
   $('#transcript-form').addEventListener('submit', async e => {
     e.preventDefault();
-    const text = $('#t-urls').value.trim();
-    if (slip('t', !text && !tUploader.count())) return;
-    if (tUploader.busy()) { formError('t', WAIT_FOR_UPLOADS); return; }
-    const files = tUploader.ready();
+    const text = $('#t-urls').value.trim(), files = tUploader.ready(), upTo = tUploader.mark();
+    const what = JSON.stringify([text, files.map(f => f.id), tUploader.count()]);
+    if (slip('t', what, !text && !tUploader.count())) return;
+    if (tUploader.busy()) { formError('t', waitForUploads(tUploader), { tie: false }); return; }
     if (!text && !files.length) { formError('t', 'Paste a link or choose a file', { empty: true }); return; }
-    if (await pressed('t', () => startTranscripts(text, files.map(f => f.id)))) {
-      $('#t-urls').value = '';
-      tUploader.clear();
-    }
+    await pressed('t', what, async () => {
+      if (!await startTranscripts(text, files.map(f => f.id))) return false;
+      takeOut($('#t-urls'), text);
+      tUploader.clear(upTo);
+      return true;
+    });
   });
 
   /* saved: for a transcript opened from Earlier transcripts, { from: its JSON's link, at: when it was saved }; it has
@@ -1533,24 +1609,28 @@
     allow_playlist: $('#d-playlist').checked,
     max_items: Number($('#d-max').value),
   });
-  // Starts downloads of these links (a list, or pasted text) with the tab's options as they are now. True when the
-  // jobs were made.
-  async function startDownloads(urls) {
+  // Starts downloads of these links (a list, or pasted text) with the tab's options as they are now. keys: see
+  // startTranscripts. True when the jobs were made.
+  async function startDownloads(urls, keys = null) {
     const options = downloadOptions();
     try {
       const { jobs } = await startJobs({ type: 'download', urls, options });
       for (const job of jobs.slice().reverse()) { addDownloadCard(job, options); remember(job.id, 'download', options, job.url); }
       formError('d');
       return true;
-    } catch (err) { formError('d', err.message); return false; } // a hand-over that fails says it here too
+    } catch (err) { formError('d', err.message, { keys }); return false; } // a hand-over that fails says it here too
   }
 
   $('#download-form').addEventListener('submit', async e => {
     e.preventDefault();
     const text = $('#d-urls').value.trim();
-    if (slip('d', !text)) return;
+    if (slip('d', text, !text)) return;
     if (!text) { formError('d', 'Paste at least one link', { empty: true }); return; }
-    if (await pressed('d', () => startDownloads(text))) $('#d-urls').value = '';
+    await pressed('d', text, async () => {
+      if (!await startDownloads(text)) return false;
+      takeOut($('#d-urls'), text);
+      return true;
+    });
   });
 
   function addDownloadCard(job, options, atEnd = false) {
@@ -1731,10 +1811,10 @@
 
   $('#describe-form').addEventListener('submit', async e => {
     e.preventDefault();
-    const text = $('#v-urls').value.trim();
-    if (slip('v', !text && !vUploader.count())) return;
-    if (vUploader.busy()) { formError('v', WAIT_FOR_UPLOADS); return; }
-    const files = vUploader.ready();
+    const text = $('#v-urls').value.trim(), files = vUploader.ready(), upTo = vUploader.mark();
+    const what = JSON.stringify([text, files.map(f => f.id), vUploader.count()]);
+    if (slip('v', what, !text && !vUploader.count())) return;
+    if (vUploader.busy()) { formError('v', waitForUploads(vUploader), { tie: false }); return; }
     if (!text && !files.length) { formError('v', 'Paste a link or choose a video file', { empty: true }); return; }
     const options = {
       detail: $('#v-detail').value,
@@ -1742,11 +1822,11 @@
       language: $('#v-language').value.trim() || 'English',
       force_ai: $('#v-force-ai').checked,
     };
-    await pressed('v', async () => {
+    await pressed('v', what, async () => {
       try {
         const { jobs } = await startJobs({ type: 'describe', urls: text, uploads: files.map(f => f.id), options });
-        $('#v-urls').value = '';
-        vUploader.clear();
+        takeOut($('#v-urls'), text);
+        vUploader.clear(upTo);
         for (const job of jobs.slice().reverse()) { addDescribeCard(job, options); remember(job.id, 'describe', options, job.url); }
         formError('v');
         return true;
@@ -2479,23 +2559,25 @@
     reddit_sort: $('#a-rsort').value,
     reddit_time: $('#a-rtime').value,
   });
-  // Starts an analysis of this link with the form's options as they are now. True when the job was made.
-  async function startAnalysis(url) {
+  // Starts an analysis of this link with the form's options as they are now. keys: see startTranscripts. True when
+  // the job was made.
+  async function startAnalysis(url, keys = null) {
     const options = analyticsOptions();
     try {
       const { jobs } = await startJobs({ type: 'analytics', urls: url, options });
       if (jobs[0]) { startAnalytics(jobs[0], options); remember(jobs[0].id, 'analytics', options, jobs[0].url); }
       formError('a');
       return true;
-    } catch (err) { formError('a', err.message); return false; } // "Channel numbers" and the like too
+    } catch (err) { formError('a', err.message, { keys }); return false; } // "Channel numbers" and the like too
   }
 
+  // The box keeps its link after a start: a second press straight after, with the same link and options, is a slip
   $('#analytics-form').addEventListener('submit', async e => {
     e.preventDefault();
-    const url = $('#a-url').value.trim();
-    if (slip('a', !url)) return;
+    const url = $('#a-url').value.trim(), what = JSON.stringify([url, analyticsOptions()]);
+    if (slip('a', what, !url)) return;
     if (!url) { formError('a', 'Paste a link to analyze', { empty: true }); return; }
-    await pressed('a', () => startAnalysis(url));
+    await pressed('a', what, () => startAnalysis(url));
   });
 
   /* Only the options that fit the pasted link show: the tab and Deep scan for YouTube, the sort for Reddit, and "Posts
@@ -2567,11 +2649,11 @@
     if (urls.length > MAX_LINKS) { toastError(`Select up to ${MAX_LINKS} posts at a time (you selected ${urls.length}).`); return; }
     if (tab === 'analytics') { await analyzeLink(urls[0]); return; }
     showTab(tab);
-    const started = tab === 'transcripts' ? await startTranscripts(urls, [], facts) : await startDownloads(urls);
     // The button pressed is in a hidden tab now: the keyboard goes to the first new card, or, when the app said no, to
-    // the button of the form whose red line says why
+    // the button of the form whose red line says why (see formError)
+    const keys = $(`${tab === 'transcripts' ? '#transcript-form' : '#download-form'} button[type="submit"]`);
+    const started = tab === 'transcripts' ? await startTranscripts(urls, [], facts, keys) : await startDownloads(urls, keys);
     if (started) showNew($(tab === 'transcripts' ? '#t-results > .card' : '#d-results > .card'));
-    else $(`${tab === 'transcripts' ? '#transcript-form' : '#download-form'} button[type="submit"]`).focus({ preventScroll: true });
   }
   // The keyboard on a result card (it can't be tabbed to; a screen reader reads it out)
   function focusCard(card) {
@@ -2629,8 +2711,6 @@
       formError('v'); // the form was changed: a line from before ("Paste a link…") is out of date
     }
     showTab('describe');
-    scrollPage($('#describe-form'));
-    $('#describe-form button[type="submit"]').focus({ preventScroll: true });
     const secs = fresh.map(u => (lengths ? lengths[u] : null));
     const length = secs.length && secs.every(s => isNum(s) && s > 0)
       ? ` (${lengthWords(secs.reduce((a, b) => a + b, 0))} ${secs.length === 1 ? 'long' : 'in total'})` : '';
@@ -2639,7 +2719,23 @@
       : `${fresh.length === 1 ? '1 video' : `${fresh.length} videos`} added to Describe video${length}.`
         + (there ? ` ${there === 1 ? '1 was' : `${there} were`} there already.` : '');
     toast([added, 'Check the AI and detail, then press Describe.', left].filter(Boolean).join(' '), 7000);
+    showStart($('#describe-form'), $('#describe-form button[type="submit"]'));
     return true;
+  }
+  /* A form in sight with its main button (go), which gets the keyboard: the form at the top of the window when the
+     button then shows too, clear of the message at the bottom of the window; otherwise (a phone, where the form is
+     taller than the window) the button just above the message. */
+  function showStart(form, go) {
+    const t = $('#toast');
+    go.focus({ preventScroll: true });
+    const f = form.getBoundingClientRect(), b = go.getBoundingClientRect(), m = t.getBoundingClientRect();
+    // The message's top once it has slid up, when it's under the button
+    const under = t.classList.contains('show') && m.left < b.right && m.right > b.left;
+    const rise = under ? (parseFloat(getComputedStyle(t).bottom) || 0) + t.offsetHeight : 0;
+    const end = window.innerHeight - rise - 8;
+    const pad = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    if (pad + b.bottom - f.top <= end) scrollPage(form);
+    else scrollPage(window.scrollY + b.bottom - end);
   }
 
   // Opens a channel, profile or post in Analytics, and starts it with the form's options. The keyboard goes to its
@@ -2648,9 +2744,8 @@
     $('#a-url').value = url;
     analyticsSite();
     showTab('analytics');
-    const started = await startAnalysis(url);
+    const started = await startAnalysis(url, $('#analytics-form button[type="submit"]')); // or: next to the red line
     if (started) showNew($('#a-results > .card'));
-    else $('#analytics-form button[type="submit"]').focus({ preventScroll: true }); // next to the red line
     return started;
   }
 
@@ -3050,7 +3145,12 @@
     overlay.addEventListener('click', e => { const d = ordered[indexAt(e.clientX)]; if (d && d.url) window.open(d.url, '_blank', 'noopener'); });
     svg.addEventListener('keydown', e => {
       const keys = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity };
-      if (e.key === 'Enter' && active >= 0) { window.open(ordered[active].url, '_blank', 'noopener'); return; }
+      // Enter opens the post shown, once: held down, its repeats would open a new tab each
+      if (e.key === 'Enter' && active >= 0) {
+        e.preventDefault();
+        if (!e.repeat) window.open(ordered[active].url, '_blank', 'noopener');
+        return;
+      }
       if (!(e.key in keys)) return;
       e.preventDefault();
       let i = active < 0 ? (keys[e.key] > 0 ? 0 : n - 1) : active + keys[e.key];
@@ -3120,6 +3220,12 @@
     if (r.left < left) wrap.scrollLeft -= left - r.left;
     else if (r.right > right) wrap.scrollLeft += Math.min(r.right - right, r.left - left);
   }
+  /* Whether the keyboard put the focus there (Tab, or Enter on a column name, which draws the table again). A click
+     or a tap focuses a column name too, on the press: moving the table then would put the release on the next column,
+     and nothing would sort. A browser that can't tell: as for a click. */
+  function byKeyboard(el) {
+    try { return el.matches(':focus-visible'); } catch { return false; }
+  }
 
   // Sends the ticked posts to a tab, in the table's order: to Transcripts with what the table says about each one,
   // and to Describe only the videos, with their lengths.
@@ -3163,8 +3269,10 @@
   }
 
   function drawTable(card, r, state) {
-    // The redraw replaces every control, so remember which one had focus and focus its new copy after.
+    // The redraw replaces every control, so remember which one had focus and focus its new copy after, and how far
+    // the table was moved sideways (a column sorted with a click stays where it was)
     const focused = card.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+    const sideways = $('.table-wrap', card)?.scrollLeft || 0;
     // "vs. median" comes right after the date, so it stays in sight in a narrow window (the CSV and JSON keep the order)
     const cols = [...r.columns.filter(c => c.key === 'outlier'), ...r.columns.filter(c => c.key !== 'outlier')];
     const count = h('span', { class: 'muted small' });
@@ -3252,7 +3360,8 @@
       : h('div', { class: 'empty', text: 'No posts to show.' })].filter(Boolean));
     if (wrap) {
       wrap.addEventListener('scroll', () => tableEdge(wrap), { passive: true });
-      wrap.addEventListener('focusin', e => cellInView(wrap, e.target));
+      wrap.addEventListener('focusin', e => { if (byKeyboard(e.target)) cellInView(wrap, e.target); });
+      wrap.scrollLeft = sideways;
       tableEdge(wrap);
     }
     refreshCount();

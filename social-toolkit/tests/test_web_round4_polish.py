@@ -446,9 +446,27 @@ def test_a_column_name_reached_by_tab_shows_whole_in_the_table():
                         [[100, 500], 0, "th"], [[310, 340], 40, "input"]])
     assert got == [145, 25, 100, 75, 45]
     table = js_function("drawTable")
-    assert "wrap.addEventListener('focusin', e => cellInView(wrap, e.target));" in table
+    assert "wrap.addEventListener('focusin', e => { if (byKeyboard(e.target)) cellInView(wrap, e.target); });" in table
     # A held Enter on a column name sorts it once, not back and forth
     assert "if (!e.repeat) e.currentTarget.click();" in table
+
+
+@needs_node
+def test_a_click_or_a_tap_on_a_column_name_cut_at_the_edge_sorts_the_table():
+    """A click or a tap focuses a column name on the press: if the table moved then (to show the whole name), the
+    release would land on the next column and nothing would sort. So the table moves for the keyboard only, and a
+    redraw (a column sorted, posts ticked) keeps it where it was moved sideways."""
+    code = js_function("byKeyboard") + """
+        function main(cases) {
+          return cases.map(how => byKeyboard({ matches: sel => {
+            if (sel !== ':focus-visible' || how === 'an older browser') throw new SyntaxError(sel);
+            return how === 'keyboard';
+          } }));
+        }"""
+    assert run_js(code, ["keyboard", "mouse", "an older browser"]) == [True, False, False]
+    table = js_function("drawTable")
+    assert "const sideways = $('.table-wrap', card)?.scrollLeft || 0;" in table
+    assert table.index("wrap.scrollLeft = sideways;") < table.index("tableEdge(wrap);\n    }")
 
 
 def test_less_motion_when_the_computer_asks_for_it():
@@ -470,14 +488,16 @@ def test_every_scroll_the_page_makes_goes_through_one_helper():
     for call in ("scrollIntoView(", "scrollTo(", "scrollBy(", "behavior: 'smooth'", "scroll-behavior"):
         assert call not in rest, call
     calls = re.findall(r"scrollPage\(([^;]*?)\);", rest)
-    assert len(calls) == 11
-    for wanted in ("card", "'top'", "$('#describe-form')", "tableCard", "target, { block: 'center' }",
-                   "box, { smooth: false }", "entry.card, { smooth: false }", "box", "line, { block: 'end' }"):
+    assert len(calls) == 14
+    for wanted in ("card", "'top'", "form", "window.scrollY + b.bottom - end", "tableCard",
+                   "target, { block: 'center' }", "box, { smooth: false }", "entry.card, { smooth: false }", "box",
+                   "keys", "line, { block: 'end' }"):
         assert wanted in calls, wanted
     for name, call in (("showCard", "scrollPage(card);"), ("showNew", "scrollPage('top');"),
-                       ("showNew", "scrollPage(card);"), ("addToDescribe", "scrollPage($('#describe-form'));"),
+                       ("showNew", "scrollPage(card);"), ("addToDescribe", "showStart($('#describe-form'), $('#describe-form button[type=\"submit\"]'));"),
+                       ("showStart", "scrollPage(form);"), ("showStart", "scrollPage(window.scrollY + b.bottom - end);"),
                        ("renderProfile", "scrollPage(tableCard);"), ("inSight", "scrollPage(box);"),
-                       ("inSight", "scrollPage(line, { block: 'end' });")):
+                       ("inSight", "scrollPage(keys);"), ("inSight", "scrollPage(line, { block: 'end' });")):
         assert call in js_function(name), name
     for name, call in (("sendLinks", "showNew("), ("analyzeLink", "showNew(")):
         assert call in js_function(name) and "scrollPage" not in js_function(name), name
@@ -495,13 +515,14 @@ def test_scrolling_jumps_when_the_computer_asks_for_less_motion():
               scrollTo: o => seen.push(['top', o]),
             };
             const el = { scrollIntoView: o => seen.push(['element', o]) };
-            scrollPage(target === 'top' ? 'top' : el, options || undefined);
+            scrollPage(target === 'card' ? el : target, options || undefined);
             return seen;
           });
         }"""
     got = run_js(code, [[False, "card", None], [True, "card", None], [False, "top", None], [True, "top", None],
                         [False, "card", {"block": "center"}], [True, "card", {"block": "center"}],
-                        [False, "card", {"smooth": False}], [None, "card", None]])
+                        [False, "card", {"smooth": False}], [None, "card", None], [False, 640, None],
+                        [True, 640, None], [False, -20, None]])
     assert got == [
         [["element", {"block": "start", "behavior": "smooth"}]],
         [["element", {"block": "start", "behavior": "auto"}]],
@@ -511,6 +532,9 @@ def test_scrolling_jumps_when_the_computer_asks_for_less_motion():
         [["element", {"block": "center", "behavior": "auto"}]],
         [["element", {"block": "start", "behavior": "auto"}]],  # a jump that is never animated
         [["element", {"block": "start", "behavior": "smooth"}]],  # an older browser that can't say
+        [["top", {"top": 640, "behavior": "smooth"}]],  # 640 px down the page
+        [["top", {"top": 640, "behavior": "auto"}]],
+        [["top", {"top": 0, "behavior": "smooth"}]],  # never above the top
     ]
 
 
@@ -561,18 +585,26 @@ def error_code(*parts: str) -> str:
     """formError and what it uses, on the small page below: the four forms, their main boxes and their red lines."""
     return "\n".join([DOM4, js_function("h"), "let STATUS = { start_file: 'Start-Windows' };", js_const("startFile"),
                       js_function("fileSafe"), js_const("FORMS"), js_const("BOXES"), js_const("WAIT_FOR_UPLOADS"),
-                      js_function("formError"), js_function("tieToLine"), js_function("inSight"),
-                      js_const("TEXT_BOXES"), js_block("for (const [prefix, form] of Object.entries(FORMS)) {"),
-                      js_function("uploadsSettled"), """
-        const window = { innerHeight: 800 };
-        let paddingTop = '76px';
-        const getComputedStyle = () => ({ scrollPaddingTop: paddingTop });
+                      js_const("waitForUploads"), js_function("formError"), js_function("tieToLine"),
+                      js_function("inSight"), js_const("TEXT_BOXES"),
+                      js_block("for (const [prefix, form] of Object.entries(FORMS)) {"), js_function("uploadsSettled"), """
+        const window = { innerHeight: 800, scrollY: 0 };
+        document.documentElement = { scrollHeight: 5000 };  // how tall the page is
+        // The page's scroll padding (under the top bar), and a box's scroll margin (the room for its name over it)
+        let paddingTop = '76px', marginTop = '0px';
+        const getComputedStyle = el => (el === document.documentElement ? { scrollPaddingTop: paddingTop } : { scrollMarginTop: marginTop });
         const scrolls = [];
-        const scrollPage = (target, options) => scrolls.push([target.id, options || null]);
+        let jumps = false;  // with less motion on, the page jumps at once (and stops at its end)
+        const scrollPage = (target, options) => {
+          scrolls.push([target.id, options || null]);
+          if (jumps && options && options.block === 'end') window.scrollY += Math.min(target.rect.bottom - (window.innerHeight - 8),
+            document.documentElement.scrollHeight - window.innerHeight - window.scrollY);
+        };
         // Transcripts', Describe's and Download's main boxes take lines of links; Analytics' takes one link
         for (const [p, tag] of [['t', 'textarea'], ['v', 'textarea'], ['d', 'textarea'], ['a', 'input']]) {
-          PAGE[BOXES[p]] = Object.assign(new El(tag), { id: BOXES[p].slice(1) });
+          PAGE[BOXES[p]] = Object.assign(new El(tag), { id: BOXES[p].slice(1), form: $(FORMS[p]) });
           PAGE[`#${p}-error`] = Object.assign(new El('p'), { id: `${p}-error` });
+          $(FORMS[p]).querySelector('button[type="submit"]').id = `${p}-start`;  // the form's main button
         }
         PAGE['#a-url'].setAttribute('type', 'text');
         PAGE['#a-url'].setAttribute('aria-describedby', 'a-site');  // the line that names the link's site
@@ -634,11 +666,18 @@ def test_a_forms_error_line_keeps_the_start_files_name_whole_and_goes_when_the_f
           const out = [];
           formError('t', 'The app has stopped. Double-click Start-Windows to start it again, then reload this page.');
           out.push($('#t-error').kids[1].kids.map(k => (k.className ? [k.className, k.textContent] : k.textContent)));
-          // "Wait for the files to finish uploading" goes once they are all uploaded (or failed); another line stays
-          formError('v', WAIT_FOR_UPLOADS);
-          out.push($('#v-error').textContent);
+          // "Wait for the files to finish uploading" goes once they are all uploaded (or failed); another line stays.
+          // It says "the file" when one is still on its way, and nothing is wrong in the box (not marked, not tied)
+          const marks = p => [$(BOXES[p]).getAttribute('aria-invalid'), $(BOXES[p]).getAttribute('aria-describedby')];
+          formError('v', waitForUploads({ left: () => 2 }), { tie: false });
+          out.push([$('#v-error').textContent, ...marks('v')]);
           uploadsSettled('v');
           out.push($('#v-error').textContent);
+          formError('t', 'Paste a link or choose a file');  // the box was marked: the wait line takes that back
+          formError('t', waitForUploads({ left: () => 1 }), { tie: false });
+          out.push([$('#t-error').textContent, ...marks('t')]);
+          uploadsSettled('t');
+          out.push($('#t-error').textContent);
           formError('v', 'Describe up to 10 videos at a time.');
           uploadsSettled('v');
           out.push($('#v-error').textContent);
@@ -646,7 +685,8 @@ def test_a_forms_error_line_keeps_the_start_files_name_whole_and_goes_when_the_f
         }""")
     assert run_js(code, None) == [
         ["The app has stopped. Double-click ", ["nowrap", "Start-Windows"], " to start it again, then reload this page."],
-        "Wait for the files to finish uploading", "", "Describe up to 10 videos at a time.",
+        ["Wait for the files to finish uploading", None, None], "",
+        ["Wait for the file to finish uploading", None, None], "", "Describe up to 10 videos at a time.",
     ]
 
 
@@ -658,22 +698,33 @@ def test_a_forms_error_line_is_brought_into_sight():
     where the box is far above the button, the line comes first and the keyboard stays where it was."""
     code = error_code("""
         function main(cases) {
-          return cases.map(([[width, height, bar, pad], boxAt, lineAt, empty]) => {
+          return cases.map(([[width, height, bar, pad], boxAt, lineAt, empty, more]) => {
+            more = more || {};
             window.innerHeight = height;
             paddingTop = pad + 'px';
+            marginTop = more.margin || '0px';
+            document.documentElement.scrollHeight = more.page || 5000;
+            window.scrollY = 0;
+            jumps = !!more.jumps;
             PAGE['.topbar'] = Object.assign(new El('header'), { rect: { bottom: bar } });
             const line = $('#t-error'), box = $('#t-urls'), pressed = new El('button');
+            const start = $('#transcript-form').querySelector('button[type="submit"]');
             line.replaceChildren();
-            box.rect = { top: boxAt[0], bottom: boxAt[1], height: boxAt[1] - boxAt[0] };
-            line.rect = { top: lineAt[0], bottom: lineAt[1], height: lineAt[1] - lineAt[0] };
-            pressed.focus();
+            const rect = ([top, bottom]) => ({ top, bottom, height: bottom - top });
+            box.rect = rect(boxAt);
+            line.rect = rect(lineAt);
+            start.rect = more.keys ? rect(more.keys) : undefined;
+            (more.inBox ? box : pressed).focus();  // Ctrl+Enter in the box, or the button pressed
             scrolls.length = 0;
-            formError('t', 'Paste a link or choose a file', { empty });
-            const keyboard = document.activeElement === box ? ['box', box.focusedWith] : document.activeElement === pressed ? 'button' : null;
+            formError('t', 'Paste a link or choose a file', { empty, keys: more.keys ? start : null });
+            const at = document.activeElement;
+            const keyboard = at === box ? ['box', box.focusedWith] : at === pressed ? 'button'
+              : at === start ? ['start', start.focusedWith] : null;
             return [width, [...scrolls], keyboard];
           });
         }""")
     phone, tablet, laptop = [390, 664, 113, 128], [683, 657, 102, 116], [1280, 800, 62, 76]
+    tall_phone, zoomed = [390, 800, 113, 128], [640, 360, 113, 128]  # a laptop's window at 200%: 640 x 360
     got = run_js(code, [
         [phone, [-320, -200], [894, 914], True],  # the box far above, the line below: the line comes up, no keyboard
         [tablet, [250, 400], [700, 720], True],  # both fit: the box gets the keyboard, the line comes up
@@ -682,17 +733,45 @@ def test_a_forms_error_line_is_brought_into_sight():
         [laptop, [-500, -300], [-40, -20], False],  # a hand-over the app refused: the line was above the top
         [laptop, [200, 400], [600, 620], False],  # an app's refusal in sight: nothing moves
         [laptop, [0, 0], [0, 0], True],  # its tab isn't shown
+        # The box's name ("Links", 30 px over it) under the top bar: the box comes down with its name
+        [tall_phone, [120, 220], [600, 620], True, {"margin": "30px"}],
+        [tall_phone, [150, 250], [600, 620], True, {"margin": "30px"}],  # its name in sight: nothing moves
+        # Ctrl+Enter in the box: the line comes up and would take the box under the top bar: the keyboard goes to
+        # the button over the line; when the button was pressed it stays there
+        [zoomed, [150, 250], [560, 580], True, {"margin": "30px", "inBox": True}],
+        [zoomed, [150, 250], [560, 580], True, {"margin": "30px"}],
+        [phone, [200, 320], [800, 820], True, {"inBox": True}],  # enough of the box stays in sight: it keeps it
+        [zoomed, [150, 250], [560, 580], True, {"inBox": True, "page": 460}],  # the page ends: it can't go that far
+        # With less motion the page jumps at once: where the box ends is worked out before it moves
+        [zoomed, [150, 250], [560, 580], True, {"inBox": True, "page": 700, "jumps": True}],
+        # A hand-over the app refused: the keyboard goes to the form's button, in sight with the line under it
+        [[683, 657, 113, 128], [-400, -300], [155, 175], False, {"keys": [106, 145]}],  # under the top bar
+        [laptop, [-400, -300], [810, 830], False, {"keys": [760, 799]}],  # the line below the window
+        [laptop, [-400, -300], [500, 520], False, {"keys": [450, 490]}],  # both in sight
     ])
-    end = {"block": "end"}
+    end, held = {"block": "end"}, {"preventScroll": True}
     assert got == [
         [390, [["t-error", end]], "button"],
-        [683, [["t-error", end]], ["box", {"preventScroll": True}]],
-        [1280, [], ["box", {"preventScroll": True}]],
-        [1280, [["t-urls", None]], ["box", {"preventScroll": True}]],
+        [683, [["t-error", end]], ["box", held]],
+        [1280, [], ["box", held]],
+        [1280, [["t-urls", None]], ["box", held]],
         [1280, [["t-error", end]], "button"],
         [1280, [], "button"],
         [1280, [], "button"],
+        [390, [["t-urls", None]], ["box", held]],
+        [390, [], ["box", held]],
+        [640, [["t-error", end]], ["start", held]],
+        [640, [["t-error", end]], "button"],
+        [390, [["t-error", end]], ["box", None]],
+        [640, [["t-error", end]], ["box", None]],
+        [640, [["t-error", end]], ["start", held]],
+        [683, [["t-start", None]], ["start", held]],
+        [1280, [["t-error", end]], ["start", held]],
+        [1280, [], ["start", held]],
     ]
+    # Room for a box's name over it, wherever the page brings the box into sight
+    assert "scroll-margin-top: 30px;" in css_rule(".field-label + textarea")
+    assert all("<label for=\"%s\" class=\"field-label\">" % box in read("index.html") for box in ("t-urls", "v-urls", "d-urls"))
     # The page's own checks say the press found nothing (the box may get the keyboard); the app's refusals don't
     for form, check in (("transcript-form", "formError('t', 'Paste a link or choose a file', { empty: true })"),
                         ("describe-form", "formError('v', 'Paste a link or choose a video file', { empty: true })"),
@@ -752,6 +831,175 @@ def test_the_wait_for_the_files_line_goes_once_the_last_file_is_uploaded():
     assert run_js(code, None) == [[True, 1, 0], [True, 2, 0], [True, 3, 0], [False, 3, ["v"], [{"id": "u1", "name": "a.mp4"}]]]
 
 
+def uploader_code(*parts: str) -> str:
+    """makeUploader on a page of plain objects: the keyboard (document.activeElement), rows with their Remove button,
+    and uploads that the check answers (sent[i].answer)."""
+    return "\n".join([js_const("MEDIA_EXT"), js_const("AUDIO_EXT"), js_const("dragHasFiles"),
+                      js_function("makeUploader"), """
+        const document = { activeElement: null };
+        class Bit {
+          constructor(tag) { this.tag = tag; this.on = {}; this.kids = []; this.style = {}; this.classList = { add() {}, remove() {} }; }
+          addEventListener(type, fn) { this.on[type] = fn; }
+          append(...kids) { this.kids.push(...kids); }
+          replaceChildren(...kids) { this.kids = kids; }
+          replaceWith() {}
+          remove() { this.gone = true; }
+          click() { if (this.press) this.press(); }
+          focus() { document.activeElement = this; }
+          contains(other) { return other === this || this.kids.some(k => k instanceof Bit && k.contains(other)); }
+          querySelector(sel) { return this.kids.find(k => k instanceof Bit && k.tag === sel) || null; }
+          closest() { return form; }
+        }
+        const form = new Bit('form'), PAGE = {};
+        const $ = sel => PAGE[sel] || (PAGE[sel] = new Bit(sel));
+        const h = tag => new Bit(tag), icon = () => new Bit('svg');
+        const btn = (label, press) => Object.assign(new Bit('button'), { press });
+        const fmt = { bytes: n => `${n} bytes` };
+        const performance = { now: () => 0 };
+        const toastError = () => {};
+        const api = { del: async () => {} };
+        const sent = [];
+        class XMLHttpRequest {
+          constructor() { this.upload = {}; sent.push(this); }
+          open() {} setRequestHeader() {} send() {} abort() {}
+          answer(status, body) { this.status = status; this.responseText = JSON.stringify(body); this.onload(); }
+        }
+        const uploadsSettled = () => {};
+        const choose = (up, ...names) => {
+          $('#v-file').files = names.map(name => ({ name, type: 'video/mp4', size: 10 }));
+          $('#v-file').on.change();
+        };
+        """, *parts])
+
+
+@needs_node
+def test_a_file_removed_with_the_keyboard_leaves_it_on_the_next_files_remove_button():
+    """Remove pressed with the keyboard: the row goes, and the keyboard goes to the next file's Remove button, or the
+    one before's, or "Choose video files" when none is left (not lost at the top of the page). A start takes only the
+    files chosen when it was pressed out of the list: one chosen while the start was on its way stays, with the
+    keyboard on it if it was on a file that went."""
+    code = uploader_code("""
+        function main() {
+          const out = [];
+          const up = makeUploader('v', { videoOnly: true, max: 10 });
+          const removeOf = i => $('#v-chosen').kids[i].kids[4];  // a row: icon, name, size, status, Remove
+          const where = () => { const at = document.activeElement; if (at === $('#v-pick')) return 'choose';
+            const i = $('#v-chosen').kids.findIndex(row => !row.gone && row.kids[4] === at); return i < 0 ? null : i; };
+          const live = () => $('#v-chosen').kids.filter(row => !row.gone).length;
+          choose(up, 'a.mp4', 'b.mp4', 'c.mp4');
+          sent[0].answer(200, { id: 'u1' }); sent[1].answer(200, { id: 'u2' }); sent[2].answer(200, { id: 'u3' });
+          removeOf(1).focus(); removeOf(1).click();  // b: the keyboard goes to c's Remove
+          out.push([where(), live(), up.ready().map(f => f.name)]);
+          removeOf(2).click();  // c, the last one: to the one before (a)
+          out.push([where(), live(), up.ready().map(f => f.name)]);
+          removeOf(0).click();  // a, the only one left: to "Choose video files"
+          out.push([where(), live(), up.count()]);
+          // A click elsewhere had the keyboard: it stays there
+          choose(up, 'd.mp4');
+          sent[3].answer(200, { id: 'u4' });
+          const elsewhere = $('#v-urls');
+          elsewhere.focus();
+          removeOf(3).click();
+          out.push([document.activeElement === elsewhere, up.count()]);
+          // A start takes the files chosen when it was pressed: e (ready) goes, f (chosen while the start was on its
+          // way) stays, and the keyboard on e's Remove goes to f's
+          choose(up, 'e.mp4');
+          sent[4].answer(200, { id: 'u5' });
+          const mark = up.mark();
+          choose(up, 'f.mp4');
+          out.push([up.left(), up.busy()]);
+          removeOf(4).focus();
+          up.clear(mark);
+          out.push([where(), up.count(), up.ready().map(f => f.name), up.left()]);
+          sent[5].answer(200, { id: 'u6' });
+          up.clear();  // no mark: every file that's ready or failed
+          out.push([where(), up.count(), up.left()]);
+          return out;
+        }""")
+    assert run_js(code, None) == [
+        [2, 2, ["a.mp4", "c.mp4"]],
+        [0, 1, ["a.mp4"]],
+        ["choose", 0, 0],
+        [True, 0],
+        [1, True],
+        [5, 1, [], 1],
+        ["choose", 0, 0],
+    ]
+
+
+@needs_node
+def test_after_describe_selected_its_button_shows_clear_of_the_message():
+    """"Describe 5 selected" (or a card's Describe) shows the Describe form with the keyboard on its button, and a
+    message at the bottom of the window for 7 s. When the form fits in the window, its top comes to the top; in a
+    phone, where it is taller, the button comes up just over the message (not left below the window or under it)."""
+    code = js_function("scrollPage") + js_function("showStart") + """
+        function main(cases) {
+          return cases.map(([[height, pad], formTop, button, message]) => {
+            const seen = [];
+            globalThis.window = { innerHeight: height, scrollY: 1000, matchMedia: () => ({ matches: false }),
+              scrollTo: o => seen.push(['page', o.top]) };
+            globalThis.document = { documentElement: {} };
+            const box = (rect, more) => ({ getBoundingClientRect: () => rect, ...more });
+            // the message: where it is across the window, how tall, and whether it shows
+            const toast = box({ left: message[0], right: message[1] }, { offsetHeight: message[2],
+              classList: { contains: c => c === 'show' && message[3] } });
+            globalThis.$ = sel => (sel === '#toast' ? toast : null);
+            globalThis.getComputedStyle = el => (el === toast ? { bottom: '24px' } : { scrollPaddingTop: pad + 'px' });
+            const form = box({ top: formTop }, { scrollIntoView: o => seen.push(['form', o.block]) });
+            const go = box({ top: button[0], bottom: button[1], left: button[2], right: button[3] },
+              { focus: o => seen.push(['keyboard', o]) });
+            showStart(form, go);
+            return seen;
+          });
+        }"""
+    held = ["keyboard", {"preventScroll": True}]
+    got = run_js(code, [
+        # A phone (390 x 664): the button 919 px under the form's top; a message of two lines (62 px) under it
+        [[664, 128], 200, [1080, 1119, 16, 374], [16, 374, 62, True]],
+        # A taller phone (390 x 800): the form's top would leave the button under the message
+        [[800, 128], 200, [753, 792, 16, 374], [16, 374, 62, True]],
+        # A laptop: the form fits, and the message is in the middle, not under the button on the right
+        [[800, 76], 300, [700, 740, 1100, 1200], [360, 920, 40, True]],
+        # A narrow window: the message is under the button, and the form still fits over it
+        [[657, 128], 300, [650, 690, 16, 667], [16, 667, 40, True]],
+        # No message showing: the button only has to be in the window
+        [[664, 128], 200, [660, 699, 16, 374], [16, 374, 62, False]],
+    ])
+    assert got == [
+        [held, ["page", 1000 + 1119 - (664 - 24 - 62 - 8)]],
+        [held, ["page", 1000 + 792 - (800 - 24 - 62 - 8)]],
+        [held, ["form", "start"]],
+        [held, ["form", "start"]],
+        [held, ["form", "start"]],
+    ]
+
+
+@needs_node
+def test_enter_held_on_a_chart_bar_opens_its_post_once():
+    """Enter on a bar of the chart opens its post in a new tab; held down, its repeats open nothing more."""
+    keys = js_block("  svg.addEventListener('keydown', e => {", "\n    });\n")
+    code = """
+        const opened = [];
+        const window = { open: (...how) => opened.push(how) };
+        let heard = null, active = 1;
+        const svg = { addEventListener: (type, fn) => { heard = fn; } };
+        const ordered = [{ url: 'https://example.com/a' }, { url: 'https://example.com/b' }], n = 2;
+        const bars = [{ getBoundingClientRect: () => ({ left: 0, width: 10, top: 0 }) }, { getBoundingClientRect: () => ({ left: 20, width: 10, top: 0 }) }];
+        const setActive = i => { active = i; };
+        """ + keys + """
+        function main(cases) {
+          return cases.map(([key, repeat, at]) => {
+            opened.length = 0; active = at;
+            let stopped = false;
+            heard({ key, repeat, preventDefault: () => { stopped = true; } });
+            return [opened.map(how => how[0]), stopped];
+          });
+        }"""
+    got = run_js(code, [["Enter", False, 1], ["Enter", True, 1], ["Enter", True, 1], ["Enter", False, -1],
+                        ["ArrowRight", False, 0]])
+    assert got == [[["https://example.com/b"], True], [[], True], [[], True], [[], False], [[], True]]
+
+
 @needs_node
 def test_a_refused_start_and_a_failed_hand_over_say_it_in_the_form():
     """The app's own words ("Paste up to 50 links at a time (you pasted 63).") go under the button of the form that
@@ -770,22 +1018,30 @@ def test_a_refused_start_and_a_failed_hand_over_say_it_in_the_form():
         const normalizeLink = u => u;
         async function main(said) {
           const out = [];
-          for (const [start, prefix] of [[startTranscripts, 't'], [startDownloads, 'd'], [startAnalysis, 'a']]) {
+          const link = ['https://www.youtube.com/watch?v=x'];
+          // A hand-over from Analytics gives the form's button (it gets the keyboard if the app says no)
+          for (const [start, prefix, handOver] of [[startTranscripts, 't', keys => startTranscripts(link, [], null, keys)],
+              [startDownloads, 'd', keys => startDownloads(link, keys)], [startAnalysis, 'a', keys => startAnalysis(link, keys)]]) {
+            const pressed = new El('button'), button = $(FORMS[prefix]).querySelector('button[type="submit"]');
+            $(`#${prefix}-error`).rect = { top: 300, bottom: 320, height: 20 };  // its tab is shown
+            pressed.focus();
             refuse = said;
-            const failed = await start(['https://www.youtube.com/watch?v=x']);
-            const shown = $(`#${prefix}-error`).textContent;
+            const failed = await start(link);
+            const shown = $(`#${prefix}-error`).textContent, stayed = document.activeElement === pressed;
+            await handOver(button);
+            const moved = document.activeElement === button;
             refuse = null;
-            const worked = await start(['https://www.youtube.com/watch?v=x']);
-            out.push([failed, shown, worked, $(`#${prefix}-error`).textContent]);
+            const worked = await start(link);
+            out.push([failed, shown, stayed, moved, worked, $(`#${prefix}-error`).textContent]);
           }
           return out;
         }""")
-    assert run_js(code, said) == [[False, said, True, ""]] * 3
+    assert run_js(code, said) == [[False, said, True, True, True, ""]] * 3
     # The page's own checks, when the button (or Ctrl+Enter) is pressed, go there too: none of them is a toast now
     for prefix, form, checks in (
-            ("t", "transcript-form", ["formError('t', WAIT_FOR_UPLOADS)",
+            ("t", "transcript-form", ["formError('t', waitForUploads(tUploader), { tie: false })",
                                       "formError('t', 'Paste a link or choose a file', { empty: true })"]),
-            ("v", "describe-form", ["formError('v', WAIT_FOR_UPLOADS)",
+            ("v", "describe-form", ["formError('v', waitForUploads(vUploader), { tie: false })",
                                     "formError('v', 'Paste a link or choose a video file', { empty: true })",
                                     "formError('v');", "catch (err) { formError('v', err.message); return false; }"]),
             ("d", "download-form", ["formError('d', 'Paste at least one link', { empty: true })"]),
@@ -796,7 +1052,8 @@ def test_a_refused_start_and_a_failed_hand_over_say_it_in_the_form():
         assert "toast" not in handler, form
     # A file chosen or removed clears the line as well
     js = read("app.js")
-    assert "const WAIT_FOR_UPLOADS = 'Wait for the files to finish uploading';" in js
+    assert ("const WAIT_FOR_UPLOADS = ['Wait for the file to finish uploading', 'Wait for the files to finish "
+            "uploading'];") in js
     assert "makeUploader('t', { max: 50, onChange: () => { tAiNote(); formError('t'); } })" in js
     assert "makeUploader('v', { videoOnly: true, max: 10, onChange: () => formError('v') })" in js
 
@@ -990,11 +1247,25 @@ def test_a_badge_says_new_results_to_screen_readers():
 def test_the_badge_never_changes_a_tabs_size():
     css = read("style.css")
     badge = css_rule(".tab-badge")
-    for part in ("position: absolute", "top: -5px", "right: -5px", "min-width: 18px", "height: 18px",
-                 "background: var(--accent-strong)", "color: #fff", "pointer-events: none"):
+    # On the tab's top corner: inside the grey row of tabs (4 px of it around them; with its 2 px ring) and inside
+    # its own tab, so not over the next one's corner
+    for part in ("position: absolute", "top: -2px", "right: 0", "min-width: 18px", "height: 18px",
+                 "box-shadow: 0 0 0 2px var(--surface-2)", "background: var(--accent-strong)", "color: #fff",
+                 "pointer-events: none"):
         assert part in badge, part
+    assert "padding: 4px;" in css_rule(".tabs")
     assert "position: relative" in css_rule(".tabs button")
     assert "top: 1px; right: auto; left: calc(50% + 5px);" in css_rule(".tab-badge", media_block("(max-width: 760px)"))
+    # A wide window, where a tab is as wide as its name: a smaller badge, and the name moves over to make room for
+    # it, as much as it gives on the other side (the tab keeps its size)
+    wide, narrower = media_block("(min-width: 1051px)"), media_block("(min-width: 1051px) and (max-width: 1320px)")
+    assert "min-width: 16px; height: 16px;" in css_rule(".tab-badge", wide)
+    has_badge = ".tabs button:has(> .tab-badge:not([hidden]))"
+    sides = lambda rule: [int(n) for n in re.findall(r"padding-(?:left|right): (\d+)px", rule)]
+    assert sides(css_rule(".tabs button")) == [] and "padding: 6px 14px;" in css_rule(".tabs button")
+    assert sum(sides(css_rule(has_badge, wide))) == 14 + 14 and sides(css_rule(has_badge, wide))[1] >= 16 + 2
+    assert sum(sides(css_rule(has_badge, narrower))) == 11 + 11 and sides(css_rule(has_badge, narrower))[1] >= 16 + 2
+    assert "padding-left: 11px; padding-right: 11px;" in css_rule(".tabs button", media_block("(max-width: 1320px)"))
     # White on the badge's blue: 4.5:1 at least in both modes
     for t in (tokens(False), tokens(True)):
         assert contrast("#ffffff", t["--accent-strong"]) >= 4.5
@@ -1018,12 +1289,14 @@ def test_only_jobs_this_page_starts_are_counted():
 def test_ctrl_enter_starts_a_form_like_its_button():
     """Ctrl+Enter (⌘+Enter on a Mac) starts the form once, however long it is held. Enter alone starts nothing from
     Transcripts, Describe video or Download (a description can cost money): in their boxes of one line it does
-    nothing, on a tick box it ticks it, and in a box of links it adds a line. Analytics' link box still starts on
-    Enter (that costs nothing)."""
-    code = js_function("formKeys") + """
+    nothing, on a tick box it ticks it, and in a box of links it adds a line. On a menu it does what the browser
+    does (in Windows it opens the menu), except on a Mac, where the browser would start the form: there it does
+    nothing. Analytics' link box still starts on Enter (that costs nothing)."""
+    code = "let MAC = false;\n" + js_function("formKeys") + """
         function main(cases) {
           return cases.map(([event, where]) => {
             const did = [];
+            MAC = !!where.mac;
             const form = { id: where.form || 'describe-form',
               requestSubmit: where.old ? undefined : () => did.push('start'),
               querySelector: sel => ({ click: () => did.push('click ' + sel) }) };
@@ -1062,11 +1335,21 @@ def test_ctrl_enter_starts_a_form_like_its_button():
         [{}, menu],
         [{}, button],  # the button does what it does
         [{"repeat": True}, button],  # ...once
+        # On a Mac: Enter on a menu (Detail, AI…) starts nothing; Analytics' menus as before; ⌘+Enter starts
+        [{}, {**menu, "mac": True}],
+        [{}, {**menu, "mac": True, "form": "transcript-form"}],
+        [{}, {**menu, "mac": True, "form": "download-form"}],
+        [{}, {**menu, "mac": True, "form": "analytics-form"}],
+        [{"metaKey": True}, {**menu, "mac": True}],
+        [{"repeat": True}, {**menu, "mac": True}],
+        [{}, {**links, "mac": True}],  # a line, as anywhere
+        [{}, {**write_in, "mac": True}],
     ])
     start, stop = ["preventDefault", "start"], ["preventDefault"]
     assert got == [start, start, start, [], [], [], [], [], ["preventDefault", 'click button[type="submit"]'],
                    stop, [], stop, stop, ["preventDefault", "tick"], ["preventDefault", "tick"], stop, stop, start,
-                   [], stop, ["preventDefault", "tick"], [], [], stop]
+                   [], stop, ["preventDefault", "tick"], [], [], stop,
+                   stop, stop, stop, [], start, stop, [], stop]
 
 
 @needs_node
@@ -1097,65 +1380,154 @@ def test_a_held_enter_never_presses_a_button_again():
     assert got == ["keydown", True, [True, False, True, False, False, False]]
 
 
-@needs_node
-def test_a_second_press_straight_after_the_first_is_let_go():
-    """A double-click, Enter pressed twice, a busy computer: a press while the form's start is still on its way starts
-    nothing more, and an empty press just after a start that worked (the form was emptied) says nothing. Later, or
-    after a start the app refused, an empty press says what's missing."""
+def press_code() -> str:
+    """The four forms' submit handlers and the press guard, on a page of plain objects. Each start stays on its way
+    (a busy computer) until the check settles it: settle(true) for a start that worked, settle(false) for one the app
+    said no to. A form started again by the page (requestSubmit) runs its handler, as the browser does."""
     handlers = [js_block(f"$('#{form}').addEventListener('submit', ", "\n  });\n") for form in FORMS.values()]
-    code = "\n".join([js_const("WAIT_FOR_UPLOADS"), js_const("pressing"), js_const("SLIP_MS"), js_const("slip"),
-                      js_function("pressed"), """
+    return "\n".join([js_const("FORMS"), js_const("WAIT_FOR_UPLOADS"), js_const("waitForUploads"),
+                      js_const("pressing"), js_const("SLIP_MS"), js_function("slip"), js_function("pressed"),
+                      js_function("takeOut"), """
         let now = 100000;
         Date.now = () => now;
         const PAGE = {}, said = [], starts = [];
-        const $ = sel => PAGE[sel] || (PAGE[sel] = { value: '', checked: false, addEventListener(type, fn) { this[type] = fn; } });
-        const uploader = () => ({ count: () => 0, busy: () => false, ready: () => [], clear() {} });
+        const $ = sel => PAGE[sel] || (PAGE[sel] = { value: '', checked: false,
+          addEventListener(type, fn) { this[type] = fn; }, requestSubmit() { this.submit({ preventDefault() {} }); } });
+        const uploader = () => ({ count: () => 0, busy: () => false, left: () => 0, ready: () => [], mark: () => 0, clear() {} });
         const tUploader = uploader(), vUploader = uploader();
         const formError = (prefix, msg) => { if (msg) said.push(msg); };
-        let answer = null;  // settles the start on its way
-        const later = what => new Promise(resolve => { starts.push(what); answer = resolve; });
+        const answers = [];  // what settles each start on its way, the first one first
+        const later = what => new Promise(resolve => { starts.push(what); answers.push(resolve); });
         const startTranscripts = text => later(text), startDownloads = text => later(text), startAnalysis = url => later(url);
         const startJobs = body => later(body.urls).then(ok => { if (!ok) throw new Error('Refused'); return { jobs: [] }; });
         const addDescribeCard = () => {}, remember = () => {};
+        let posts = 50;  // one of Analytics' options
+        const analyticsOptions = () => ({ limit: posts });
         """, *handlers, """
         const BOX = { t: '#t-urls', v: '#v-urls', d: '#d-urls', a: '#a-url' };
-        const FORM = { t: '#transcript-form', v: '#describe-form', d: '#download-form', a: '#analytics-form' };
-        const press = p => $(FORM[p]).submit({ preventDefault() {} });
-        const settle = async ok => { answer(ok); for (let i = 0; i < 5; i++) await null; };
+        const press = p => $(FORMS[p]).submit({ preventDefault() {} });
+        const settle = async ok => { answers.shift()(ok); for (let i = 0; i < 10; i++) await null; };
+        const link = id => `https://www.youtube.com/watch?v=${id.repeat(11)}`;
+        """])
+
+
+@needs_node
+def test_a_second_press_straight_after_the_first_is_let_go():
+    """A double-click, Enter pressed twice, a busy computer: a press while the form's start is still on its way, with
+    the same in the form, starts nothing more, and an empty press just after a start that worked (the form was
+    emptied) says nothing. Analytics keeps its link: pressed again straight after, with the same link and options, it
+    starts nothing either. Later, or after a start the app refused, an empty press says what's missing."""
+    code = press_code() + """
         async function main() {
           const out = [];
           for (const p of ['t', 'v', 'd', 'a']) {
             starts.length = 0; said.length = 0;
-            $(BOX[p]).value = 'https://www.youtube.com/watch?v=aaaaaaaaaaa';
+            $(BOX[p]).value = link('a');
             press(p);
             press(p);  // the first is still on its way
             const twice = starts.length;
             await settle(true);
-            $(BOX[p]).value = '';  // emptied by the start (Analytics keeps its link: emptied here)
+            const kept = $(BOX[p]).value;  // emptied by the start; Analytics keeps its link
             press(p);  // straight after: a slip
             const slipped = [starts.length, said.length];
+            $(BOX[p]).value = '';
             now += 1600;
             press(p);  // a while later: it says what's missing
             const later = [...said];
             said.length = 0;
-            $(BOX[p]).value = 'https://www.youtube.com/watch?v=bbbbbbbbbbb';
+            $(BOX[p]).value = link('b');
             press(p);
-            await settle(false);  // the app said no
+            await settle(false);  // the app said no: the form is as it was
+            const refused = $(BOX[p]).value;
             $(BOX[p]).value = '';
             press(p);  // straight after a refusal: it says what's missing
-            out.push([p, twice, slipped, later, said.filter(m => m !== 'Refused'), starts.length]);
+            out.push([p, twice, kept, slipped, later, refused, said.filter(m => m !== 'Refused'), starts.length]);
           }
           return out;
-        }"""])
+        }"""
+    a, b = "https://www.youtube.com/watch?v=" + "a" * 11, "https://www.youtube.com/watch?v=" + "b" * 11
     assert run_js(code, None) == [
-        ["t", 1, [1, 0], ["Paste a link or choose a file"], ["Paste a link or choose a file"], 2],
-        ["v", 1, [1, 0], ["Paste a link or choose a video file"], ["Paste a link or choose a video file"], 2],
-        ["d", 1, [1, 0], ["Paste at least one link"], ["Paste at least one link"], 2],
-        ["a", 1, [1, 0], ["Paste a link to analyze"], ["Paste a link to analyze"], 2],
+        ["t", 1, "", [1, 0], ["Paste a link or choose a file"], b, ["Paste a link or choose a file"], 2],
+        ["v", 1, "", [1, 0], ["Paste a link or choose a video file"], b, ["Paste a link or choose a video file"], 2],
+        ["d", 1, "", [1, 0], ["Paste at least one link"], b, ["Paste at least one link"], 2],
+        ["a", 1, a, [1, 0], ["Paste a link to analyze"], b, ["Paste a link to analyze"], 2],
     ]
     for prefix, form in FORMS.items():
         handler = js_block(f"$('#{form}').addEventListener('submit', ", "\n  });\n")
         assert handler.count("await pressed(") == 1 and handler.count(f"slip('{prefix}', ") == 1, form
+
+
+@needs_node
+def test_a_link_added_while_a_start_is_on_its_way_is_kept_and_a_press_for_it_starts_it_after():
+    """A busy computer: links pasted while a start is on its way stay in the box (only what started goes), and a press
+    for them isn't lost: once that start has worked, the form starts again with what's left. After a start the app
+    said no to, nothing more starts (its red line says why) and the box keeps everything. In Analytics a press with
+    another link, or the same link with other options, starts that one; the same again a while later starts too."""
+    code = press_code() + """
+        async function main() {
+          const out = [];
+          for (const p of ['t', 'v', 'd']) {
+            starts.length = 0;
+            now += 5000;
+            const box = $(BOX[p]);
+            box.value = link('a');
+            press(p);
+            box.value = link('a') + '\\n' + link('b') + '\\n';  // a link added while the first is on its way...
+            press(p);  // ...and pressed: nothing more starts now
+            const meanwhile = starts.length;
+            await settle(true);  // the first worked: only its link goes, and the form starts again with the rest
+            const then = [[...starts], box.value];
+            await settle(true);
+            const after = [starts.length, box.value];
+            now += 5000;
+            box.value = link('c');
+            press(p);
+            box.value = link('c') + '\\n' + link('d');
+            press(p);
+            await settle(false);  // the app said no: nothing more starts, the box keeps it all
+            const refused = [starts.length, box.value];
+            now += 5000;
+            box.value = 'my notes\\n' + link('e');
+            press(p);
+            box.value = 'my notes\\n' + link('e') + '\\n' + link('f');  // added, not pressed
+            await settle(true);
+            out.push([p, meanwhile, then, after, refused, [starts.length, box.value]]);
+          }
+          // Analytics: another link pressed while the first is on its way starts once that one has worked
+          starts.length = 0;
+          now += 5000;
+          $('#a-url').value = link('a');
+          press('a');
+          $('#a-url').value = link('b');
+          press('a');
+          const meanwhile = starts.length;
+          await settle(true);
+          const then = [...starts];
+          await settle(true);
+          press('a');  // the same link and options straight after: a slip
+          const same = starts.length;
+          posts = 100;
+          press('a');  // other options: it starts
+          await settle(true);
+          const other = starts.length;
+          now += 1600;
+          press('a');  // the same a while later: it starts again
+          await settle(true);
+          out.push(['a', meanwhile, then, same, other, starts.length]);
+          return out;
+        }"""
+    a, b, c, d, e, f = ("https://www.youtube.com/watch?v=" + x * 11 for x in "abcdef")
+    expected = [meanwhile, then, after, refused, last] = [1, [[a, b], b], [2, ""], [3, f"{c}\n{d}"], [4, f"{f}"]]
+    got = run_js(code, None)
+    for p, row in zip("tvd", got[:3]):
+        assert row == [p, *expected], p
+    assert got[3] == ["a", 1, [a, b], 2, 3, 4]
+    # A box with lines that aren't links (notes) keeps them when its links have started; only the started words go
+    code = js_function("takeOut") + """
+        function main(cases) { return cases.map(([now, started]) => { const box = { value: now }; takeOut(box, started); return box.value; }); }"""
+    assert run_js(code, [[f"{a}\n{b}", f"{a}\n{b}"], [f"  {a}\n{b}\n\n", f"{a}\n{b}"], [f"{a}\n{b}\n{c}", f"{a}\n{b}"],
+                         [f"{c}\n{a}\n{b}", f"{a}\n{b}"], [f"notes: {a} {c}", f"notes: {a}"], [f"{a}\n{a}", a],
+                         [b, f"{a}\n{b}"]]) == ["", "", c, c, c, a, ""]
 
 
 @needs_node
