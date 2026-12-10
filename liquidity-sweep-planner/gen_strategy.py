@@ -1,4 +1,5 @@
 # Builds the Strategy Tester variant from the indicator so both stay in sync.
+# Round 11: the 2nd plan trades as its own entry id "LSP2" (pyramiding 2, close rule ANY, per-id position reads).
 import re, sys
 SRC = sys.argv[1] if len(sys.argv) > 1 else "/home/user/claude-code/liquidity-sweep-planner/Liquidity_Sweep_Planner.pine"
 DST = sys.argv[2] if len(sys.argv) > 2 else "/home/user/claude-code/liquidity-sweep-planner/Liquidity_Sweep_Planner_Strategy.pine"
@@ -6,8 +7,12 @@ src = open(SRC, encoding="utf-8").read()
 old = 'indicator("Liquidity Sweep Planner", shorttitle = "LSP", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 500, dynamic_requests = true)'
 assert old in src
 # margin_long / margin_short = 0: Pine v6 defaults both to 100 %, and three index-futures contracts cannot be funded from the
-# initial capital at 100 % margin, so every entry would be refused and the tester would stay empty
-new = 'strategy("Liquidity Sweep Planner · Backtest", shorttitle = "LSP-BT", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 500, dynamic_requests = true, initial_capital = 100000, margin_long = 0, margin_short = 0, process_orders_on_close = true, calc_on_every_tick = false)'
+# initial capital at 100 % margin, so every entry would be refused and the tester would stay empty.
+# pyramiding = 2: the plan ("LSP") and the 2nd plan ("LSP2", always the plan's side) may both be open; close_entries_rule = "ANY":
+# each strategy.exit / strategy.close acts on its own entry id (under the default FIFO an exit would close the oldest trade first,
+# so the 2nd plan's exits could close the plan's contracts). With one id open at a time, as with the 2nd plan off, both settings
+# trade exactly as before.
+new = 'strategy("Liquidity Sweep Planner · Backtest", shorttitle = "LSP-BT", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 500, dynamic_requests = true, initial_capital = 100000, margin_long = 0, margin_short = 0, pyramiding = 2, close_entries_rule = "ANY", process_orders_on_close = true, calc_on_every_tick = false)'
 out = src.replace(old, new, 1)
 out = out.replace("//  Liquidity Sweep Planner\n", "//  Liquidity Sweep Planner — STRATEGY BUILD for the Strategy Tester (same engine as the indicator)\n", 1)
 assert "STRATEGY BUILD" in out
@@ -31,11 +36,26 @@ out += '''
 // over to a setup that is live at once re-enters on the next bar's close). 'All at TP1' exits everything at TP1,
 // so the tester's win rate comes close to the TP1 hit rate the panel shows (the tester also counts a plan closed
 // at its time-out, and fills on the raw high / low); 'All at the last target' is one exit at the farthest one.
+// The 2nd plan (same side as the plan) trades the same way as its own entry id "LSP2", with its own stop, targets and
+// 'Contracts per trade', and is flattened when it ends; "LSP" reads only its own open size, so an open "LSP2" never changes
+// the plan's orders. An entry waits a bar while the other id still holds a position on the other side (the bar one plan's
+// close order is still unfilled), so the tester never holds a long and a short at once. With the 2nd plan off no "LSP2"
+// order is ever sent and every "LSP" order is the round-10 one.
 // (The ⑩ Backtest inputs are declared after the markDays input, see there.)
 btSplit = btExit == "Scale out at each target"
+// signed size of the open trades of one entry id (the tester's position_size adds both plans together)
+f_idPos(string id) =>
+    s = 0.0
+    i = 0
+    while i < strategy.opentrades
+        s += strategy.opentrades.entry_id(i) == id ? strategy.opentrades.size(i) : 0.0
+        i += 1
+    s
+btPos1 = f_idPos("LSP")
+btPos2 = f_idPos("LSP2")
 var int btPlanBar = na
-// a plan that has just become ACTIVE while the tester is flat: enter at this close
-btNew = confirmed and st.plState == 2 and strategy.position_size == 0 and (na(btPlanBar) or btPlanBar != st.plBar)
+// a plan that has just become ACTIVE while its own id is flat (and no 2nd-plan trade is open on the other side): enter at this close
+btNew = confirmed and st.plState == 2 and btPos1 == 0 and btPos2 * st.plDir >= 0 and (na(btPlanBar) or btPlanBar != st.plBar)
 btPlanBar := btNew ? st.plBar : btPlanBar
 if btNew
     // the trade list carries what R needs: grade · model · sweep (ext / int) · the plan's risk in points (entry → original stop,
@@ -43,20 +63,36 @@ if btNew
     btRisk = st.plR
     strategy.entry("LSP", st.plDir == 1 ? strategy.long : strategy.short, qty = btQty, comment = st.plGrade + " " + st.plModel + (nz(st.plCat) >= 10 ? " ext " : " int ") + str.tostring(btRisk, "#.##") + "pt TP1 " + str.tostring(math.abs(array.get(st.plTps, 0) - st.plEntry) / btRisk, "#.##") + "R")
 // the exits are sent on the entry bar and again on every bar in the position, so they follow the plan's stop; none while the tester is flat
-if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or strategy.position_size != 0)
+if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or btPos1 != 0)
     slNow = st.plSl
     nT = array.size(st.plTps)
     // a partial exit is a whole number of contracts worked out here, so the split does not depend on how the tester rounds a share,
     // and it is only sent while the position still holds its share (on the entry bar, then until it has filled);
     // the last exit carries no size and takes what is left, so no contract is ever without a stop and a target
     btPart = math.floor(btQty / (nT == 3 ? 3 : 2))
-    if btSplit and nT >= 2 and btPart > 0 and (btNew or strategy.position_size * st.plDir > btQty - btPart)
+    if btSplit and nT >= 2 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - btPart)
         strategy.exit("TP1", "LSP", qty = btPart, limit = array.get(st.plTps, 0), stop = slNow)
-    if btSplit and nT == 3 and btPart > 0 and (btNew or strategy.position_size * st.plDir > btQty - 2 * btPart)
+    if btSplit and nT == 3 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - 2 * btPart)
         strategy.exit("TP2", "LSP", qty = btPart, limit = array.get(st.plTps, 1), stop = slNow)
     strategy.exit("TP last", "LSP", limit = array.get(st.plTps, btExit == "All at TP1" ? 0 : nT - 1), stop = slNow)
-if confirmed and strategy.position_size != 0 and (st.plState != 2 or btPlanBar != st.plBar)
+if confirmed and btPos1 != 0 and (st.plState != 2 or btPlanBar != st.plBar)
     strategy.close("LSP", comment = "plan ended")
+// the 2nd plan: the same rules on its own id, exit ids and bar (a 2nd plan handed over gets a new bar, so the old trade is flattened)
+var int bt2Bar = na
+bt2New = confirmed and p2.state == 2 and btPos2 == 0 and btPos1 * p2.dir >= 0 and (na(bt2Bar) or bt2Bar != p2.bar)
+bt2Bar := bt2New ? p2.bar : bt2Bar
+if bt2New
+    strategy.entry("LSP2", p2.dir == 1 ? strategy.long : strategy.short, qty = btQty, comment = "2nd " + p2.grade + " " + p2.model + (nz(p2.cat) >= 10 ? " ext " : " int ") + str.tostring(p2.R, "#.##") + "pt TP1 " + str.tostring(math.abs(array.get(p2.tps, 0) - p2.entry) / p2.R, "#.##") + "R")
+if confirmed and p2.state == 2 and bt2Bar == p2.bar and (bt2New or btPos2 != 0)
+    n2 = array.size(p2.tps)
+    b2Part = math.floor(btQty / (n2 == 3 ? 3 : 2))
+    if btSplit and n2 >= 2 and b2Part > 0 and (bt2New or btPos2 * p2.dir > btQty - b2Part)
+        strategy.exit("2nd TP1", "LSP2", qty = b2Part, limit = array.get(p2.tps, 0), stop = p2.sl)
+    if btSplit and n2 == 3 and b2Part > 0 and (bt2New or btPos2 * p2.dir > btQty - 2 * b2Part)
+        strategy.exit("2nd TP2", "LSP2", qty = b2Part, limit = array.get(p2.tps, 1), stop = p2.sl)
+    strategy.exit("2nd TP last", "LSP2", limit = array.get(p2.tps, btExit == "All at TP1" ? 0 : n2 - 1), stop = p2.sl)
+if confirmed and btPos2 != 0 and (p2.state != 2 or bt2Bar != p2.bar)
+    strategy.close("LSP2", comment = "2nd plan ended")
 '''
 open(DST, "w", encoding="utf-8").write(out)
 print("strategy build written")

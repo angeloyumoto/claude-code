@@ -8,11 +8,11 @@
 //  Modules: session liquidity ledger · sweeps · displacement / sharp reversal ·
 //  FVG / IFVG execution zones · HTF FVG map · SMT divergence · session Volume
 //  Profile (DEV / OV / PD / PW) · checklist panel · graded trade plan
-//  (Entry / SL / TP1-3) · macro countdown · one "NEW IDEA" alert.
+//  (Entry / SL / TP1-3, plus a 2nd plan on the same side) · macro countdown · one "NEW IDEA" alert stream.
 //
 //  Decision support only. It does not place trades or guarantee anything.
 // ─────────────────────────────────────────────────────────────────────────────
-strategy("Liquidity Sweep Planner · Backtest", shorttitle = "LSP-BT", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 500, dynamic_requests = true, initial_capital = 100000, margin_long = 0, margin_short = 0, process_orders_on_close = true, calc_on_every_tick = false)
+strategy("Liquidity Sweep Planner · Backtest", shorttitle = "LSP-BT", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 500, dynamic_requests = true, initial_capital = 100000, margin_long = 0, margin_short = 0, pyramiding = 2, close_entries_rule = "ANY", process_orders_on_close = true, calc_on_every_tick = false)
 // Drawings convert bar-index coordinates to timestamps through `time`; an old gap's edge set thousands of bars back
 // needs that buffer (runtime error RE10143 otherwise). 5000 is the maximum; every edge is also clamped to that reach.
 max_bars_back(time, 5000)
@@ -244,8 +244,9 @@ btQty       = input.float(3, "Contracts per trade", minval = 0.01, step = 1, gro
 btExit      = input.string("Scale out at each target", "Exits", options = ["Scale out at each target", "All at TP1", "All at the last target"], group = GBT, tooltip = "Scale out: thirds / halves in whole contracts · All at TP1: win rate ≈ TP1 hit rate (a timed-out plan closes at market)")
 // added after every older input so a saved chart keeps its settings (TradingView matches inputs by their order)
 vpLedOn     = input.bool(false, "VP-led entries (VP Hold / VP Retest)", group = G7, tooltip = "Off: VP levels stay as context, grade points and targets")
+p2On        = input.bool(true, "Second plan (same direction)", group = G7, tooltip = "A setup refused only because a plan is live trades as a 2nd plan, same side only")
 
-// Alerts: the NEW IDEA alert() fires whenever a plan is saved; it does not depend on any checkbox
+// Alerts: the NEW IDEA alert() fires whenever a plan (or a 2nd plan) is saved; it does not depend on any checkbox
 // (so a stale setting can never silence them).
 
 // ───────────────────────────── Derived settings ─────────────────────────────
@@ -659,7 +660,7 @@ type State
     int    plCat        // Edge report category at save: time-of-day bucket 0–6, + 10 when the idea came from an external sweep
 
 // A refused setup followed to its outcome (never saved, drawn or alerted) so past ideas stay visible and countable.
-// A pending / active lifecycle: the live plan (mirrored from st.pl*) or a shadow idea.
+// A pending / active lifecycle: the live plan (mirrored from st.pl*), a shadow idea or the 2nd plan.
 type Life
     int    state        // 0 none · 1 pending · 2 active
     int    dir
@@ -694,6 +695,9 @@ type Life
     bool   ceHit
     float  geoSum
     int    cat          // Edge report category (as State.plCat)
+    int    endBar       // the 2nd plan: the bar it ended and its result (as st.plEndBar / st.lastResult)
+    string res
+    float  legExt       // the leg an OTE plan was measured from (as st.plLegExt; loaded into the plan's mirror too)
 
 // ───────────────────────────── Session liquidity ledger ─────────────────────────────
 f_newSes(string name, string abbr, color col, bool show) =>
@@ -936,6 +940,7 @@ var array<label> sweepMarks = array.new<label>()
 var State st = State.new(swDir = 0, swName = "", swExternal = false, reactOK = false, reactType = "", reactDir = 0, smtDir = 0, smtWho = "", vpDir = 0, vpRole = "", vpLevel = "", vpKind = "", holdCount = 0, vpModel = "", plState = 0, plDir = 0, plTps = array.new<float>(), plHit = 0, plGrade = "", plModel = "", plFamily = "", plLed = "", plVpBasis = "", lastResult = "", lnTps = array.new<line>(), nPlans = 0, nWin = 0, nLoss = 0, nFull = 0, nExp = 0, mssOK = false, plBe = false, ideaSes = -1, ideaCount = 0, swHtf = "", brkOK = false, brkUsed = false, oteUsed = false, vpOpenOut = 0, plScore = 0, plPts = "", swUsed = false, mssInWin = false, resweepSkip = false, mssVia = "", trendDir = 0, plTouched = false, plConfirmN = 0, plCeHit = false, geoSum = 0.0, pvBar = -1, pvDir = 0, pvModel = "", pvLed = "", pvTpN = 0, pvScore = 0, pvGrade = "", pvPts = "", pvGates = "", pvBlock = "", pvSlot = false)
 var Life sh = Life.new(state = 0, dir = 0, tps = array.new<float>(), hit = 0, be = false, why = "", lastFvgBar = -1, lastFvgTf = "", lastVpBar = -1, lastBrkBar = -1, lastOteBar = -1, nPlans = 0, nWin = 0, nLoss = 0, nFull = 0, nExp = 0, touched = false, confirmN = 0, ceHit = false)
 var Life pl = Life.copy(sh)      // same starting values; its fields are loaded from st.pl* before every lifecycle step
+var Life p2 = Life.copy(sh)      // the 2nd plan: the plan's side only, its own lifecycle (geoSum, endBar, res start na)
 
 // ───────────────────────────── Volume Profile engine ─────────────────────────────
 // rows of rng / vpRows, one tick at least
@@ -1350,7 +1355,7 @@ if confirmed
         // in place: the raid took that liquidity too, and the reaction it has already printed stands. Only inside the sweep window of the
         // idea's start bar (a later report with the same extreme is another wick), and not while a plan is active or after one ended on a
         // later bar of this idea: only then can the extreme be newer than the reaction (an active plan defers the re-base).
-        upg = r3Same and not st.swExternal and newX and r3Dv == 0 and r3Lv and st.plState != 2 and nz(st.plEndBar, -1) <= st.swBar and bar_index - st.swBar < sweepWin
+        upg = r3Same and not st.swExternal and newX and r3Dv == 0 and r3Lv and st.plState != 2 and nz(st.plEndBar, -1) <= st.swBar and p2.state != 2 and nz(p2.endBar, -1) <= st.swBar and bar_index - st.swBar < sweepWin
         if upg
             st.swExternal := true
             st.swName := newName
@@ -1371,7 +1376,8 @@ if confirmed
             extendExt = st.swDir == newDir and st.swExternal and not newX and newDir * (close - st.swLevel) >= 0
             // a same-direction sweep deeper than the wick a pending plan was built on re-bases that plan too (see the expiry before the lifecycle step);
             // a sweep in the plan's direction registered on the bar that stops an active plan is not that plan's sweep: f_planEnd(4) leaves it uncooled / unspent
-            if st.plDir == newDir and (st.plState == 1 ? st.swDir == newDir and r3Dv < 0 : st.plState == 2 and (newDir == 1 ? loC <= st.plSl : hiC >= st.plSl))
+            // (the same for the 2nd plan and f_p2End)
+            if st.plDir == newDir and (st.plState == 1 ? st.swDir == newDir and r3Dv < 0 : st.plState == 2 and (newDir == 1 ? loC <= st.plSl : hiC >= st.plSl)) or p2.dir == newDir and (p2.state == 1 ? st.swDir == newDir and r3Dv < 0 : p2.state == 2 and (newDir == 1 ? loC <= p2.sl : hiC >= p2.sl))
                 st.rebaseBar := bar_index
             st.swDir := newDir
             st.swExternal := newX or extendExt
@@ -1403,7 +1409,7 @@ if confirmed
     if r3Live and (not sweepEvent or st.swBar != bar_index)
         dx = st.swDir
         r3Px = dx == 1 ? loC : hiC     // this bar's print on the idea side
-        if dx * (st.swExt - r3Px) > 0 and (st.plState != 2 or dx * (st.plSl - r3Px) >= 0)
+        if dx * (st.swExt - r3Px) > 0 and (st.plState != 2 or dx * (st.plSl - r3Px) >= 0) and (p2.state != 2 or dx * (p2.sl - r3Px) >= 0)
             f_rebaseIdea(dx, 0, 0)
             st.rebaseBar := bar_index
             swRebased := true
@@ -1815,13 +1821,15 @@ f_markIdea(int state) =>
 
 // ───────────────────────────── Edge report ─────────────────────────────
 // Every finished idea (saved or filtered) is added to each row it belongs to. Six sums a row: decided ideas · TP1 wins · base
-// (the no-edge TP1 chance of its distances) · net R · net R² · filled ideas. Rows 0–30 are shown; row 31 takes a saved idea's gate.
-var array<float>  egA = array.new<float>(192, 0.0)
-var array<string> egN = str.split("All saved|All filtered|Refused · HTF bias|Refused · quality floor|Refused · grade|Refused · HTF FVG / SMT|Refused · late session|Refused · trend day|Refused · session cap|Refused · a plan was live|Refused · window / cooldown|Asia 18–02|London 02–07|Pre-open 07–09:30|NY AM 09:30–11|Midday 11–13:30|NY PM 13:30–16|After 16–18|FVG Retest|IFVG Retest|IFVG Close|Breaker Retest|OTE Retest|VP-led|Long|Short|External sweep|Internal sweep / VP|Grade A+|Grade A|Grade B", "|")
+// (the no-edge TP1 chance of its distances) · net R · net R² · filled ideas. Rows 0–31 are shown (31, the 2nd plans, under row 0);
+// row 32 takes a plan's gate.
+var array<float>  egA = array.new<float>(198, 0.0)
+var array<string> egN = str.split("All saved|All filtered|Refused · HTF bias|Refused · quality floor|Refused · grade|Refused · HTF FVG / SMT|Refused · late session|Refused · trend day|Refused · session cap|Refused · a plan was live|Refused · window / cooldown|Asia 18–02|London 02–07|Pre-open 07–09:30|NY AM 09:30–11|Midday 11–13:30|NY PM 13:30–16|After 16–18|FVG Retest|IFVG Retest|IFVG Close|Breaker Retest|OTE Retest|VP-led|Long|Short|External sweep|Internal sweep / VP|Grade A+|Grade A|Grade B|Saved · 2nd plan", "|")
 
 // One finished idea (saved or filtered) into the Edge report; returns [decided, base]. Net R: each target banks an equal share at its
 // price, the rest leaves at the stop (−1), at the entry (breakeven, 0) or, for a timed-out idea and a runner handed on (result
-// contains xKey), at this close; costs come off. Gate row: from the reason a filtered idea was refused (31 for a saved one).
+// contains xKey), at this close; costs come off. Gate row: from the reason a filtered idea was refused (32 for a plan, 31 for a
+// 2nd plan: why '2nd' matches no reason).
 f_egIdea(bool saved, string why, int cat, string model, string led, int dir, string grade, int state, string result, int hit, array<float> tps, float entry, float R, bool be, string xKey) =>
     dec = hit >= 1 or state == 4
     // 'base': the chance a driftless walk reaches TP1 before the stop from the booked entry (what these distances win with no edge)
@@ -1829,7 +1837,7 @@ f_egIdea(bool saved, string why, int cat, string model, string led, int dir, str
     n = math.max(array.size(tps), 1)
     h = math.min(hit, n)
     r = (h > 0 ? (array.sum(array.slice(tps, 0, h)) - h * entry) * dir : 0.0) / R / n + (n - h) * ((state == 5 and str.startswith(result, "Stale")) or str.contains(result, xKey) ? (close - entry) * dir / R : be ? 0.0 : -1.0) / n - costPts / R
-    g = saved ? 31 : 10
+    g = saved ? (why == "" ? 32 : 31) : 10
     // reason prefixes in gate-row order ('a p' = 'a plan is already active' / 'a pending plan is already live'); none is a prefix of another
     pf = str.split("against|quality|grade|no HTF|late|trend|ideas|a p|weaker|same", "|")
     for [i, p] in pf
@@ -1842,7 +1850,7 @@ f_egIdea(bool saved, string why, int cat, string model, string led, int dir, str
         array.set(egA, eb, array.get(egA, eb) + array.get(add, q % 6))
     [dec, geo]
 
-// One bar of a pending / active lifecycle (plan or shadow). Returns [endState, result, activated]:
+// One bar of a pending / active lifecycle (plan, shadow or 2nd plan). Returns [endState, result, activated]:
 // endState 0 = still running · 3 complete · 4 stopped · 5 expired. With the confirmation fill a pending plan fills when its zone
 // has been tapped and a bar closes back beyond it: the entry is booked at that close and the targets are picked again from it
 // (no paying target from that close = no fill yet). A touch of the entry reference fills when the confirmation is off.
@@ -1857,8 +1865,8 @@ f_lifeStep(Life L, bool isPlan) =>
     nearZ = nz(d == 1 ? L.zTop : L.zBot, L.entry)
     deeper = nz(st.rebaseBar, -1) == bar_index and (d == st.swDir or (st.swDir == 0 and d * close < d * st.swLevel))
     flip = st.swDir == -d and st.reactOK
-    endState = L.state == 1 and (deeper or flip or (isPlan and st.plModel == "OTE Retest" and not na(st.plLegExt) and st.plLegExt != st.legExt)) and (confirmFill or d * adv > d * L.entry) ? 5 : 0
-    result = endState == 0 ? "" : deeper ? "Expired · deeper sweep before entry" : flip ? "Expired · opposite sweep" : d * st.legExt > d * st.plLegExt ? "Expired · leg extended" : "Expired · sweep replaced before entry"
+    endState = L.state == 1 and (deeper or flip or (isPlan and L.model == "OTE Retest" and not na(L.legExt) and L.legExt != st.legExt)) and (confirmFill or d * adv > d * L.entry) ? 5 : 0
+    result = endState == 0 ? "" : deeper ? "Expired · deeper sweep before entry" : flip ? "Expired · opposite sweep" : d * st.legExt > d * L.legExt ? "Expired · leg extended" : "Expired · sweep replaced before entry"
     activated = false
     if L.state == 1 and endState == 0
         L.touched := L.touched or d * adv <= d * (confirmFill ? nearZ : L.entry)
@@ -1924,54 +1932,57 @@ f_lifeStep(Life L, bool isPlan) =>
                 L.sl := L.entry
     [endState, result, activated]
 
-f_shEnd(int state, string result) =>
-    // a shadow that never filled is not a filtered idea: no tag, no count, and its own zone may be followed again
+// the end of a shadow (saved = false) or of the 2nd plan (saved = true: why '2nd' files it under the Edge row 'Saved · 2nd plan',
+// a solid tag '2nd A ✓', and a runner handed over leaves at this close like the plan's)
+f_lifeEnd(Life L, bool saved, int state, string result) =>
+    // one that never filled is not an idea: no tag, no count, and a shadow's own zone may be followed again
     if state == 5 and str.startswith(result, "Expired")
-        sh.nPlans -= 1
-        sh.lastFvgBar := result == "Expired · stop swept before entry" or result == "Expired · full fill before entry" ? sh.lastFvgBar : -1
-        sh.lastBrkBar := sh.model == "Breaker Retest" ? -1 : sh.lastBrkBar
-        sh.lastOteBar := sh.model == "OTE Retest" ? -1 : sh.lastOteBar
+        L.nPlans -= 1
+        L.lastFvgBar := result == "Expired · stop swept before entry" or result == "Expired · full fill before entry" ? L.lastFvgBar : -1
+        L.lastBrkBar := L.model == "Breaker Retest" ? -1 : L.lastBrkBar
+        L.lastOteBar := L.model == "OTE Retest" ? -1 : L.lastOteBar
     else
-        if not na(sh.fvg) and (sh.model != "FVG Retest" or sh.fvg.state != 1)
-            sh.fvg.shDone := true
-        // the rest of a shadow handed over to the next one, or timed out, leaves at this close
-        [dec, geo] = f_egIdea(false, sh.why, sh.cat, sh.model, sh.led, sh.dir, sh.grade, state, result, sh.hit, sh.tps, sh.entry, sh.R, sh.be, "followed until")
-        sh.nFull += state == 3 ? 1 : 0
-        sh.nWin += sh.hit >= 1 ? 1 : 0
-        sh.nLoss += sh.hit == 0 and state == 4 ? 1 : 0
-        sh.nExp += dec ? 0 : 1
-        sh.geoSum := nz(sh.geoSum) + geo
-        f_markTag(sh.bar, sh.dir, sh.grade, sh.hit, array.size(sh.tps), sh.entry, sh.R, sh.family, sh.model, sh.led, result, state, sh.why)
-    sh.state := 0
+        if not saved and not na(L.fvg) and (L.model != "FVG Retest" or L.fvg.state != 1)
+            L.fvg.shDone := true
+        // the rest of a shadow handed over to the next one, of a 2nd-plan runner closed for the next one, or a time-out leaves at this close
+        [dec, geo] = f_egIdea(saved, L.why, L.cat, L.model, L.led, L.dir, L.grade, state, result, L.hit, L.tps, L.entry, L.R, L.be, saved ? "runner closed" : "followed until")
+        L.nFull += state == 3 ? 1 : 0
+        L.nWin += L.hit >= 1 ? 1 : 0
+        L.nLoss += L.hit == 0 and state == 4 ? 1 : 0
+        L.nExp += dec ? 0 : 1
+        L.geoSum := nz(L.geoSum) + geo
+        f_markTag(L.bar, L.dir, (saved ? "2nd " : "") + L.grade, L.hit, array.size(L.tps), L.entry, L.R, L.family, L.model, L.led, result, state, saved ? "" : L.why)
+    L.state := 0
 
-f_shStart(int d, float entry, float sl, float R, array<float> tps, string grade, string model, string family, string led, bool liveNow, Fvg f, string why, float far, float zTop, float zBot) =>
-    sh.state := liveNow ? 2 : 1
-    sh.dir := d
-    sh.entry := entry
-    sh.sl := sl
-    sh.R := R
-    sh.far := far
-    sh.zTop := zTop
-    sh.zBot := zBot
-    sh.confirmN := 0
-    sh.ceHit := false
-    sh.tps := tps
-    sh.hit := 0
-    sh.bar := bar_index
-    sh.grade := grade
-    sh.model := model
-    sh.family := family
-    sh.led := led
-    sh.be := false
-    sh.fvg := f
-    sh.why := why
-    sh.cat := sesB + (st.swDir == d and st.swExternal ? 10 : 0)
-    sh.lastVpBar := led == "VP-led" ? st.vpBar : sh.lastVpBar
-    sh.lastBrkBar := model == "Breaker Retest" ? st.brkBar : sh.lastBrkBar
-    sh.lastOteBar := model == "OTE Retest" ? st.swBar : sh.lastOteBar
-    sh.lastFvgBar := na(f) ? -1 : f.barIdx
-    sh.lastFvgTf := na(f) ? "" : f.tf
-    sh.nPlans += 1
+// the start of a shadow or of the 2nd plan (the caller sets touched; the 2nd plan also its OTE leg)
+f_lifeStart(Life L, int d, float entry, float sl, float R, array<float> tps, string grade, string model, string family, string led, bool liveNow, Fvg f, string why, float far, float zTop, float zBot) =>
+    L.state := liveNow ? 2 : 1
+    L.dir := d
+    L.entry := entry
+    L.sl := sl
+    L.R := R
+    L.far := far
+    L.zTop := zTop
+    L.zBot := zBot
+    L.confirmN := 0
+    L.ceHit := false
+    L.tps := tps
+    L.hit := 0
+    L.bar := bar_index
+    L.grade := grade
+    L.model := model
+    L.family := family
+    L.led := led
+    L.be := false
+    L.fvg := f
+    L.why := why
+    L.cat := sesB + (st.swDir == d and st.swExternal ? 10 : 0)
+    L.lastVpBar := led == "VP-led" ? st.vpBar : L.lastVpBar
+    L.lastBrkBar := model == "Breaker Retest" ? st.brkBar : L.lastBrkBar
+    L.lastOteBar := model == "OTE Retest" ? st.swBar : L.lastOteBar
+    L.lastFvgBar := na(f) ? -1 : f.barIdx
+    L.lastFvgTf := na(f) ? "" : f.tf
+    L.nPlans += 1
 
 f_planEnd(int state, string result) =>
     st.plState := state
@@ -2019,11 +2030,34 @@ f_planBe() =>
     if not na(st.bxRisk)
         box.set_bgcolor(st.bxRisk, color.new(chart.fg_color, 90))
 
+// the 2nd plan ends: the session cap gives its slot back, a stop before TP1 cools the side and spends the sweep, the hold count
+// restarts and an unfilled zone is released, exactly as f_planEnd does for the plan; then the shared end (counts, tag, Edge)
+f_p2End(int state, string result) =>
+    unfilled = state == 5 and str.startswith(result, "Expired")
+    st.ideaCount := math.max(0, st.ideaCount - (unfilled or (isBal and (state != 4 or p2.hit >= 1)) ? 1 : 0))
+    if p2.hit == 0 and state == 4
+        rb = nz(st.rebaseBar, -1) == bar_index
+        st.coolDir := p2.dir
+        st.coolSwBar := rb ? -1 : st.swBar
+        st.coolVpBar := st.vpBar
+        st.swUsed := st.swDir == p2.dir and not rb or st.swUsed
+    if state == 5 and not na(p2.fvg) and result != "Expired · stop swept before entry" and result != "Expired · full fill before entry"
+        p2.fvg.used := false
+    st.holdCount := 0
+    st.holdExt := st.vpDir == 1 ? loC : hiC
+    p2.endBar := bar_index
+    p2.res := result
+    f_lifeEnd(p2, true, state, result)
+
 drawPlanNow = false
 planGo = false      // a pending plan filled on this bar (the ENTRY alert)
 planEv = ""         // what happened to a filled plan on this bar: 'TPn ✓' / 'CLOSED' ('CANCELLED' for a resting limit), for the alert
-// One lifecycle pass for the live plan (k = 0, mirrored in / out of st.pl*) and the shadow idea (k = 1: the same lifecycle
-// without drawings, alerts or session counting): a single f_lifeStep call site. The plan's mirror is loaded before the pass.
+p2New = false       // the 2nd plan: saved on this bar · filled on this bar · its 'TPn ✓' / 'CLOSED' / 'CANCELLED' (alerts, strategy)
+p2Go = false
+p2Ev = ""
+// One lifecycle pass for the live plan (k = 0, mirrored in / out of st.pl*), the shadow idea (k = 1: the same lifecycle
+// without drawings, alerts or session counting) and the 2nd plan (k = 2): a single f_lifeStep call site. The plan's mirror is
+// loaded before the pass.
 if confirmed
     pl.state := st.plState
     pl.dir := st.plDir
@@ -2042,12 +2076,15 @@ if confirmed
     pl.ceHit := st.plCeHit
     pl.fvg := st.plFvg
     pl.family := st.plFamily
-    for k = 0 to 1
-        Life L = k == 0 ? pl : sh
+    pl.model := st.plModel
+    pl.legExt := st.plLegExt
+    for k = 0 to 2
+        Life L = k == 0 ? pl : k == 1 ? sh : p2
         if L.state == 1 or L.state == 2
+            // (beBefore is the plan's for every k: only k = 0 writes st.plBe, so the f_planBe branch below never fires for k = 1 / 2)
             beBefore = st.plBe
-            hitBefore = st.plHit
-            [es, res, act] = f_lifeStep(L, k == 0)
+            hitBefore = L.hit
+            [es, res, act] = f_lifeStep(L, k != 1)
             // (a stale plan was not stepped: its mirror still holds the values it was loaded with)
             if k == 0
                 st.plState := pl.state
@@ -2068,12 +2105,22 @@ if confirmed
                     st.brkUsed := st.plModel == "Breaker Retest" or st.brkUsed
                     st.oteUsed := st.plModel == "OTE Retest" or st.oteUsed
                 planEv := es == 0 ? (st.plHit > hitBefore ? "TP" + str.tostring(st.plHit) + " ✓" : "") : not str.startswith(res, "Expired") ? "CLOSED" : confirmFill ? "" : "CANCELLED"
+            // the 2nd plan: its own ENTRY / TPn ✓ / CLOSED, and a fill spends the sweep and the zone as the plan's does
+            if k == 2
+                p2Go := act
+                p2Ev := es == 0 ? (L.hit > hitBefore ? "TP" + str.tostring(L.hit) + " ✓" : "") : not str.startswith(res, "Expired") ? "CLOSED" : confirmFill ? "" : "CANCELLED"
+                if act
+                    st.swUsed := st.swDir == L.dir or st.swUsed
+                    st.brkUsed := L.model == "Breaker Retest" or st.brkUsed
+                    st.oteUsed := L.model == "OTE Retest" or st.oteUsed
             if k == 0 and es != 0
                 f_planEnd(es, res)
             else if st.plBe and not beBefore
                 f_planBe()
+            else if k == 1 and es != 0
+                f_lifeEnd(sh, false, es, res)
             else if es != 0
-                f_shEnd(es, res)
+                f_p2End(es, res)
 
 if confirmed and st.plState >= 3 and st.plState <= 5 and bar_index - st.plEndBar > resultBars and (not na(st.lnEntry) or not na(st.bxZone))
     f_planClear()
@@ -2299,11 +2346,16 @@ quietNow = (not na(sesOpenTime) and time - sesOpenTime < openQuietMin * 60000) o
 windowOK = (tradeWindow == "Any" or (tradeWindow == "Killzones" ? inKzAm or inKzPm or inKzLdn or inLate : tradeWindow == "NY AM + PM" ? array.get(inSesArr, 2) or array.get(inSesArr, 3) : tradeWindow == "NY AM only" ? array.get(inSesArr, 2) : inSbAm or inSbPm)) and not quietNow
 cooled = coolStop and dirNow == nz(st.coolDir) and ((st.swDir == dirNow and st.swBar == nz(st.coolSwBar, -1)) or (st.vpDir == dirNow and st.vpBar == nz(st.coolVpBar, -1) and not (st.swDir == dirNow and st.reactOK and (not needMss or st.mssOK))))
 newPlan = false
-slotWhy = not windowOK ? (quietNow ? "quiet period (open / review / close / halt)" : "outside the trading window") : cooled ? "cooldown after a stop-out" : ""
+// the 2nd plan gives way to a plan on the other side as the plan does (replace pending on): a pending one is cancelled, a free
+// runner (TP1 banked, stop at the entry) is closed as the win it is; an active one holds the other side until it ends
+p2Run   = replacePending and p2.state == 2 and p2.hit >= 1 and p2.be
+p2Yield = replacePending and p2.state == 1 or p2Run
+slotWhy = p2.state != 0 and dirNow == -p2.dir and not p2Yield ? "a plan is already live on the other side" : not windowOK ? (quietNow ? "quiet period (open / review / close / halt)" : "outside the trading window") : cooled ? "cooldown after a stop-out" : ""
 // a plan with TP1 banked and its stop at the entry is a free runner: it gives the slot to the next idea and is closed there as the win it is
 runner = replacePending and st.plState == 2 and st.plHit >= 1 and st.plBe
-// a plan may be saved on this bar (save slot); otherwise a complete candidate can still be followed as a shadow idea
-saveSlot   = windowOK and not cooled and (st.plState != 2 or runner) and (st.plState != 1 or replacePending) and (nz(st.plEndBar, -1) != bar_index or st.plDir != dirNow)
+// a plan may be saved on this bar (save slot; against a live 2nd plan's side only when it gives way); otherwise a complete
+// candidate can still become the 2nd plan or be followed as a shadow idea
+saveSlot   = windowOK and not cooled and (st.plState != 2 or runner) and (st.plState != 1 or replacePending) and (nz(st.plEndBar, -1) != bar_index or st.plDir != dirNow) and (p2.state == 0 or p2.dir == dirNow or p2Yield)
 shadowSlot = shadowMode != "Off" and not isValue and (sh.state == 0 or (sh.state == 2 and sh.hit >= 1))
 
 // every complete candidate is evaluated, even with no save or shadow slot, so the Decision row can say what would be done and why not
@@ -2446,15 +2498,23 @@ if confirmed and st.swDir != 2 and dirNow != 0
         if st.ideaSes != capKey
             st.ideaSes := capKey
             st.ideaCount := 0
-        cntNow = st.ideaCount - (st.plState == 1 or (runner and isBal) ? 1 : 0)      // the plan this candidate may replace frees its own slot
+        // the plan this candidate may replace (and a 2nd plan on the other side that gives way) frees its own slot
+        cntNow = st.ideaCount - (st.plState == 1 or (runner and isBal) ? 1 : 0) - (p2Yield and p2.dir != d and (p2.state == 1 or isBal) ? 1 : 0)
         capOK = sesIdeaCap == 0 or cntNow < sesIdeaCap or (apExtra and gradeNow == "A+" and cntNow < sesIdeaCap + 1)
         optOK = not needOpt or f_optConf(d)
         lateOK = not inLate or family == "Value Continuation" or (st.trendDir != 0 and st.trendDir == d)
         trendOK = trendLock != "Block reversals" or family != "Liquidity Inversion" or st.trendDir == 0 or st.trendDir == d
         replaceOK = st.plState != 1 or d != st.plDir or scoreNow > st.plScore and (model != st.plModel or entry != st.plEntry) and d * entry <= d * st.plEntry
-        // a runner is not closed for a second entry on the VP cross it already trades
-        sameVp = st.plState == 2 and r5VpLed and st.plLed == "VP-led" and st.vpBar <= st.plBar
+        // a runner is not closed for a second entry on the VP cross it already trades; no plan (or shadow) on the 2nd plan's zone
+        sameP2 = p2.state != 0 and (not na(usedFvg) and not na(p2.fvg) ? usedFvg.barIdx == p2.fvg.barIdx and usedFvg.tf == p2.fvg.tf : model == p2.model and nz(zTop, entry) == nz(p2.zTop, p2.entry))
+        sameVp = st.plState == 2 and r5VpLed and st.plLed == "VP-led" and st.vpBar <= st.plBar or sameP2
         canSave = saveSlot and not sameVp and biasOK and gradeOK and floorOK and optOK and capOK and lateOK and trendOK and replaceOK and array.size(tps) > 0
+        // the 2nd plan: a setup refused only because the plan holds the slot. Every gate passed (its own cap count: nothing is
+        // replaced), the plan pending or active and not a free runner, the plan's side, price-action-led, not the plan's zone or
+        // entry, one idea per sweep kept, the 2nd slot free or a free runner, not on the bar the last 2nd plan ended
+        cntP2 = st.ideaCount - (p2Run and isBal ? 1 : 0)
+        sameP1 = entry == st.plEntry or (not na(usedFvg) and not na(st.plFvg) ? usedFvg.barIdx == st.plFvg.barIdx and usedFvg.tf == st.plFvg.tf : model == st.plModel and nz(zTop, entry) == nz(st.plZTop, st.plEntry))
+        toP2 = p2On and not canSave and windowOK and not cooled and (st.plState == 1 or st.plState == 2) and not runner and d == st.plDir and not r5VpLed and not sameP1 and not sameP2 and (p2.state == 0 or p2Run) and nz(p2.endBar, -1) != bar_index and not (oneIdeaPerSweep and r5Sw and st.plBar >= st.swBar) and biasOK and gradeOK and floorOK and optOK and lateOK and trendOK and array.size(tps) > 0 and (sesIdeaCap == 0 or cntP2 < sesIdeaCap or apExtra and gradeNow == "A+" and cntP2 < sesIdeaCap + 1)
         st.pvBar := bar_index
         st.pvDir := d
         st.pvModel := model
@@ -2467,8 +2527,8 @@ if confirmed and st.swDir != 2 and dirNow != 0
         st.pvScore := scoreNow
         st.pvGrade := gradeNow
         st.pvPts := ptsNow
-        st.pvGates := "Window " + f_ck(windowOK) + " · Slot " + f_ck((st.plState != 2 or runner) and not sameVp and (st.plState != 1 or replacePending)) + " · Cooldown " + f_ck(not cooled) + " · Target " + f_ck(array.size(tps) > 0) + " · HTF bias " + f_ck(biasOK) + " · Quality floor " + f_ck(floorOK) + " · Grade " + gradeNow + " ≥ " + gradeFloor + " " + f_ck(gradeOK) + " · HTF FVG / SMT " + f_ck(optOK) + " · Not late " + f_ck(lateOK) + " · Day type " + f_ck(trendOK) + " · Session cap " + f_ck(capOK) + " · Replace " + f_ck(replaceOK)
-        st.pvBlock := canSave ? "" : not saveSlot or sameVp ? (st.plState == 2 ? "a plan is already active" : st.plState == 1 ? "a pending plan is already live" : slotWhy != "" ? slotWhy : "same bar as the last result") : not replaceOK ? "weaker than the pending plan" : array.size(tps) == 0 ? "no target within reach" : not biasOK ? "against the HTF bias" : not floorOK ? "quality floor · no external sweep" : not gradeOK ? "grade " + gradeNow + " below " + gradeFloor : not optOK ? "no HTF FVG / SMT confluence" : not lateOK ? "late-session reversal" : not trendOK ? "trend day against the idea" : "ideas-per-session cap"
+        st.pvGates := "Window " + f_ck(windowOK) + " · Slot " + f_ck((st.plState != 2 or runner) and not sameVp and (st.plState != 1 or replacePending) and (p2.state == 0 or p2.dir == d or p2Yield)) + " · Cooldown " + f_ck(not cooled) + " · Target " + f_ck(array.size(tps) > 0) + " · HTF bias " + f_ck(biasOK) + " · Quality floor " + f_ck(floorOK) + " · Grade " + gradeNow + " ≥ " + gradeFloor + " " + f_ck(gradeOK) + " · HTF FVG / SMT " + f_ck(optOK) + " · Not late " + f_ck(lateOK) + " · Day type " + f_ck(trendOK) + " · Session cap " + f_ck(capOK) + " · Replace " + f_ck(replaceOK)
+        st.pvBlock := canSave ? "" : not saveSlot or sameVp ? (st.plState == 2 ? "a plan is already active" : st.plState == 1 ? "a pending plan is already live" : slotWhy != "" ? slotWhy : sameVp ? "a plan is already on this zone" : "same bar as the last result") : not replaceOK ? "weaker than the pending plan" : array.size(tps) == 0 ? "no target within reach" : not biasOK ? "against the HTF bias" : not floorOK ? "quality floor · no external sweep" : not gradeOK ? "grade " + gradeNow + " below " + gradeFloor : not optOK ? "no HTF FVG / SMT confluence" : not lateOK ? "late-session reversal" : not trendOK ? "trend day against the idea" : "ideas-per-session cap"
         // a tap of the zone on the arming bar counts (the fill is booked at a later close) when that candle opened on the trade side of the
         // zone and wicked into it. The candle that completes a gap has its low / high ON the gap's edge by construction, and a candle that
         // came through the zone (the break of a breaker, the inversion of an IFVG, a close out of a gap it opened inside) is not a retest
@@ -2476,32 +2536,56 @@ if confirmed and st.swDir != 2 and dirNow != 0
         // the same unfilled plan armed again is not a new idea: no second alert (a resting limit was announced as cancelled, so there it is one)
         sameZone = st.plState == 5 and str.startswith(st.lastResult, "Expired") and st.plDir == d and (st.plModel == model or (st.plModel == "IFVG Close" and model == "IFVG Retest")) and nz(st.plZTop, st.plEntry) == nz(zTop, entry)
         rearm = confirmFill and not liveNow and sameZone
-        if not canSave
+        // the same for the 2nd plan's last zone (its res is set once its dir is: it has ended at least once)
+        p2Same = p2.state == 0 and p2.dir == d and str.startswith(p2.res, "Expired") and (p2.model == model or (p2.model == "IFVG Close" and model == "IFVG Retest")) and nz(p2.zTop, p2.entry) == nz(zTop, entry)
+        // a saved plan or 2nd plan on the zone a pending shadow was waiting at makes that shadow redundant (it never became an idea)
+        if (canSave or toP2) and sh.state == 1 and ((not na(usedFvg) and not na(sh.fvg) and sh.fvg.barIdx == usedFvg.barIdx and sh.fvg.tf == usedFvg.tf) or (na(usedFvg) and na(sh.fvg) and sh.dir == d and sh.model == model and sh.zTop == zTop and sh.zBot == zBot))
+            sh.state := 0
+            sh.nPlans -= 1
+            sh.lastFvgBar := -1
+            sh.lastBrkBar := sh.model == "Breaker Retest" ? -1 : sh.lastBrkBar
+            sh.lastOteBar := sh.model == "OTE Retest" ? -1 : sh.lastOteBar
+        if not canSave and not toP2
             if saveSlot and st.plState != 1 and r5VpLed
                 st.vpModel := ""
                 st.holdCount := 0
             // follow the refused setup as a shadow idea (once per zone / level) so its outcome can be tagged and counted
             dupShadow = not na(usedFvg) ? (usedFvg.shDone or (usedFvg.barIdx == sh.lastFvgBar and usedFvg.tf == sh.lastFvgTf)) : sameVp or (st.plState == 1 and st.plModel == model) or (model == "Breaker Retest" ? st.brkBar == sh.lastBrkBar : model == "OTE Retest" ? st.swBar == sh.lastOteBar : st.vpBar == sh.lastVpBar)
-            // (not on the bar the plan itself expired unfilled: it is armed again on the next bar)
-            if shadowSlot and array.size(tps) > 0 and not dupShadow and not (sameZone and st.plEndBar == bar_index) and (shadowMode == "All grades" or gradeOK)
+            // (not on the bar the plan, or the 2nd plan, itself expired unfilled: it is armed again on the next bar)
+            if shadowSlot and array.size(tps) > 0 and not dupShadow and not (sameZone and st.plEndBar == bar_index) and not (p2Same and p2.endBar == bar_index) and (shadowMode == "All grades" or gradeOK)
                 // a shadow runner gives its place to the next refused setup, as the win it is
                 if sh.state == 2
-                    f_shEnd(4, "TP" + str.tostring(sh.hit) + " ✓ · followed until the next shadow")
-                f_shStart(d, entry, sl, R, tps, gradeNow, model, family, led, liveNow, usedFvg, st.pvBlock, farEdge, zTop, zBot)
+                    f_lifeEnd(sh, false, 4, "TP" + str.tostring(sh.hit) + " ✓ · followed until the next shadow")
+                f_lifeStart(sh, d, entry, sl, R, tps, gradeNow, model, family, led, liveNow, usedFvg, st.pvBlock, farEdge, zTop, zBot)
                 sh.touched := tapNow
+        else if toP2
+            // a 2nd-plan runner gives its place to the next 2nd plan, as the win it is (the text keeps 'runner closed': it leaves at this close)
+            if p2.state == 2
+                p2Ev := "CLOSED"
+                f_p2End(4, "TP" + str.tostring(p2.hit) + " ✓ · runner closed for the next idea")
+            f_lifeStart(p2, d, entry, sl, R, tps, gradeNow, model, family, led, liveNow, usedFvg, "2nd", farEdge, zTop, zBot)
+            p2.touched := tapNow
+            p2.legExt := st.legExt
+            // counted, spent and marked at the save as the plan is (no NEW IDEA when the same unfilled 2nd plan is armed again)
+            st.ideaCount += 1
+            st.swUsed := st.swUsed or liveNow and r5Sw
+            st.brkUsed := st.brkUsed or liveNow and model == "Breaker Retest"
+            st.pvBlock := ""
+            if not na(usedFvg)
+                usedFvg.used := not r5Ic or ifvgPendMode
+                usedFvg.traded := true
+            p2New := not (confirmFill and not liveNow and p2Same)
+            p2Go := liveNow
         else
-            // a saved plan on the zone a pending shadow was waiting at makes that shadow redundant (it never became an idea)
-            if sh.state == 1 and ((not na(usedFvg) and not na(sh.fvg) and sh.fvg.barIdx == usedFvg.barIdx and sh.fvg.tf == usedFvg.tf) or (na(usedFvg) and na(sh.fvg) and sh.dir == d and sh.model == model and sh.zTop == zTop and sh.zBot == zBot))
-                sh.state := 0
-                sh.nPlans -= 1
-                sh.lastFvgBar := -1
-                sh.lastBrkBar := sh.model == "Breaker Retest" ? -1 : sh.lastBrkBar
-                sh.lastOteBar := sh.model == "OTE Retest" ? -1 : sh.lastOteBar
             st.plVpBasis := r5Vp ? st.vpRole + " " + st.vpLevel + (r5VpLed ? " · Entry basis" : " · Same direction") : vpLocation
             // the plan this one replaces ends here: a pending plan without a trace, a TP1 runner as the win it already is
             if st.plState == 1 or st.plState == 2
                 planEv := "CLOSED"
                 f_planEnd(st.plState == 1 ? 6 : 4, st.plState == 1 ? "Replaced by a stronger setup" : "TP" + str.tostring(st.plHit) + " ✓ · runner closed for the next idea")
+            // a 2nd plan on the other side gives way (p2Yield): a pending one is cancelled, a free runner closed as the win it is
+            if p2.state != 0 and p2.dir != d
+                p2Ev := p2.state == 2 ? "CLOSED" : confirmFill ? "" : "CANCELLED"
+                f_p2End(p2.state == 2 ? 4 : 5, p2.state == 2 ? "TP" + str.tostring(p2.hit) + " ✓ · runner closed for the next idea" : "Expired · replaced by a plan on the other side")
             st.plState := liveNow ? 2 : 1
             st.swUsed := st.swUsed or liveNow and r5Sw
             st.plDir := d
@@ -2540,10 +2624,12 @@ if confirmed and st.swDir != 2 and dirNow != 0
             newPlan := not rearm
             drawPlanNow := true
 
-// the price a pending plan fills beyond: a close past its zone (and the confirmation distance) once the zone has been tapped
-trig = not confirmFill ? st.plEntry : st.plDir == 1 ? math.max(st.plEntry + confirmDistAtr * atrRisk, nz(st.plZTop, st.plEntry)) : math.min(st.plEntry - confirmDistAtr * atrRisk, nz(st.plZBot, st.plEntry))
-// as shown: the last tick-aligned close that does NOT fill, so the printed 'close > …' / 'close < …' is exact
-trigShown = st.plDir == 1 ? math.floor(trig / tick + 0.000001) * tick : math.ceil(trig / tick - 0.000001) * tick
+// the price a pending plan (or 2nd plan) fills beyond: a close past its zone (and the confirmation distance) once the zone has been
+// tapped; as shown: the last tick-aligned close that does NOT fill, so the printed 'close > …' / 'close < …' is exact
+f_trig(int d, float e, float zT, float zB) =>
+    t = not confirmFill ? e : d == 1 ? math.max(e + confirmDistAtr * atrRisk, nz(zT, e)) : math.min(e - confirmDistAtr * atrRisk, nz(zB, e))
+    [t, d == 1 ? math.floor(t / tick + 0.000001) * tick : math.ceil(t / tick - 0.000001) * tick]
+[trig, trigShown] = f_trig(st.plDir, st.plEntry, st.plZTop, st.plZBot)
 
 // one draw of the final state: an activation in the lifecycle above and / or a plan saved in the candidate block
 if drawPlanNow
@@ -2667,6 +2753,8 @@ var box brkBox = na
 var box oteBox = na
 var line pvLn = na
 var line pvSlLn = na
+var array<line> p2Lns = array.new<line>()
+var box p2Bx = na
 // heavy-draw helpers: a dotted level line from bar b to the tag column; a zone box with its tag (alphas: border, fill, text);
 // one side (high / low) of a session: its line to the tag column, faded when far in Focus, and its tag
 f_dotLine(int b, float y, color c) => line.new(f_x(b), y, xLbl, y, color = c, style = line.style_dotted)
@@ -2737,11 +2825,25 @@ if heavyDraw
         cisdLn := f_dotLine(st.cisdBar, st.cisdLvl, color.new(cc, 25))
         f_edgePush(st.cisdLvl, "CISD", color.new(cc, 10), 2)
     // the last complete setup the gates refused, drawn where a looser filter would show its live idea: dotted entry and stop, tab '<grade> · <model> · not saved'
-    if usePlanDraw and not isLean and st.pvGrade != "" and st.pvBlock != "" and not st.pvSlot and st.pvDir == dirNow and bar_index - st.pvBar <= resultBars and not planLive
+    if usePlanDraw and not isLean and st.pvGrade != "" and st.pvBlock != "" and not st.pvSlot and st.pvDir == dirNow and bar_index - st.pvBar <= resultBars and not planLive and p2.state == 0
         pc = color.new(st.pvDir == 1 ? bullCol : bearCol, 50)
         pvLn := f_dotLine(st.pvBar, st.pvEntry, pc)
         pvSlLn := f_dotLine(st.pvBar, st.pvSl, color.new(chart.fg_color, 60))
         f_edgePush(st.pvEntry, st.pvGrade + " · " + st.pvModel + " · not saved", pc, 2)
+    // the 2nd plan while it is live: its pending zone (labelled), or dotted entry, stop and targets with '2nd' tabs; a finished one keeps its tag
+    for l2 in p2Lns
+        line.delete(l2)
+    array.clear(p2Lns)
+    box.delete(p2Bx)
+    c2 = p2.dir == 1 ? bullCol : bearCol
+    if usePlanDraw and p2.state == 1
+        p2Bx := f_zoneBox(p2.bar, p2.zTop, p2.zBot, c2, 50, line.style_dotted, 100, "2nd " + p2.grade + " · " + p2.model, 30)
+    if usePlanDraw and p2.state == 2
+        p2Ys = array.concat(array.from(p2.entry, p2.sl), p2.tps)
+        for [i, y] in p2Ys
+            cY = i == 0 ? c2 : r4Grey
+            array.push(p2Lns, f_dotLine(p2.bar, y, cY))
+            f_edgePush(y, "2nd " + (i == 0 ? p2.grade + " " + p2.model : i == 1 ? (p2.be ? "BE" : "SL") : "TP" + str.tostring(i - 1) + (i - 2 < p2.hit ? " ✓" : "")), cY, 2)
     f_planLabels()
     f_edgeFlush()
 
@@ -2769,7 +2871,7 @@ resultFresh = st.plState >= 3 and st.plState <= 5 and bar_index - st.plEndBar <=
 // both panels: the chart background at 10 % transparency, a faint frame, no inner borders
 f_panel(p, c, r) => table.new(p, c, r, bgcolor = color.new(chart.bg_color, 10), border_width = 0, frame_color = color.new(chart.fg_color, 80), frame_width = 1)
 var table cl  = f_panel(clPos, 2, 28)
-var table egT = f_panel(f_pos(edgePosIn), 6, 32)
+var table egT = f_panel(f_pos(edgePosIn), 6, 33)
 
 txtCol  = chart.fg_color
 dimCol  = color.new(chart.fg_color, 45)
@@ -2787,8 +2889,8 @@ f_add(string k, string v, color c, string t, color b) =>
         array.push(rk, k)
 // a stats row: head · win · mid · base · net R (from the Edge report sums at eb: 0 saved, 6 filtered) · tail · stops · flat
 f_statsRow(string head, string mid, int w, int l, float g, int eb, string tail, int x) => head + " · win " + f_pct(w, w + l) + mid + " · base " + f_pct(g, w + l) + (array.get(egA, eb + 5) > 0 ? " · net " + (array.get(egA, eb + 3) >= 0 ? "+" : "") + str.tostring(array.get(egA, eb + 3) / array.get(egA, eb + 5), "#.##") + "R" : "") + tail + " · stops " + str.tostring(l) + " · flat " + str.tostring(x)
-// what a pending plan waits for: n confirming closes beyond the shown trigger
-f_closesTxt(int n) => (n > 1 ? "2 closes " : "a close ") + (st.plDir == 1 ? "> " : "< ") + f_price(trigShown)
+// what a pending plan (side d) waits for: n confirming closes beyond the shown trigger t
+f_closesTxt(int n, int d, float t) => (n > 1 ? "2 closes " : "a close ") + (d == 1 ? "> " : "< ") + f_price(t)
 // the plan's state, read by the checklist and the alert below (nothing in between changes it)
 r6Act  = st.plState == 2
 r6Pend = st.plState == 1
@@ -2824,14 +2926,15 @@ if barstate.islast
         macroCol = macroOn ? okCol : dimCol
         macroBg  = macroOn ? color.new(okCol, 85) : #ffffff00
         shadowTxt = f_statsRow("Filtered · " + str.tostring(sh.nPlans), "", sh.nWin, sh.nLoss, nz(sh.geoSum), 6, "", sh.nExp)
-        statsTxt = f_statsRow((shadowMode != "Off" ? "Saved · " : "") + str.tostring(st.nPlans) + " ideas", " (TP1)", st.nWin, st.nLoss, st.geoSum, 0, " · full " + f_pct(st.nFull, st.nWin + st.nLoss), st.nExp)
+        // the 2nd plan's ideas are saved ideas (its geoSum starts na)
+        statsTxt = f_statsRow((shadowMode != "Off" ? "Saved · " : "") + str.tostring(st.nPlans + p2.nPlans) + " ideas", " (TP1)", st.nWin + p2.nWin, st.nLoss + p2.nLoss, st.geoSum + nz(p2.geoSum), 0, " · full " + f_pct(st.nFull + p2.nFull, st.nWin + p2.nWin + st.nLoss + p2.nLoss), st.nExp + p2.nExp)
         // Decision aid: PENDING (what fills the plan) · GO (filled: enter) · LIVE (manage) · END (result) · NO (a complete setup was refused, with the gate) · WAIT (what is still missing)
         // the side follows the preview direction: the plan's own while a plan is live, the only time the plan rows below are shown
         pvD = planLive ? st.plDir : st.pvDir
         side = pvD == 1 ? "LONG" : "SHORT"
         r6At = side + " at " + f_price(st.plEntry)
         livTxt = (bar_index - st.plBar <= 2 and st.plHit == 0 ? "GO · " : "LIVE · ") + r6At + " · SL " + f_price(st.plSl) + (st.plBe ? " BE" : "") + (st.plHit < array.size(st.plTps) ? " · next TP" + str.tostring(st.plHit + 1) + " " + f_price(array.get(st.plTps, st.plHit)) : "")
-        pndTxt = confirmFill ? "PENDING · " + side + (st.plTouched ? " · tapped, GO needs " : " · tap the zone, then ") + f_closesTxt(confirmBars - st.plConfirmN) : "GO · limit " + r6At + " · wait for the fill"
+        pndTxt = confirmFill ? "PENDING · " + side + (st.plTouched ? " · tapped, GO needs " : " · tap the zone, then ") + f_closesTxt(confirmBars - st.plConfirmN, st.plDir, trigShown) : "GO · limit " + r6At + " · wait for the fill"
         noWhy = pvFresh and st.pvBlock != "" and st.pvDir == dirNow and not st.pvSlot ? st.pvBlock : r6Two or dirNow == 0 ? "" : slotWhy
         r6Leg = math.abs(st.legExt - st.swExt)
         scanTxt = noWhy != "" ? "NO · " + noWhy : "WAIT · " + (r6Two ? "two-sided sweep, let it resolve" : dirNow == 0 ? "no liquidity sweep or value context yet" : r6Same and not st.reactOK ? (beyondN > 0 ? "closed back beyond the swept level" : "sweep in, no displacement / reversal yet") : r6Same and needMss and not st.mssOK ? "no structure shift (CISD / MSS) yet" : r6Same and r6Leg < legMinAtr * atr ? "leg " + str.tostring(r6Leg / atr, "#.#") + " < " + str.tostring(legMinAtr) + " ATR" : st.vpDir == dirNow and not r6Same ? (st.vpKind != "Rotation" ? "value breakout, needs an FVG retest" : vpLedOn ? "value context, no retest / hold yet" : "value context, needs an FVG retest") : "no zone retest yet")
@@ -2861,7 +2964,8 @@ if barstate.islast
         if ibDone
             f_add("Day", dayTxt, st.trendDir != 0 ? warnCol : dimCol, "", na)
         f_add("Liq left", f_liqLeft(), dimCol, "", na)
-        f_add("Decision", decTxt, decCol, decTip, na)
+        // a live 2nd plan as a second line of the Decision row
+        f_add("Decision", decTxt + (p2.state == 0 ? "" : "\n2nd · " + (p2.state == 2 ? "LIVE " : "PENDING ") + (p2.dir == 1 ? "LONG " : "SHORT ") + f_price(p2.entry) + " · SL " + f_price(p2.sl) + (p2.be ? " BE" : "")), decCol, decTip, na)
         f_add("Plan preview", pvTxt, pvCol, planLive ? st.plPts : pvFresh ? st.pvPts : "", na)
         f_add("Macro Window", macroTxt, macroCol, "", macroBg)
         if clLayout == "Full" and (planLive or (resultFresh and st.plState == 3))
@@ -2877,12 +2981,14 @@ if barstate.islast
     // Edge report: a header row, then every row with a filled idea. Edge = win − base in % points; a cell turns green / red only when
     // it lies beyond two standard errors, the range luck alone gives with that many ideas, and its row holds 5 ideas or more
     if useEdge
-        table.clear(egT, 0, 0, 5, 31)
+        table.clear(egT, 0, 0, 5, 32)
         egH = str.split("Edge report · saved + filtered|n|win|base|edge|net R", "|")
         egHT = str.split("Every followed idea, split by what refused it, time of day at the signal, model, side, sweep and grade|Filled ideas (decided + flat)|TP1 before the stop, of the decided ideas|The win rate random prices give with the same stop and TP1 distances|win − base in % points: what the setups add over chance|Average result per filled idea in R (risk to the stop) after costs of " + str.tostring(costPts) + " points", "|")
         er = 0
-        for i = -1 to 30
-            eb = math.max(i, 0) * 6
+        for i = -1 to 31
+            // shown in this order: header, All saved, Saved · 2nd plan (row 31), then rows 1–30
+            ri = i == 1 ? 31 : i > 1 ? i - 1 : i
+            eb = math.max(ri, 0) * 6
             nD = array.get(egA, eb)
             nF = array.get(egA, eb + 5)
             r6D = math.max(nD, 1)
@@ -2900,16 +3006,26 @@ if barstate.islast
                     r6X = r6E ? ew - eg : mR
                     r6S = r6E ? 2 * se : 2 * seR
                     r6Ok = c > 3 and (r6E ? nD : nF) >= 5
-                    table.cell(egT, c, er, r6Hd ? array.get(egH, c) : c == 0 ? array.get(egN, i) : c == 1 ? str.tostring(nF, "#") : c < 4 ? f_pct(array.get(egA, eb + c - 1), nD) : r6E and nD <= 0 ? "–" : (r6X >= 0 ? "+" : "") + (r6E ? str.tostring(math.round(100 * r6X)) : str.tostring(r6X, "#.##")), text_color = r6Hd ? txtCol : r6Ok and r6X > r6S ? okCol : r6Ok and r6X < -r6S ? bearCol : dimCol, bgcolor = r6Hd ? headBg : #ffffff00, text_size = panelSize, text_halign = c == 0 ? text.align_left : text.align_center, tooltip = r6Hd ? array.get(egHT, c) : c < 4 ? "" : "Luck alone moves this by about ±" + (r6E ? str.tostring(math.round(100 * r6S)) + " points over " + str.tostring(nD, "#") + " decided ideas" : str.tostring(r6S, "#.##") + "R"))
+                    table.cell(egT, c, er, r6Hd ? array.get(egH, c) : c == 0 ? array.get(egN, ri) : c == 1 ? str.tostring(nF, "#") : c < 4 ? f_pct(array.get(egA, eb + c - 1), nD) : r6E and nD <= 0 ? "–" : (r6X >= 0 ? "+" : "") + (r6E ? str.tostring(math.round(100 * r6X)) : str.tostring(r6X, "#.##")), text_color = r6Hd ? txtCol : r6Ok and r6X > r6S ? okCol : r6Ok and r6X < -r6S ? bearCol : dimCol, bgcolor = r6Hd ? headBg : #ffffff00, text_size = panelSize, text_halign = c == 0 ? text.align_left : text.align_center, tooltip = r6Hd ? array.get(egHT, c) : c < 4 ? "" : "Luck alone moves this by about ±" + (r6E ? str.tostring(math.round(100 * r6S)) + " points over " + str.tostring(nD, "#") + " decided ideas" : str.tostring(r6S, "#.##") + "R"))
                 er += 1
 
 // ───────────────────────────── Alerts ─────────────────────────────
-// one alert() stream for the whole plan: NEW IDEA (armed) · ENTRY (filled at this close) · TPn ✓ · CLOSED
+// one alert() stream for the whole plan: NEW IDEA (armed) · ENTRY (filled at this close) · TPn ✓ · CLOSED. The 2nd plan's messages
+// start '2nd PLAN · '; on a bar where both plans have one, the 2nd plan's rides in the same alert() call after ' ‖ '
+p2Msg = ""
+if p2New or p2Go or p2Ev != ""
+    [t2, t2Shown] = f_trig(p2.dir, p2.entry, p2.zTop, p2.zBot)
+    tp2Txt = ""
+    for [i, tp] in p2.tps
+        tp2Txt += " · TP" + str.tostring(i + 1) + " " + f_price(tp)
+    p2Msg := "2nd PLAN · " + (p2New ? (p2Ev != "" ? "PREVIOUS 2nd PLAN CLOSED · " : "") + "NEW IDEA" : p2Go ? "ENTRY" : p2Ev) + " · LSP " + (p2.dir == 1 ? "Bull · LONG" : "Bear · SHORT") + " · Grade " + p2.grade + " · " + p2.family + " · " + p2.model + " · " + syminfo.ticker + " " + chartTfLabel + " · Entry " + (p2.state == 1 and confirmFill ? (p2.touched ? "on " : "after a zone tap, on ") + f_closesTxt(confirmBars, p2.dir, t2Shown) : f_price(p2.entry)) + " · SL " + f_price(p2.sl) + tp2Txt + " · " + (p2.state == 2 ? "ACTIVE" : p2.state == 1 ? "Pending" : p2.res)
 if newPlan or planGo or planEv != ""
     tpTxt = ""
     for [i, tp] in st.plTps
         tpTxt := tpTxt + " · TP" + str.tostring(i + 1) + " " + f_price(tp)
-    alert((newPlan ? (planEv != "" ? "PREVIOUS PLAN CLOSED · " : "") + "NEW IDEA" : planGo ? "ENTRY" : planEv) + " · LSP " + (st.plDir == 1 ? "Bull · LONG" : "Bear · SHORT") + " · Grade " + st.plGrade + " · " + st.plFamily + " · " + st.plModel + " (" + st.plLed + ") · " + syminfo.ticker + " " + chartTfLabel + " · Entry " + (r6Pend and confirmFill ? (st.plTouched ? "on " : "after a zone tap, on ") + f_closesTxt(confirmBars) : f_price(st.plEntry)) + " · SL " + f_price(st.plSl) + tpTxt + " · " + (r6Act ? "ACTIVE" : r6Pend ? "Pending" : st.lastResult), alert.freq_once_per_bar_close)
+    alert((newPlan ? (planEv != "" ? "PREVIOUS PLAN CLOSED · " : "") + "NEW IDEA" : planGo ? "ENTRY" : planEv) + " · LSP " + (st.plDir == 1 ? "Bull · LONG" : "Bear · SHORT") + " · Grade " + st.plGrade + " · " + st.plFamily + " · " + st.plModel + " (" + st.plLed + ") · " + syminfo.ticker + " " + chartTfLabel + " · Entry " + (r6Pend and confirmFill ? (st.plTouched ? "on " : "after a zone tap, on ") + f_closesTxt(confirmBars, st.plDir, trigShown) : f_price(st.plEntry)) + " · SL " + f_price(st.plSl) + tpTxt + " · " + (r6Act ? "ACTIVE" : r6Pend ? "Pending" : st.lastResult) + (p2Msg == "" ? "" : " ‖ " + p2Msg), alert.freq_once_per_bar_close)
+else if p2Msg != ""
+    alert(p2Msg, alert.freq_once_per_bar_close)
 
 
 // ───────────────────────────── Backtest orders (strategy build only) ─────────────────────────────
@@ -2919,11 +3035,26 @@ if newPlan or planGo or planEv != ""
 // over to a setup that is live at once re-enters on the next bar's close). 'All at TP1' exits everything at TP1,
 // so the tester's win rate comes close to the TP1 hit rate the panel shows (the tester also counts a plan closed
 // at its time-out, and fills on the raw high / low); 'All at the last target' is one exit at the farthest one.
+// The 2nd plan (same side as the plan) trades the same way as its own entry id "LSP2", with its own stop, targets and
+// 'Contracts per trade', and is flattened when it ends; "LSP" reads only its own open size, so an open "LSP2" never changes
+// the plan's orders. An entry waits a bar while the other id still holds a position on the other side (the bar one plan's
+// close order is still unfilled), so the tester never holds a long and a short at once. With the 2nd plan off no "LSP2"
+// order is ever sent and every "LSP" order is the round-10 one.
 // (The ⑩ Backtest inputs are declared after the markDays input, see there.)
 btSplit = btExit == "Scale out at each target"
+// signed size of the open trades of one entry id (the tester's position_size adds both plans together)
+f_idPos(string id) =>
+    s = 0.0
+    i = 0
+    while i < strategy.opentrades
+        s += strategy.opentrades.entry_id(i) == id ? strategy.opentrades.size(i) : 0.0
+        i += 1
+    s
+btPos1 = f_idPos("LSP")
+btPos2 = f_idPos("LSP2")
 var int btPlanBar = na
-// a plan that has just become ACTIVE while the tester is flat: enter at this close
-btNew = confirmed and st.plState == 2 and strategy.position_size == 0 and (na(btPlanBar) or btPlanBar != st.plBar)
+// a plan that has just become ACTIVE while its own id is flat (and no 2nd-plan trade is open on the other side): enter at this close
+btNew = confirmed and st.plState == 2 and btPos1 == 0 and btPos2 * st.plDir >= 0 and (na(btPlanBar) or btPlanBar != st.plBar)
 btPlanBar := btNew ? st.plBar : btPlanBar
 if btNew
     // the trade list carries what R needs: grade · model · sweep (ext / int) · the plan's risk in points (entry → original stop,
@@ -2931,17 +3062,33 @@ if btNew
     btRisk = st.plR
     strategy.entry("LSP", st.plDir == 1 ? strategy.long : strategy.short, qty = btQty, comment = st.plGrade + " " + st.plModel + (nz(st.plCat) >= 10 ? " ext " : " int ") + str.tostring(btRisk, "#.##") + "pt TP1 " + str.tostring(math.abs(array.get(st.plTps, 0) - st.plEntry) / btRisk, "#.##") + "R")
 // the exits are sent on the entry bar and again on every bar in the position, so they follow the plan's stop; none while the tester is flat
-if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or strategy.position_size != 0)
+if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or btPos1 != 0)
     slNow = st.plSl
     nT = array.size(st.plTps)
     // a partial exit is a whole number of contracts worked out here, so the split does not depend on how the tester rounds a share,
     // and it is only sent while the position still holds its share (on the entry bar, then until it has filled);
     // the last exit carries no size and takes what is left, so no contract is ever without a stop and a target
     btPart = math.floor(btQty / (nT == 3 ? 3 : 2))
-    if btSplit and nT >= 2 and btPart > 0 and (btNew or strategy.position_size * st.plDir > btQty - btPart)
+    if btSplit and nT >= 2 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - btPart)
         strategy.exit("TP1", "LSP", qty = btPart, limit = array.get(st.plTps, 0), stop = slNow)
-    if btSplit and nT == 3 and btPart > 0 and (btNew or strategy.position_size * st.plDir > btQty - 2 * btPart)
+    if btSplit and nT == 3 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - 2 * btPart)
         strategy.exit("TP2", "LSP", qty = btPart, limit = array.get(st.plTps, 1), stop = slNow)
     strategy.exit("TP last", "LSP", limit = array.get(st.plTps, btExit == "All at TP1" ? 0 : nT - 1), stop = slNow)
-if confirmed and strategy.position_size != 0 and (st.plState != 2 or btPlanBar != st.plBar)
+if confirmed and btPos1 != 0 and (st.plState != 2 or btPlanBar != st.plBar)
     strategy.close("LSP", comment = "plan ended")
+// the 2nd plan: the same rules on its own id, exit ids and bar (a 2nd plan handed over gets a new bar, so the old trade is flattened)
+var int bt2Bar = na
+bt2New = confirmed and p2.state == 2 and btPos2 == 0 and btPos1 * p2.dir >= 0 and (na(bt2Bar) or bt2Bar != p2.bar)
+bt2Bar := bt2New ? p2.bar : bt2Bar
+if bt2New
+    strategy.entry("LSP2", p2.dir == 1 ? strategy.long : strategy.short, qty = btQty, comment = "2nd " + p2.grade + " " + p2.model + (nz(p2.cat) >= 10 ? " ext " : " int ") + str.tostring(p2.R, "#.##") + "pt TP1 " + str.tostring(math.abs(array.get(p2.tps, 0) - p2.entry) / p2.R, "#.##") + "R")
+if confirmed and p2.state == 2 and bt2Bar == p2.bar and (bt2New or btPos2 != 0)
+    n2 = array.size(p2.tps)
+    b2Part = math.floor(btQty / (n2 == 3 ? 3 : 2))
+    if btSplit and n2 >= 2 and b2Part > 0 and (bt2New or btPos2 * p2.dir > btQty - b2Part)
+        strategy.exit("2nd TP1", "LSP2", qty = b2Part, limit = array.get(p2.tps, 0), stop = p2.sl)
+    if btSplit and n2 == 3 and b2Part > 0 and (bt2New or btPos2 * p2.dir > btQty - 2 * b2Part)
+        strategy.exit("2nd TP2", "LSP2", qty = b2Part, limit = array.get(p2.tps, 1), stop = p2.sl)
+    strategy.exit("2nd TP last", "LSP2", limit = array.get(p2.tps, btExit == "All at TP1" ? 0 : n2 - 1), stop = p2.sl)
+if confirmed and btPos2 != 0 and (p2.state != 2 or bt2Bar != p2.bar)
+    strategy.close("LSP2", comment = "2nd plan ended")
