@@ -9,6 +9,8 @@
   --text-2: #666666;
   --border: rgba(11, 11, 11, 0.10);
   --border-strong: rgba(11, 11, 11, 0.20);
+  --field-border: #8a8a8a; /* the edge of a box, menu or option card: 3.45:1 on --surface */
+  --placeholder: #707070; /* 4.95:1 on --surface */
   --grid: #e7e7e7;
   --axis: #c2c2c2;
   --accent: #257de0;
@@ -41,6 +43,8 @@
     --text-2: #9c9c9c;
     --border: rgba(255, 255, 255, 0.10);
     --border-strong: rgba(255, 255, 255, 0.22);
+    --field-border: #6e6e6e; /* 3.45:1 on --surface */
+    --placeholder: #8f8f8f; /* 5.44:1 on --surface */
     --grid: #303030;
     --axis: #474747;
     --accent: #338ced;
@@ -61,8 +65,10 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-/* Anything scrolled to or focused stops below the sticky top bar (62 px tall; 137 px in a narrow window, see below). */
-html { scroll-padding-top: 76px; }
+/* Anything scrolled to or focused stops below the sticky top bar (62 px tall; 102 px when the tabs have a row of
+   their own, 113 px when they stack their icons over their names: see the 1050 and 760 px rules below), and a little
+   above the bottom of the window, so a focus ring isn't cut there either. */
+html { scroll-padding-top: 76px; scroll-padding-bottom: 8px; }
 body {
   background: var(--page);
   color: var(--text);
@@ -77,6 +83,7 @@ h1 { font-size: 22px; font-weight: 650; }
 h2 { font-size: 17px; font-weight: 650; }
 h3 { font-size: 15px; font-weight: 650; }
 [hidden] { display: none !important; }
+.vh { position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 .muted { color: var(--text-2); }
 .small { font-size: 13px; }
 .num { font-variant-numeric: tabular-nums; }
@@ -95,21 +102,36 @@ h3 { font-size: 15px; font-weight: 650; }
 .brand-mark svg { width: 16px; height: 16px; }
 .tabs { display: flex; gap: 4px; background: var(--surface-2); padding: 4px; border-radius: 10px; }
 .tabs button {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   border: 0; background: transparent; color: var(--text-2);
-  font: inherit; font-size: 14px; font-weight: 550;
+  font: inherit; font-size: 14px; font-weight: 550; white-space: nowrap;
   padding: 6px 14px; border-radius: 7px; cursor: pointer;
 }
+.tabs button > svg { width: 16px; height: 16px; flex: none; }
+.tabs button .short { display: none; }
 .tabs button:hover { color: var(--text); }
-.tabs button[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.tabs button[aria-selected="true"] {
+  background: var(--surface); color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 -2px 0 var(--accent);
+}
+.tabs button[aria-selected="true"] > svg { color: var(--accent); }
+@media (prefers-color-scheme: dark) { .tabs button[aria-selected="true"] { background: var(--surface-3); } }
+/* How many results came in on a tab while another one was shown: on the tab's corner, so the tab keeps its size */
+.tab-badge {
+  position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+  background: var(--accent-strong); color: #fff; box-shadow: 0 0 0 2px var(--surface-2);
+  font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
 /* The header's status button: "Ready", or an amber pill that says what's wrong with an underlined "How to fix", or
-   "App stopped" in red. A shorter label in a narrower window (see the 1200 px rule below). */
+   "App stopped" in red. A shorter label in a narrower window (see the 1265 px rule below). */
 .status-pill {
   margin-left: auto; display: flex; align-items: center; gap: 7px; flex: none;
   font: inherit; font-size: 13px; color: var(--text-2); white-space: nowrap;
   background: transparent; border: 1px solid transparent; border-radius: 999px; padding: 4px 11px 4px 9px; cursor: pointer;
 }
 .status-pill:hover { background: var(--surface-2); }
-.status-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.status-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 999px; } /* its ring stays round: the shared one below has 6px corners */
 .status-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
 .status-pill svg { width: 16px; height: 16px; flex: none; }
 .status-pill .narrow { display: none; }
@@ -137,15 +159,24 @@ main { max-width: 1120px; margin: 0 auto; padding: 28px 24px 80px; }
 @keyframes card-flash { from { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-wash); } }
 .card:focus { outline: none; }
 .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* One focus ring for everything the keyboard reaches. :where() adds no weight, so a part's own ring, corners or
+   offset (the status button, the cards, the choices in a row) still win. */
+:where(button, a, summary, [role="tab"], th[tabindex], .transcript[tabindex]):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px;
+}
 textarea, input[type="text"], input[type="password"], input[type="url"], input[type="search"], select {
   font: inherit; color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--field-border);
   border-radius: 8px;
   padding: 8px 10px;
 }
 textarea { width: 100%; resize: vertical; min-height: 96px; line-height: 1.45; font-size: 14px; }
+:is(textarea, input[type="text"], input[type="password"], input[type="url"], input[type="search"], input[type="number"], select):hover:not(:focus) { border-color: var(--text-2); }
 textarea:focus, input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+::placeholder { color: var(--placeholder); opacity: 1; }
+/* The name over a form's main box ("Links") */
+.field-label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 600; color: var(--text); }
 input[type="text"], input[type="password"], input[type="url"] { width: 100%; }
 input.short, .setting .row > input.short { width: 180px; flex: 0 1 180px; min-width: 120px; }
 select { padding-right: 28px; max-width: 100%; }
@@ -155,7 +186,6 @@ label { font-size: 14px; }
 .options .field select { color: var(--text); min-width: 0; } /* a long option can't widen a phone screen */
 .check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
 .check input { width: 16px; height: 16px; accent-color: var(--accent-strong); margin: 0; }
-.options .spacer { flex: 1; }
 
 button.btn, a.btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -205,6 +235,7 @@ button.btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
   background: var(--surface-2); border-radius: 8px; padding: 14px 16px;
   max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   font-size: 15px; line-height: 1.65; margin: 0;
+  scroll-padding: 8px; /* a time reached by Tab stops clear of the box's edge, with its ring */
 }
 .transcript .ts { color: var(--text-2); font-variant-numeric: tabular-nums; margin-right: 2px; }
 .transcript a.ts:hover { color: var(--accent); }
@@ -264,7 +295,7 @@ mark.hook { background: color-mix(in srgb, var(--accent) 18%, transparent); colo
    Settings can't widen the page. */
 .panel, .results, .result, .files, .settings-grid, .setting { grid-template-columns: minmax(0, 1fr); }
 .folder-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--text-2); margin-top: 10px; }
-.folder-line code { background: var(--surface-2); padding: 2px 6px; border-radius: 6px; font-size: 12px; color: var(--text); }
+.folder-line code { background: var(--surface-2); padding: 2px 6px; border-radius: 6px; font-size: 12px; color: var(--text); overflow-wrap: anywhere; } /* a long folder fits a phone */
 
 /* ---------- files from this computer */
 .drop {
@@ -287,6 +318,21 @@ mark.hook { background: color-mix(in srgb, var(--accent) 18%, transparent); colo
 .ai-note { margin: 10px 0 0; color: var(--text-2); }
 .ai-note.warn { color: var(--text); border-left: 3px solid var(--warning); padding-left: 10px; }
 .ai-note:empty { display: none; }
+
+/* A form's last row: its note on the left (the sites it knows, what Describe costs, where files go), taking the room
+   the button leaves and wrapping beside it; its main button on the right, in the same place on every tab, with
+   "or press Ctrl+Enter" just left of it (the two never part). In a narrow phone the button takes the whole width under
+   the note. */
+.form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.form-actions > :not(.form-start) { flex: 1 1 260px; min-width: 0; margin-top: 0; }
+.form-start { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.start-hint { font-size: 13px; color: var(--text-2); white-space: nowrap; }
+/* Why a press of the main button didn't start anything: in red under the button, until the form is changed or the
+   next start works */
+.form-error { display: flex; align-items: flex-start; gap: 6px; margin: 10px 0 0; font-size: 14px; color: var(--critical-text); overflow-wrap: anywhere; }
+.form-error:empty { display: none; }
+.form-error > svg { width: 15px; height: 15px; flex: none; margin-top: 3px; color: var(--critical); }
+.analytics-form .form-error { margin: 0; }
 
 /* ---------- describe a video */
 details.section { border-top: 1px solid var(--border); padding-top: 10px; }
@@ -427,6 +473,9 @@ blockquote.speech .said { font-style: normal; font-weight: 600; }
 .table-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--border); }
 .act-label { font-size: 14px; color: var(--text-2); margin-right: 2px; }
 .table-wrap { overflow: auto; max-height: 640px; }
+/* The keyboard moving through the rows: the row it reaches stops clear of the column names that stay at the top, and
+   of the edges, so its ring is never cut off */
+.table-wrap { scroll-padding: 44px 8px 8px; }
 /* While it can scroll sideways, the right edge fades: more columns are there. The shade lies over the table and
    stops short of its scrollbars (app.js, tableEdge), which show at all times on Windows. */
 .table-box { position: relative; min-width: 0; }
@@ -441,6 +490,7 @@ table.data th, table.data td { padding: 8px 10px; border-bottom: 1px solid var(-
 table.data th { position: sticky; top: 0; background: var(--surface); z-index: 1; font-size: 12px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
 table.data th.sortable { cursor: pointer; user-select: none; }
 table.data th.sortable:hover { color: var(--text); }
+table.data th[tabindex]:focus-visible { outline-offset: -2px; } /* inside the table's scrolling box, which cuts off what sticks out */
 table.data th .arrow { display: inline-block; width: 10px; }
 table.data td.n, table.data th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 table.data tr:hover td { background: var(--surface-2); }
@@ -479,14 +529,20 @@ details.desc p { white-space: pre-wrap; font-size: 14px; color: var(--text-2); m
 .saved-note svg { width: 14px; height: 14px; align-self: center; }
 /* Only the choices themselves: a key box's own label inside a choice's settings must not look like a choice. */
 .radio-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
-.radio-cards > label { border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; align-content: start; cursor: pointer; }
+.radio-cards > label { border: 1px solid var(--field-border); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; align-content: start; cursor: pointer; }
+.radio-cards:not(.list) > label:hover { border-color: var(--text-2); }
 .radio-cards > label:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; background: var(--accent-wash); }
+/* The keyboard on a choice: the ring goes round the whole choice, not the small round button in it (only the
+   choices themselves: a key box inside a choice's settings keeps its own ring) */
+.radio-cards > label:has(input[type="radio"]:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.radio-cards > label input[type="radio"]:focus-visible { outline: none; }
 .radio-cards > label input { accent-color: var(--accent-strong); margin: 0 6px 0 0; }
 .radio-cards .t { font-weight: 600; display: flex; align-items: center; }
 .radio-cards .d { font-size: 13px; color: var(--text-2); }
 /* The AI choices as a list: name and a short description on one line, and the settings of the picked one (its key,
    its model) open right under it. */
-.radio-cards.list { grid-template-columns: minmax(0, 1fr); gap: 0; border: 1px solid var(--border-strong); border-radius: 10px; overflow: hidden; }
+.radio-cards.list { grid-template-columns: minmax(0, 1fr); gap: 0; border: 1px solid var(--field-border); border-radius: 10px; overflow: hidden; }
+.radio-cards.list > label:has(input[type="radio"]:focus-visible) { outline-offset: -3px; } /* inside the list, which cuts off what sticks out */
 .radio-cards.list > label {
   grid-template-columns: 220px minmax(0, 1fr); gap: 2px 16px; align-items: baseline;
   padding: 10px 14px; border: 0; border-top: 1px solid var(--border); border-radius: 0;
@@ -494,6 +550,8 @@ details.desc p { white-space: pre-wrap; font-size: 14px; color: var(--text-2); m
 .radio-cards.list > label:first-child { border-top: 0; }
 .radio-cards.list > label:has(input:checked) { box-shadow: inset 3px 0 0 var(--accent); }
 .choice-settings { display: grid; gap: 10px; padding: 4px 14px 14px 38px; background: var(--accent-wash); box-shadow: inset 3px 0 0 var(--accent); }
+/* On the picked choice's blue row a box's edge has to be a little lighter in dark mode to keep 3:1 against it */
+@media (prefers-color-scheme: dark) { .choice-settings { --field-border: #767676; } }
 /* A key: its name, whether one is saved and where to get one; then the box and its buttons; then a hint that stays
    while you type, and what the check found. */
 .key-field { display: grid; gap: 6px; }
@@ -593,7 +651,7 @@ textarea.command {
 }
 input[type="number"] {
   font: inherit; color: var(--text); background: var(--surface);
-  border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 8px;
+  border: 1px solid var(--field-border); border-radius: 8px; padding: 6px 8px;
 }
 .setting .row > input.tiny { flex: 0 0 auto; width: 84px; min-width: 0; }
 .example-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; }
@@ -616,6 +674,18 @@ input[type="number"] {
 .btn.danger-text { color: var(--critical-text); border-color: color-mix(in srgb, var(--critical) 55%, transparent); }
 
 .empty { text-align: center; color: var(--text-2); padding: 28px 12px; font-size: 14px; }
+
+/* Under an empty results box: what will show up there. It goes while the box holds a card (new, brought back after a
+   reload, or opened from an Earlier list) and comes back when the last one is removed. :has() looks at the cards
+   only, so neither spaces nor the results' header can keep it away. */
+.first-time {
+  border: 1.5px dashed var(--border-strong); border-radius: 12px; padding: 24px 20px;
+  display: grid; gap: 8px; justify-items: center; text-align: center;
+  color: var(--text-2); font-size: 14px; max-width: 560px; width: 100%; margin: 0 auto;
+}
+.first-time > svg { width: 24px; height: 24px; color: var(--text-2); }
+.first-time p { margin: 0; }
+.results:has(> .card) + .first-time, #a-results:has(> *) + .first-time { display: none; }
 
 /* After the app was started again: where the results from before are */
 .restart-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--radius); background: var(--accent-wash); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
@@ -669,18 +739,23 @@ details.earlier[open] > summary { border-bottom: 1px solid var(--border); }
   width: max-content; max-width: min(560px, calc(100vw - 32px));
 }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+#toast.show.error { pointer-events: auto; cursor: pointer; }
 /* The Start file's name ("Start-Windows") isn't split at its hyphen: it's the name to look for on the computer. */
 .nowrap { white-space: nowrap; }
 
-/* The header keeps one row: the status button's label gets shorter before the tabs run out of room, and in a
-   narrower window the tabs move to a row of their own. (The longest labels need about 1110 and 910 px; the rest
-   is room for wider fonts.) */
-@media (max-width: 1200px) {
+/* The header keeps one row: first the tabs move a little closer together, then the status button's label gets
+   shorter before the tabs run out of room, and in a narrower window the tabs move to a row of their own. (With the
+   tabs' icons the longest labels need about 1175 and 980 px; the rest is room for wider fonts.) */
+@media (max-width: 1320px) {
+  .topbar { column-gap: 16px; }
+  .tabs button { padding-left: 11px; padding-right: 11px; }
+}
+@media (max-width: 1265px) {
   .status-pill .wide { display: none; }
   .status-pill .narrow { display: inline; }
 }
-@media (max-width: 980px) {
-  html { scroll-padding-top: 152px; }
+@media (max-width: 1050px) {
+  html { scroll-padding-top: 116px; }
   .topbar { flex-wrap: wrap; gap: 10px; padding: 10px 14px; }
   .tabs { order: 3; width: 100%; flex-wrap: wrap; }
   .tabs button { flex: 1 1 auto; padding: 6px 8px; }
@@ -695,6 +770,16 @@ details.earlier[open] > summary { border-bottom: 1px solid var(--border); }
 }
 @media (max-width: 760px) {
   main { padding: 18px 14px 60px; }
+  /* The tabs: one row of five, each icon over its name ("Describe" for "Describe video": screen readers still get
+     the whole name). The badge stays on the icon's corner. */
+  html { scroll-padding-top: 128px; }
+  .topbar { row-gap: 8px; }
+  .tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+  .tabs button { flex-direction: column; gap: 3px; min-width: 0; padding: 5px 2px; font-size: 12px; line-height: 1.25; }
+  .tabs button > svg { width: 18px; height: 18px; }
+  .tabs button .long { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+  .tabs button .short { display: inline; }
+  .tab-badge { top: 1px; right: auto; left: calc(50% + 5px); }
   .thumb { width: 84px; }
   .url-row { flex-direction: column; }
   .moment, .moment.tall { grid-template-columns: 1fr; }
@@ -734,6 +819,10 @@ details.earlier[open] > summary { border-bottom: 1px solid var(--border); }
 @media (max-width: 560px) {
   textarea.command { flex-basis: 100%; }
 }
+/* Phones have no keyboard shortcut to show */
+@media (max-width: 560px) {
+  .start-hint { display: none; }
+}
 
 /* Narrow phones: a menu's name sits above it, so the chosen option has the whole width and isn't cut off. */
 @media (max-width: 400px) {
@@ -742,4 +831,28 @@ details.earlier[open] > summary { border-bottom: 1px solid var(--border); }
   .options .field:has(> select):not(#d-max-wrap) { flex: 1 1 100%; flex-direction: column; align-items: stretch; gap: 4px; }
   .options .field:has(> select):not(#d-max-wrap) select { width: 100%; }
   .setting .row > select { flex: 1 1 100%; }
+  .form-start { flex: 1 1 100%; } /* under the note, the whole width */
+  .form-start > .btn.primary { flex: 1 1 auto; }
+}
+/* The narrowest phones: the tab names a little smaller and closer, so "Transcripts" fits its fifth of the row */
+@media (max-width: 380px) {
+  .tabs { gap: 1px; padding: 3px; }
+  .tabs button { font-size: 11px; letter-spacing: -0.02em; padding-left: 0; padding-right: 0; }
+}
+
+/* Less motion, when the computer asks for it: nothing slides, fades or lights up, scrolling jumps, and the busy bar
+   stands still, full and pale (the words next to it say what's happening) */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+  }
+  .bar.indeterminate > i { width: 100%; opacity: 0.5; }
+}
+
+/* Windows High Contrast and other forced colours: shadows and backgrounds are dropped, so the tab shown keeps a line
+   under it and the badge an edge */
+@media (forced-colors: active) {
+  .tabs button[aria-selected="true"] { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 2px; border-bottom: 2px solid Highlight; }
+  .tab-badge { border: 1px solid CanvasText; }
 }

@@ -1079,7 +1079,7 @@ def test_open_settings_focuses_the_first_of_its_buttons_that_shows():
         "const mk = (id, hidden) => (els[id] = { id, tabIndex: 0, closest: () => (hidden ? {} : null),",
         "  focus() { focused = id; }, getBoundingClientRect: () => ({ bottom: 10 }), scrollIntoView() {} });",
         "const $ = sel => els[sel] || null; async function showTab() {} function flash() {}",
-        js_function("goToSetting"),
+        js_function("goToSetting"), js_function("scrollPage"),
         """async function main(cases) {
           const out = [];
           for (const [againHidden, connectHidden, focus] of cases) {

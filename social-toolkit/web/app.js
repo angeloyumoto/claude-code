@@ -45,6 +45,9 @@
     chart: '<path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-3"/>',
     circle: '<circle cx="12" cy="12" r="8"/>',
     info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+    // Also drawn in index.html, with text, download and chart: the tabs, and the panels under empty results
+    eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
   };
   function icon(name) {
     const el = document.createElementNS(SVGNS, 'svg');
@@ -193,15 +196,152 @@
     upload: (p, form) => call('POST', p, form, true),
   };
 
-  function toast(msg, ms = 2400) {
+  /* A message at the bottom of the window. A confirmation ("Copied to clipboard") goes by itself after 2.4 s; one
+     that says something went wrong (toastError) stays 7 s, and a click closes it. */
+  function toast(msg, ms = 2400, error = false) {
     const t = $('#toast');
     t.replaceChildren(...fileSafe(String(msg)));
+    t.classList.toggle('error', error);
     t.classList.add('show');
     clearTimeout(toast.timer);
     toast.timer = setTimeout(() => t.classList.remove('show'), ms);
   }
+  const toastError = (msg, ms = 7000) => toast(msg, ms, true);
+  $('#toast').addEventListener('click', e => {
+    if (!e.currentTarget.classList.contains('error')) return;
+    clearTimeout(toast.timer);
+    e.currentTarget.classList.remove('show');
+  });
 
-  async function copyText(text, message = 'Copied to clipboard') {
+  /* Every scroll the page makes goes through here: smooth, unless the computer asks for less motion (then it jumps).
+     target: an element, or 'top' for the top of the page. smooth: false for a jump that is never animated. */
+  function scrollPage(target, { block = 'start', smooth = true } = {}) {
+    const less = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const behavior = smooth && !less ? 'smooth' : 'auto';
+    if (target === 'top') window.scrollTo({ top: 0, behavior });
+    else target.scrollIntoView({ block, behavior });
+  }
+
+  /* Why a press of a form's main button (or Ctrl+Enter) started nothing: in red under the button, with an alert icon,
+     read out by screen readers at once, and brought into sight (see inSight). While it shows, the form's main box is
+     marked as wrong for screen readers and described by it. It stays until the form is changed (typed in, an option
+     picked, a file chosen or removed, links added from Analytics) or the next start from it works. prefix: t, v, d or
+     a (Transcripts, Describe video, Download, Analytics). No message: the line goes. empty: the press found nothing to
+     start, so the box may get the keyboard. */
+  const FORMS = { t: '#transcript-form', v: '#describe-form', d: '#download-form', a: '#analytics-form' };
+  const BOXES = { t: '#t-urls', v: '#v-urls', d: '#d-urls', a: '#a-url' };
+  const WAIT_FOR_UPLOADS = 'Wait for the files to finish uploading';
+  function formError(prefix, msg = '', { empty = false } = {}) {
+    const line = $(`#${prefix}-error`), box = $(BOXES[prefix]);
+    if (!line) return;
+    if (!msg) {
+      if (!line.firstChild) return;
+      line.replaceChildren();
+      tieToLine(box, line, false);
+      return;
+    }
+    line.replaceChildren(icon('alert'), h('span', null, ...fileSafe(String(msg)))); // "Start-Windows" on one line
+    tieToLine(box, line, true);
+    inSight(line, empty ? box : null);
+  }
+  // The box is "invalid" for screen readers, and described by the line, while the line shows (Analytics' box keeps
+  // the site line that describes it too)
+  function tieToLine(box, line, on) {
+    if (!box) return;
+    const ids = (box.getAttribute('aria-describedby') || '').split(/\s+/).filter(id => id && id !== line.id);
+    if (on) ids.push(line.id);
+    if (ids.length) box.setAttribute('aria-describedby', ids.join(' '));
+    else box.removeAttribute('aria-describedby');
+    if (on) box.setAttribute('aria-invalid', 'true');
+    else box.removeAttribute('aria-invalid');
+  }
+  /* The line in sight, so a press never seems to do nothing: in a narrow window it can be below the bottom edge (the
+     button ends a tall form), and after a hand-over from Analytics above the top. box (an empty press): the box gets
+     the keyboard too when it fits in the window with the line, and both are brought into sight. In a phone the box is
+     far above the button: the line comes first, and the keyboard stays where it was. */
+  function inSight(line, box = null) {
+    const l = line.getBoundingClientRect();
+    if (!l.height) return; // its tab isn't shown
+    const bar = $('.topbar').getBoundingClientRect().bottom;
+    const pad = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || bar;
+    const end = window.innerHeight;
+    const b = box && box.getBoundingClientRect();
+    const both = !!b && l.bottom - b.top <= end - pad - 8;
+    if (both && document.activeElement !== box) box.focus({ preventScroll: true });
+    if (both && b.top < bar) scrollPage(box);
+    else if (l.top < bar || l.bottom > end) scrollPage(line, { block: 'end' });
+  }
+  const TEXT_BOXES = 'textarea, input:not([type]), input[type="text"], input[type="url"], input[type="search"]';
+  for (const [prefix, form] of Object.entries(FORMS)) {
+    // Typed in, an option picked, a box ticked: the line goes. A box of text also says "change" when the keyboard
+    // leaves it after it was typed in, which isn't a change since the line came: that one doesn't count.
+    $(form).addEventListener('input', () => formError(prefix));
+    $(form).addEventListener('change', e => { if (!e.target.matches(TEXT_BOXES)) formError(prefix); });
+  }
+  // The files of a form are all uploaded (or failed): "Wait for the files to finish uploading" is out of date
+  function uploadsSettled(prefix) {
+    const line = $(`#${prefix}-error`);
+    if (line && line.textContent === WAIT_FOR_UPLOADS) formError(prefix);
+  }
+
+  /* A second press of a form's main button straight after the first is a slip (a double-click, Enter pressed twice):
+     while the first start is still on its way (a busy computer) it would start the same links again, and just after a
+     start that worked it finds the form emptied and would say to paste a link. Such a press is let go without a word.
+     pressing[prefix]: whether a start from that form is on its way, and when the last one worked. */
+  const pressing = { t: { busy: false, at: 0 }, v: { busy: false, at: 0 }, d: { busy: false, at: 0 }, a: { busy: false, at: 0 } };
+  const SLIP_MS = 1500;
+  // empty: the form has nothing to start (no link, no file chosen)
+  const slip = (prefix, empty) => pressing[prefix].busy || (empty && Date.now() - pressing[prefix].at < SLIP_MS);
+  // A start from the form's button: run gives true when it worked
+  async function pressed(prefix, run) {
+    const p = pressing[prefix];
+    p.busy = true;
+    try {
+      const ok = await run();
+      if (ok) p.at = Date.now();
+      return ok;
+    } finally { p.busy = false; }
+  }
+
+  /* Keys in those forms. Ctrl+Enter (⌘+Enter on a Mac) starts the form, as its main button does, with the same checks;
+     not while an input method is still putting a word together (Chinese, Japanese, Korean…): that Enter picks the word.
+     Enter alone in a box or on a tick box of Transcripts, Describe video or Download (Write in, Always transcribe with
+     AI…) starts nothing: a description can cost money, so those start from their button or Ctrl+Enter only. Enter on a
+     tick box ticks it, in Analytics too, whose link box still starts on Enter (that costs nothing). A key held down
+     repeats: a repeat never starts the form again (Enter held in a box of links still adds lines). The hint next to
+     the button (and its tooltip) says which keys; phones don't show it. */
+  const MAC = /mac|iphone|ipad|ipod/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '');
+  const START_KEYS = MAC ? '⌘+Enter' : 'Ctrl+Enter';
+  function formKeys(e) {
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+    const form = e.currentTarget, el = e.target;
+    const start = (e.ctrlKey || e.metaKey) && !e.altKey;
+    if (e.repeat) { if (start || el.tagName !== 'TEXTAREA') e.preventDefault(); return; }
+    if (start) {
+      e.preventDefault();
+      if (form.requestSubmit) form.requestSubmit();
+      else form.querySelector('button[type="submit"]').click(); // an older browser: the button itself
+    } else if (el.type === 'checkbox') {
+      e.preventDefault();
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) el.click();
+    } else if (el.tagName === 'INPUT' && form.id !== 'analytics-form') e.preventDefault();
+  }
+  for (const form of Object.values(FORMS)) {
+    $(form).addEventListener('keydown', formKeys);
+    $(form).querySelector('button[type="submit"]').setAttribute('aria-keyshortcuts', MAC ? 'Meta+Enter' : 'Control+Enter');
+  }
+  /* A repeated Enter (the key held down) never presses a button. One press of "Select them" or "Describe 5 selected"
+     moves the keyboard to the button of the next step, and the repeats would press that one too: transcripts or
+     descriptions, which can cost money, started without being asked for. */
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.repeat && e.target instanceof Element && e.target.closest('button')) e.preventDefault();
+  }, true);
+  for (const hint of $$('.start-hint')) {
+    hint.textContent = `or press ${START_KEYS}`;
+    hint.parentElement.querySelector('button[type="submit"]').title = `Or press ${START_KEYS}`;
+  }
+
+  async function copyText(text, message = 'Copied to clipboard', error = false) {
     try { await navigator.clipboard.writeText(text); }
     catch {
       const ta = h('textarea', { style: 'position:fixed;opacity:0' });
@@ -211,7 +351,7 @@
       document.execCommand('copy');
       ta.remove();
     }
-    toast(message);
+    toast(message, error ? 7000 : 2400, error);
   }
 
   function saveFile(name, text, type = 'text/plain') {
@@ -253,6 +393,7 @@
           w.job = j;
           if (isFinal(j)) watched.delete(j.id);
           w.cb(j);
+          if (isFinal(j)) jobEnded(j);
         }
         // Only ids this answer was asked about; jobs added while it was on its way are checked next time.
         for (const id of asked) {
@@ -260,7 +401,9 @@
           if (seen.has(id) || !w) continue;
           watched.delete(id);
           // Keep the link and file, so the card still says what failed and "Try again" can run it.
-          w.cb({ ...w.job, status: 'error', result: null, error: 'This task was lost because the app was restarted.', hint: 'Run it again.' });
+          const lost = { ...w.job, status: 'error', result: null, error: 'This task was lost because the app was restarted.', hint: 'Run it again.' };
+          w.cb(lost);
+          jobEnded(lost);
         }
       }
     } catch { setOnline(false); }
@@ -268,7 +411,63 @@
   }
   setInterval(poll, 900);
 
-  const cancelJob = id => api.post(`/api/jobs/${id}/cancel`).catch(err => toast(err.message));
+  /* Progress outside the page: the window's title says how many jobs are working ("(3 working) Social Toolkit"), and
+     when the last one ends while the page is in the background, "(Done)" or "(1 failed)" until the page is looked at
+     again. A tab of the app gets a count of the results that came in there while another tab was shown, until it is
+     opened. Only jobs this page started count (its forms, the hand-overs between tabs, Try again), while they run:
+     not results brought back at start-up, nor cards opened from an Earlier list. */
+  const TITLE = 'Social Toolkit';
+  const TAB_OF = { transcript: 'transcripts', describe: 'describe', download: 'download', analytics: 'analytics' };
+  const working = new Map(); // job id -> the tab its result shows in
+  const newResults = { transcripts: 0, describe: 0, download: 0, analytics: 0 };
+  let failedHere = 0; // jobs that failed since the title last said just "Social Toolkit" (a cancelled one hasn't)
+  let endedUnseen = false; // the last job ended while the page was in the background
+  const shownTab = () => { const b = $('.tabs [aria-selected="true"]'); return b ? b.dataset.tab : null; };
+
+  // Every job this page starts goes through here (Try again too), so it counts while it runs.
+  async function startJobs(body) {
+    const answer = await api.post('/api/jobs', body);
+    for (const j of answer.jobs || []) if (j && TAB_OF[j.kind] && !isFinal(j)) working.set(j.id, TAB_OF[j.kind]);
+    if (working.size && endedUnseen) { endedUnseen = false; failedHere = 0; }
+    drawProgress();
+    return answer;
+  }
+  // A counted job ended (or was dropped: cancelled = it doesn't count as failed, nor as a new result)
+  function jobEnded(job) {
+    const tab = working.get(job.id);
+    if (!tab) return;
+    working.delete(job.id);
+    if (job.status === 'error') failedHere++;
+    if (job.status !== 'cancelled' && shownTab() !== tab) newResults[tab]++;
+    if (!working.size) {
+      endedUnseen = document.hidden;
+      if (!endedUnseen) failedHere = 0;
+    }
+    drawProgress();
+  }
+  // While the app has stopped, jobs that were working can't go on: the title says so (the header says how to restart)
+  function drawProgress() {
+    document.title = working.size ? (online ? `(${working.size} working) ${TITLE}` : `(App stopped) ${TITLE}`)
+      : endedUnseen ? `(${failedHere ? `${failedHere} failed` : 'Done'}) ${TITLE}` : TITLE;
+    for (const [tab, n] of Object.entries(newResults)) {
+      const badge = $(`#tabbtn-${tab} .tab-badge`);
+      if (!badge || badge.dataset.n === String(n)) continue;
+      badge.dataset.n = String(n);
+      badge.hidden = !n;
+      // The number shows; screen readers get "2 new results" after the tab's name
+      badge.replaceChildren(...(n ? [h('span', { 'aria-hidden': 'true', text: String(n) }),
+        h('span', { class: 'vh', text: ` ${n} new result${n === 1 ? '' : 's'}` })] : []));
+    }
+  }
+  // Looked at again: the title says just "Social Toolkit" (the count stays while jobs still run)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !endedUnseen) return;
+    endedUnseen = false;
+    failedHere = 0;
+    drawProgress();
+  });
+
+  const cancelJob = id => api.post(`/api/jobs/${id}/cancel`).catch(err => toastError(err.message));
 
   /* The results the page brings back when it's opened again (a reload, or a new tab: starting the app again opens
      one): [{ id, kind, options, url, facts, saved, run }], in localStorage, which every tab of the app shares. Each
@@ -471,14 +670,14 @@
       const skipped = [];
       for (const file of files) {
         if (!accepts(file)) { skipped.push(file.name); continue; }
-        if (items.length >= max) { toast(`Up to ${max} files at a time`); break; }
+        if (items.length >= max) { toastError(`Up to ${max} files at a time`); break; }
         const item = { file, id: null, state: 'waiting', error: '', loaded: 0, xhr: null };
         item.row = h('div', { class: 'file upload-row' });
         items.push(item);
         list.append(item.row);
         draw(item);
       }
-      if (skipped.length) toast(`${skipped.length === 1 ? skipped[0] + ' is' : skipped.length + ' files are'} not ${videoOnly ? 'a video' : 'audio or video'}`);
+      if (skipped.length) toastError(`${skipped.length === 1 ? skipped[0] + ' is' : skipped.length + ' files are'} not ${videoOnly ? 'a video' : 'audio or video'}`);
       next();
       onChange();
     }
@@ -539,6 +738,7 @@
         active = null;
         draw(item);
         next();
+        if (!busy()) uploadsSettled(prefix); // the last one: nothing to wait for any more
       };
       xhr.onload = () => {
         let data = {};
@@ -562,8 +762,10 @@
       onChange();
     }
 
+    function busy() { return items.some(i => i.state === 'waiting' || i.state === 'uploading'); }
+
     return {
-      busy: () => items.some(i => i.state === 'waiting' || i.state === 'uploading'),
+      busy,
       ready: () => items.filter(i => i.state === 'ready').map(i => ({ id: i.id, name: i.file.name })),
       count: () => items.length,
       // After the jobs are made the saved files belong to them, so only the list is cleared here.
@@ -582,7 +784,11 @@
   // ------------------------------------------------------------------ tabs & status
   // keyFor: the AI whose key row Settings should show (from the Describe tab's note).
   function showTab(name, keyFor = null) {
-    for (const b of $$('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
+    for (const b of $$('.tabs button')) {
+      b.setAttribute('aria-selected', String(b.dataset.tab === name));
+      b.tabIndex = b.dataset.tab === name ? 0 : -1; // Tab reaches the tab shown; the arrow keys move between them
+    }
+    if (newResults[name]) { newResults[name] = 0; drawProgress(); } // its new results are seen now
     for (const p of $$('main > .panel')) {
       // A tab hidden while something in it was lighting up would light it up again each time it is shown.
       if (p.hidden && p.id === 'tab-' + name) for (const el of $$('.flash', p)) el.classList.remove('flash');
@@ -617,11 +823,11 @@
     const box = $(card) || $('#s-setup');
     let target = [focus].flat().map(sel => sel && $(sel)).find(el => el && !el.closest('[hidden]')) || null;
     if (!target) { box.tabIndex = -1; target = box; }
-    box.scrollIntoView({ block: 'start' }); // html's scroll-padding-top keeps it below the top bar
+    scrollPage(box, { smooth: false }); // html's scroll-padding-top keeps it below the top bar
     // A box further down a tall card (in a narrow window) is brought into view with as little scrolling as possible,
     // so the card's title stays in sight when it can. The card itself stays at the top: its top matters most (in
     // "What's set up", the most serious problem is first).
-    if (target !== box && target.getBoundingClientRect().bottom > window.innerHeight) target.scrollIntoView({ block: 'nearest' });
+    if (target !== box && target.getBoundingClientRect().bottom > window.innerHeight) scrollPage(target, { block: 'nearest', smooth: false });
     target.focus({ preventScroll: true });
     flash(box);
   }
@@ -704,7 +910,7 @@
   }
   $('#status-pill').addEventListener('click', async () => {
     if (!online) await loadStatus(); // it may have been started again since the last check
-    if (!online) { toast(stoppedHelp(), 10000); return; }
+    if (!online) { toastError(stoppedHelp(), 10000); return; }
     goToSetting({ card: '#s-setup' });
   });
 
@@ -729,16 +935,17 @@
       }
       drawPill();
       statusViews();
-      if (wasStopped) backOnline();
+      if (wasStopped) { backOnline(); drawProgress(); }
     } catch {
       if (ask === statusAsked) setOnline(false);
     } finally { statusBusy--; }
   }
   function setOnline(ok) {
-    const back = ok && !online;
+    const back = ok && !online, changed = ok !== online;
     online = ok;
     if (back) { loadStatus(); backOnline(); }
     if (!ok) drawPill();
+    if (changed) drawProgress(); // the window's title: "(App stopped)" while jobs were working, then their count again
   }
   // While nothing runs the status is read again every 15 s and when the window comes back into view, so a closed
   // black window shows as "App stopped" within seconds. (While a job runs, its own checks notice it.)
@@ -750,7 +957,7 @@
   // ------------------------------------------------------------------ transcripts
   const tCards = new Map();
 
-  const tUploader = makeUploader('t', { max: 50, onChange: () => tAiNote() });
+  const tUploader = makeUploader('t', { max: 50, onChange: () => { tAiNote(); formError('t'); } }); // a file chosen or removed
 
   /* Whether AI transcription (videos without captions, and files) can run: { ok, engine, why }, where why is
      'too_new' (this Python is too new for the free transcriber), 'not_installed', 'no_key' (Groq or OpenAI without
@@ -810,23 +1017,25 @@
   async function startTranscripts(urls, uploads = [], facts = null) {
     const options = transcriptOptions();
     try {
-      const { jobs } = await api.post('/api/jobs', { type: 'transcript', urls, uploads, options });
+      const { jobs } = await startJobs({ type: 'transcript', urls, uploads, options });
       for (const job of jobs.slice().reverse()) {
         const known = (facts && facts[normalizeLink(job.url)]) || null;
         addTranscriptCard(job, options, false, known);
         remember(job.id, 'transcript', options, job.url, known);
       }
+      formError('t');
       return true;
-    } catch (err) { toast(err.message); return false; }
+    } catch (err) { formError('t', err.message); return false; } // a hand-over that fails says it here too
   }
 
   $('#transcript-form').addEventListener('submit', async e => {
     e.preventDefault();
     const text = $('#t-urls').value.trim();
-    if (tUploader.busy()) { toast('Wait for the files to finish uploading'); return; }
+    if (slip('t', !text && !tUploader.count())) return;
+    if (tUploader.busy()) { formError('t', WAIT_FOR_UPLOADS); return; }
     const files = tUploader.ready();
-    if (!text && !files.length) { toast('Paste a link or choose a file'); $('#t-urls').focus(); return; }
-    if (await startTranscripts(text, files.map(f => f.id))) {
+    if (!text && !files.length) { formError('t', 'Paste a link or choose a file', { empty: true }); return; }
+    if (await pressed('t', () => startTranscripts(text, files.map(f => f.id)))) {
       $('#t-urls').value = '';
       tUploader.clear();
     }
@@ -860,7 +1069,7 @@
     entry.retrying = true;
     try {
       const target = entry.job.upload_id ? { uploads: [entry.job.upload_id] } : { urls: entry.job.url };
-      const { jobs } = await api.post('/api/jobs', { type: 'transcript', ...target, options });
+      const { jobs } = await startJobs({ type: 'transcript', ...target, options });
       const at = entry.card.nextSibling; // where the card was
       // In place: the new one is remembered where the old one was (before the old one is forgotten)
       for (const j of jobs) remember(j.id, 'transcript', options, j.url, entry.facts, inPlace ? entry.job.id : null);
@@ -869,7 +1078,7 @@
         const added = addTranscriptCard(j, options, false, entry.facts);
         if (inPlace) { $('#t-results').insertBefore(added.card, at && at.parentNode ? at : null); focusCard(added.card); }
       });
-    } catch (err) { toast(err.message); }
+    } catch (err) { toastError(err.message); }
     finally { entry.retrying = false; }
   }
 
@@ -1160,7 +1369,7 @@
     more.addEventListener('click', () => {
       entry.expanded = !entry.expanded;
       fit();
-      if (!entry.expanded && entry.card.getBoundingClientRect().top < 0) entry.card.scrollIntoView({ block: 'start' });
+      if (!entry.expanded && entry.card.getBoundingClientRect().top < 0) scrollPage(entry.card, { smooth: false });
     });
     // The box is measured once it's on the page and shown, and again when its size changes (a narrower window)
     if (window.ResizeObserver) new ResizeObserver(fit).observe(body);
@@ -1254,7 +1463,7 @@
     .map(e => transcriptHeader(e.result, e.facts) + '\n\n' + transcriptText(e.result, timesOf(e))).join('\n\n' + '='.repeat(64) + '\n\n');
   $('#t-copy-all').addEventListener('click', () => {
     const text = allTranscriptsText();
-    text ? copyText(text) : toast('No finished transcripts yet');
+    text ? copyText(text) : toastError('No finished transcripts yet');
   });
   /* "Copy all hooks": for every finished card with timed lines, its title, views and what Analytics knew when known,
      and link, then its hook (a video under 20 seconds is all hook), to compare how several videos open. */
@@ -1274,12 +1483,12 @@
   }
   $('#t-copy-hooks').addEventListener('click', () => {
     const hooks = allHooksText();
-    if (!hooks.length) { toast(finishedTranscripts().length ? 'None of these has a video to take a hook from' : 'No finished transcripts yet'); return; }
+    if (!hooks.length) { toastError(finishedTranscripts().length ? 'None of these has a video to take a hook from' : 'No finished transcripts yet'); return; }
     copyText(hooks.join('\n\n' + '='.repeat(64) + '\n\n'), `Copied ${hooks.length} ${hooks.length === 1 ? 'hook' : 'hooks'}`);
   });
   $('#t-save-all').addEventListener('click', () => {
     const text = allTranscriptsText();
-    text ? saveFile(`transcripts-${new Date().toISOString().slice(0, 10)}.txt`, text) : toast('No finished transcripts yet');
+    text ? saveFile(`transcripts-${new Date().toISOString().slice(0, 10)}.txt`, text) : toastError('No finished transcripts yet');
   });
   $('#t-clear').addEventListener('click', () => {
     for (const e of [...tCards.values()]) if (isFinal(e.job)) removeTranscript(e);
@@ -1329,17 +1538,19 @@
   async function startDownloads(urls) {
     const options = downloadOptions();
     try {
-      const { jobs } = await api.post('/api/jobs', { type: 'download', urls, options });
+      const { jobs } = await startJobs({ type: 'download', urls, options });
       for (const job of jobs.slice().reverse()) { addDownloadCard(job, options); remember(job.id, 'download', options, job.url); }
+      formError('d');
       return true;
-    } catch (err) { toast(err.message); return false; }
+    } catch (err) { formError('d', err.message); return false; } // a hand-over that fails says it here too
   }
 
   $('#download-form').addEventListener('submit', async e => {
     e.preventDefault();
     const text = $('#d-urls').value.trim();
-    if (!text) { toast('Paste at least one link'); $('#d-urls').focus(); return; }
-    if (await startDownloads(text)) $('#d-urls').value = '';
+    if (slip('d', !text)) return;
+    if (!text) { formError('d', 'Paste at least one link', { empty: true }); return; }
+    if (await pressed('d', () => startDownloads(text))) $('#d-urls').value = '';
   });
 
   function addDownloadCard(job, options, atEnd = false) {
@@ -1360,13 +1571,13 @@
     if (entry.retrying) return;
     entry.retrying = true;
     try {
-      const { jobs } = await api.post('/api/jobs', { type: 'download', urls: entry.job.url, options: entry.options });
+      const { jobs } = await startJobs({ type: 'download', urls: entry.job.url, options: entry.options });
       removeDownload(entry);
       jobs.forEach(j => { addDownloadCard(j, entry.options); remember(j.id, 'download', entry.options, j.url); });
-    } catch (err) { toast(err.message); }
+    } catch (err) { toastError(err.message); }
     finally { entry.retrying = false; }
   }
-  const openFolder = path => api.post('/api/open-folder', path ? { path } : {}).catch(err => toast(err.message));
+  const openFolder = path => api.post('/api/open-folder', path ? { path } : {}).catch(err => toastError(err.message));
 
   function renderDownload(entry) {
     const { card, job } = entry;
@@ -1412,7 +1623,7 @@
 
   // ------------------------------------------------------------------ describe a video
   const vCards = new Map();
-  const vUploader = makeUploader('v', { videoOnly: true, max: 10 });
+  const vUploader = makeUploader('v', { videoOnly: true, max: 10, onChange: () => formError('v') });
   const V_FIELDS = [['shot', 'Shot'], ['action', 'What happens'], ['people', 'People'], ['objects', 'Items'],
     ['on_screen_text', 'On-screen text'], ['editing', 'Editing'], ['sound', 'Sound']];
   const CLAUDE_NAMES = { 'claude-opus-5-5': 'Claude Opus 5.5', 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'claude-haiku-5-5': 'Claude Haiku 5.5' };
@@ -1521,21 +1732,26 @@
   $('#describe-form').addEventListener('submit', async e => {
     e.preventDefault();
     const text = $('#v-urls').value.trim();
-    if (vUploader.busy()) { toast('Wait for the files to finish uploading'); return; }
+    if (slip('v', !text && !vUploader.count())) return;
+    if (vUploader.busy()) { formError('v', WAIT_FOR_UPLOADS); return; }
     const files = vUploader.ready();
-    if (!text && !files.length) { toast('Paste a link or choose a video file'); $('#v-urls').focus(); return; }
+    if (!text && !files.length) { formError('v', 'Paste a link or choose a video file', { empty: true }); return; }
     const options = {
       detail: $('#v-detail').value,
       provider: $('#v-provider').value,
       language: $('#v-language').value.trim() || 'English',
       force_ai: $('#v-force-ai').checked,
     };
-    try {
-      const { jobs } = await api.post('/api/jobs', { type: 'describe', urls: text, uploads: files.map(f => f.id), options });
-      $('#v-urls').value = '';
-      vUploader.clear();
-      for (const job of jobs.slice().reverse()) { addDescribeCard(job, options); remember(job.id, 'describe', options, job.url); }
-    } catch (err) { toast(err.message); }
+    await pressed('v', async () => {
+      try {
+        const { jobs } = await startJobs({ type: 'describe', urls: text, uploads: files.map(f => f.id), options });
+        $('#v-urls').value = '';
+        vUploader.clear();
+        for (const job of jobs.slice().reverse()) { addDescribeCard(job, options); remember(job.id, 'describe', options, job.url); }
+        formError('v');
+        return true;
+      } catch (err) { formError('v', err.message); return false; }
+    });
   });
 
   // saved: for a description opened from Earlier descriptions, { from: its JSON's link, at: when it was saved }.
@@ -1562,10 +1778,10 @@
     entry.retrying = true;
     try {
       const target = entry.job.upload_id ? { uploads: [entry.job.upload_id] } : { urls: entry.job.url };
-      const { jobs } = await api.post('/api/jobs', { type: 'describe', ...target, options: entry.options });
+      const { jobs } = await startJobs({ type: 'describe', ...target, options: entry.options });
       removeDescribe(entry, true);
       jobs.forEach(j => { addDescribeCard(j, entry.options); remember(j.id, 'describe', entry.options, j.url); });
-    } catch (err) { toast(err.message); }
+    } catch (err) { toastError(err.message); }
     finally { entry.retrying = false; }
   }
 
@@ -1608,7 +1824,7 @@
         return;
       } catch { /* fall back to copying once the file has loaded */ }
     }
-    try { await copyText(await text); } catch { toast("Couldn't read the saved file. Was it moved or deleted?"); }
+    try { await copyText(await text); } catch { toastError("Couldn't read the saved file. Was it moved or deleted?"); }
   }
 
   /* "Copy A/V table": the A/V script's table (describe.py to_av_script, as Time | What's seen | What's heard) on the
@@ -1663,7 +1879,8 @@
     try { ok = document.execCommand('copy'); } catch { ok = false; }
     document.removeEventListener('copy', put);
     holder.remove();
-    toast(ok ? done : "Couldn't copy the table. Open the A/V script and copy it from there.");
+    if (ok) toast(done);
+    else toastError("Couldn't copy the table. Open the A/V script and copy it from there.");
   }
 
   function drawDescription(entry) {
@@ -1768,7 +1985,7 @@
       let target = momentEls[0];
       for (const el of momentEls) if (Number(el.dataset.start) <= sec + 0.05) target = el;
       if (!target) return;
-      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      scrollPage(target, { block: 'center' });
       flash(target);
     }
 
@@ -1925,7 +2142,7 @@
   const copiedDescriptions = n => `Copied ${n} ${n === 1 ? 'description' : 'descriptions'}`;
   $('#v-copy-all').addEventListener('click', async () => {
     const list = finishedDescriptions();
-    if (!list.length) { toast('No finished descriptions yet'); return; }
+    if (!list.length) { toastError('No finished descriptions yet'); return; }
     const all = readDescriptions(list);
     // Handing the clipboard a promise keeps the click's permission while the files load (as copyFile does)
     let copied = false;
@@ -1939,18 +2156,18 @@
       } catch { /* below */ }
     }
     const a = await all;
-    if (!a.read) { toast(unread(a.missed), 6000); return; }
+    if (!a.read) { toastError(unread(a.missed)); return; }
     const said = a.missed ? `${copiedDescriptions(a.read)}. ${unread(a.missed)}` : copiedDescriptions(a.read);
-    if (copied) toast(said, a.missed ? 6000 : 2400);
-    else await copyText(a.text, said);
+    if (copied) { if (a.missed) toastError(said); else toast(said); } // some couldn't be read: that's a problem
+    else await copyText(a.text, said, !!a.missed);
   });
   $('#v-save-all').addEventListener('click', async () => {
     const list = finishedDescriptions();
-    if (!list.length) { toast('No finished descriptions yet'); return; }
+    if (!list.length) { toastError('No finished descriptions yet'); return; }
     const a = await readDescriptions(list);
-    if (!a.read) { toast(unread(a.missed), 6000); return; }
+    if (!a.read) { toastError(unread(a.missed)); return; }
     saveFile(`descriptions-${new Date().toISOString().slice(0, 10)}.txt`, a.text);
-    if (a.missed) toast(unread(a.missed), 6000);
+    if (a.missed) toastError(unread(a.missed));
   });
 
   // ------------------------------------------------------------------ earlier transcripts and descriptions
@@ -1999,7 +2216,7 @@
         page = await api.get(`/api/history?kind=${kind}&q=${encodeURIComponent(q)}&offset=${offset}&limit=${Math.min(100, want - items.length)}`);
       } catch (err) {
         // Said only when asked for (an app too old for the lists just doesn't show them)
-        if (ask === state.asked && (more || $(`#${e.prefix}-earlier`).open)) toast(err.message);
+        if (ask === state.asked && (more || $(`#${e.prefix}-earlier`).open)) toastError(err.message);
         return;
       }
       if (ask !== state.asked || !page || !Array.isArray(page.items)) return; // a newer question was asked meanwhile
@@ -2150,7 +2367,7 @@
       if (res.ok) r = await res.json();
     } catch { r = null; }
     if (!r || typeof r !== 'object' || (transcript ? typeof r.text !== 'string' : !Array.isArray(r.moments))) {
-      toast("Couldn't open it. Was the file moved or deleted?", 5000);
+      toastError("Couldn't open it. Was the file moved or deleted?");
       return;
     }
     // Its files are where the list found them: the file itself says where they were when it was saved
@@ -2162,7 +2379,7 @@
     showCard(entry.card);
   }
   function showCard(card) {
-    card.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    scrollPage(card);
     focusCard(card);
     flash(card);
   }
@@ -2266,17 +2483,19 @@
   async function startAnalysis(url) {
     const options = analyticsOptions();
     try {
-      const { jobs } = await api.post('/api/jobs', { type: 'analytics', urls: url, options });
+      const { jobs } = await startJobs({ type: 'analytics', urls: url, options });
       if (jobs[0]) { startAnalytics(jobs[0], options); remember(jobs[0].id, 'analytics', options, jobs[0].url); }
+      formError('a');
       return true;
-    } catch (err) { toast(err.message); return false; }
+    } catch (err) { formError('a', err.message); return false; } // "Channel numbers" and the like too
   }
 
-  $('#analytics-form').addEventListener('submit', e => {
+  $('#analytics-form').addEventListener('submit', async e => {
     e.preventDefault();
     const url = $('#a-url').value.trim();
-    if (!url) { toast('Paste a link to analyze'); $('#a-url').focus(); return; }
-    startAnalysis(url);
+    if (slip('a', !url)) return;
+    if (!url) { formError('a', 'Paste a link to analyze', { empty: true }); return; }
+    await pressed('a', () => startAnalysis(url));
   });
 
   /* Only the options that fit the pasted link show: the tab and Deep scan for YouTube, the sort for Reddit, and "Posts
@@ -2309,6 +2528,7 @@
     if (previous && previous !== job.id && watched.has(previous)) {
       watched.delete(previous);
       api.post(`/api/jobs/${previous}/cancel`).catch(() => {});
+      jobEnded({ id: previous, status: 'cancelled' });
     }
     currentAnalyticsId = job.id;
     const host = $('#a-results');
@@ -2323,9 +2543,9 @@
         card.replaceChildren(linkHeader(job.url), errorBox(j, {
           onRetry: async () => {
             try {
-              const { jobs } = await api.post('/api/jobs', { type: 'analytics', urls: job.url, options });
+              const { jobs } = await startJobs({ type: 'analytics', urls: job.url, options });
               if (jobs[0]) { startAnalytics(jobs[0], options); remember(jobs[0].id, 'analytics', options, jobs[0].url); }
-            } catch (err) { toast(err.message); }
+            } catch (err) { toastError(err.message); }
           },
         }));
         if (had) focusCard(card); // its Cancel button had the keyboard
@@ -2343,20 +2563,29 @@
   async function sendLinks(tab, urls, { facts = null, lengths = null, skipped = 0 } = {}) {
     urls = [...new Set(urls.map(normalizeLink).filter(Boolean))];
     if (tab === 'describe') { addToDescribe(urls, { lengths, skipped }); return; }
-    if (!urls.length) { toast('Tick at least one post first'); return; }
-    if (urls.length > MAX_LINKS) { toast(`Select up to ${MAX_LINKS} posts at a time (you selected ${urls.length}).`); return; }
+    if (!urls.length) { toastError('Tick at least one post first'); return; }
+    if (urls.length > MAX_LINKS) { toastError(`Select up to ${MAX_LINKS} posts at a time (you selected ${urls.length}).`); return; }
     if (tab === 'analytics') { await analyzeLink(urls[0]); return; }
     showTab(tab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
     const started = tab === 'transcripts' ? await startTranscripts(urls, [], facts) : await startDownloads(urls);
-    // The button pressed is in a hidden tab now: the keyboard goes to the first new card
-    if (started) focusCard($(tab === 'transcripts' ? '#t-results > .card' : '#d-results > .card'));
+    // The button pressed is in a hidden tab now: the keyboard goes to the first new card, or, when the app said no, to
+    // the button of the form whose red line says why
+    if (started) showNew($(tab === 'transcripts' ? '#t-results > .card' : '#d-results > .card'));
+    else $(`${tab === 'transcripts' ? '#transcript-form' : '#download-form'} button[type="submit"]`).focus({ preventScroll: true });
   }
   // The keyboard on a result card (it can't be tabbed to; a screen reader reads it out)
   function focusCard(card) {
     if (!card) return;
     card.setAttribute('tabindex', '-1');
     card.focus({ preventScroll: true });
+  }
+  /* After a hand-over: the top of the tab, with its form, when the first new card shows there too; otherwise (a phone,
+     where the form is taller than the window) the new card at the top of the window. The keyboard goes to the card. */
+  function showNew(card) {
+    if (!card) return;
+    if (card.getBoundingClientRect().bottom + window.scrollY <= window.innerHeight - 8) scrollPage('top');
+    else scrollPage(card);
+    focusCard(card);
   }
 
   // "1 h 32 min", "12 min" or "45 s": how long videos are, in the message after adding them to Describe.
@@ -2374,7 +2603,7 @@
      known); skipped: how many ticked posts were left out because they aren't videos. */
   function addToDescribe(urls, { lengths = null, skipped = 0 } = {}) {
     const left = !skipped ? '' : skipped === 1 ? "Left out 1 post that isn't a video." : `Left out ${skipped} posts that aren't videos.`;
-    if (!urls.length) { toast(left ? `${left} Nothing was added to Describe video.` : 'Tick at least one post first', 6000); return false; }
+    if (!urls.length) { toastError(left ? `${left} Nothing was added to Describe video.` : 'Tick at least one post first'); return false; }
     const box = $('#v-urls');
     const have = linksIn(box.value);
     const known = new Set(have.map(videoKey));
@@ -2389,15 +2618,18 @@
       const picked = `You picked ${urls.length} videos: untick some first.`;
       const others = !skipped ? '' : skipped === 1 ? " The post that isn't a video doesn't count."
         : ` The ${skipped} posts that aren't videos don't count.`;
-      toast((!waiting ? `Describe takes up to ${MAX_DESCRIBE} videos at a time. ${picked}`
+      toastError((!waiting ? `Describe takes up to ${MAX_DESCRIBE} videos at a time. ${picked}`
         : `Describe takes up to ${MAX_DESCRIBE} videos at a time and already has ${waiting} waiting. `
-          + (urls.length > 1 ? picked : 'Describe or remove some first.')) + others, 7000);
+          + (urls.length > 1 ? picked : 'Describe or remove some first.')) + others);
       return false;
     }
     const kept = box.value.replace(/\s+$/, '');
-    if (fresh.length) box.value = (kept ? kept + '\n' : '') + fresh.join('\n');
+    if (fresh.length) {
+      box.value = (kept ? kept + '\n' : '') + fresh.join('\n');
+      formError('v'); // the form was changed: a line from before ("Paste a link…") is out of date
+    }
     showTab('describe');
-    $('#describe-form').scrollIntoView({ block: 'start', behavior: 'smooth' });
+    scrollPage($('#describe-form'));
     $('#describe-form button[type="submit"]').focus({ preventScroll: true });
     const secs = fresh.map(u => (lengths ? lengths[u] : null));
     const length = secs.length && secs.every(s => isNum(s) && s > 0)
@@ -2416,9 +2648,9 @@
     $('#a-url').value = url;
     analyticsSite();
     showTab('analytics');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
     const started = await startAnalysis(url);
-    if (started) focusCard($('#a-results > .card'));
+    if (started) showNew($('#a-results > .card'));
+    else $('#analytics-form button[type="submit"]').focus({ preventScroll: true }); // next to the red line
     return started;
   }
 
@@ -2515,7 +2747,7 @@
       sm.outliers ? btn('Select them', () => {
         state.selected = outlierRows(r);
         drawTable(tableCard, r, state);
-        tableCard.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        scrollPage(tableCard);
         $('[data-focus="transcribe"]', tableCard)?.focus({ preventScroll: true }); // what to do with them next
       }, 'btn small', null, { title: 'Tick them in the table below' }) : null) : null;
     const tiles = evenTiles(h('div', { class: 'tiles' },
@@ -2878,12 +3110,22 @@
     box.style.setProperty('--bar-h', Math.max(0, wrap.offsetHeight - wrap.clientHeight) + 'px');
   }
   window.addEventListener('resize', () => $$('#a-results .table-wrap').forEach(tableEdge));
+  /* The keyboard on a cell partly out of the table's sight (a column name, in a narrow window): the browser doesn't
+     move the table for one it can partly see, so the table moves sideways here until the whole cell shows, clear of
+     the fade at the right edge (32 px), with its ring. A cell wider than what shows keeps its start in sight. */
+  function cellInView(wrap, el) {
+    const cell = el.closest('th, td') || el;
+    const r = cell.getBoundingClientRect(), b = wrap.getBoundingClientRect();
+    const left = b.left + wrap.clientLeft + 8, right = b.left + wrap.clientLeft + wrap.clientWidth - 40;
+    if (r.left < left) wrap.scrollLeft -= left - r.left;
+    else if (r.right > right) wrap.scrollLeft += Math.min(r.right - right, r.left - left);
+  }
 
   // Sends the ticked posts to a tab, in the table's order: to Transcripts with what the table says about each one,
   // and to Describe only the videos, with their lengths.
   function sendPicked(r, state, tab) {
     const rows = pickedRows(r, state).filter(i => r.items[i].url);
-    if (!rows.length) { toast('Tick at least one post first'); return; }
+    if (!rows.length) { toastError('Tick at least one post first'); return; }
     const link = i => normalizeLink(r.items[i].url);
     if (tab === 'describe') {
       const videos = rows.filter(i => isVideoPost(r.items[i]));
@@ -2964,7 +3206,7 @@
         class: 'sortable' + (numeric ? ' n' : ''), tabindex: 0, 'data-focus': 'sort-' + key,
         'aria-sort': state.sort === key ? (state.dir > 0 ? 'ascending' : 'descending') : 'none',
         onclick: () => { state.dir = state.sort === key ? -state.dir : -1; state.sort = key; drawTable(card, r, state); },
-        onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } },
+        onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) e.currentTarget.click(); } },
       }, label, ' ', h('span', { class: 'arrow', text: arrow }));
     };
     const allBox = h('input', { type: 'checkbox', 'aria-label': 'Select all', 'data-focus': 'all' });
@@ -3010,6 +3252,7 @@
       : h('div', { class: 'empty', text: 'No posts to show.' })].filter(Boolean));
     if (wrap) {
       wrap.addEventListener('scroll', () => tableEdge(wrap), { passive: true });
+      wrap.addEventListener('focusin', e => cellInView(wrap, e.target));
       tableEdge(wrap);
     }
     refreshCount();
@@ -3567,7 +3810,7 @@
       showLogin(login || null); // what the file is logged in to (older versions don't say)
       toast('cookies.txt saved');
     }
-    catch (err) { toast(err.message); }
+    catch (err) { toastError(err.message); }
   });
   $('#s-cookie-remove').addEventListener('click', async () => {
     try {
@@ -3577,7 +3820,7 @@
       toast('cookies.txt removed');
       $('#s-cookie-upload').focus(); // the Remove button is gone now
     }
-    catch (err) { toast(err.message); }
+    catch (err) { toastError(err.message); }
   });
 
   // ---- results in a card
@@ -3996,7 +4239,7 @@
   async function loadSettings(keyFor = null) {
     keyRowFor = keyFor;
     nexlevNote = null; // what a NexLev button did last time
-    try { fillSettings(await fetchSettings()); } catch (err) { toast(err.message); }
+    try { fillSettings(await fetchSettings()); } catch (err) { toastError(err.message); }
     loadStatus();
     loadClaudeSetup();
     // Waited for: a button that sends the user to the NexLev card focuses what the card shows now (Connect NexLev
@@ -4280,7 +4523,7 @@
       if (!copied) await copyText(await details);
       toast('Copied. It includes the links of videos that failed, but not your keys, passwords or the name of your user folder.', 7000);
     } catch (err) {
-      toast(/^not found$/i.test(err.message) ? "Couldn't collect the details. " + OLD_SERVER : err.message, 5000);
+      toastError(/^not found$/i.test(err.message) ? "Couldn't collect the details. " + OLD_SERVER : err.message);
     }
   });
 

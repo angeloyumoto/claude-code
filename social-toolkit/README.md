@@ -70,6 +70,7 @@ says **App stopped**: start the app again with the Start file, then reload the p
 
 You can paste many links at once (one per line) in the Transcripts and Download tabs.
 Jobs run in the background, so you can switch tabs while they work.
+In Transcripts, Describe video, Download and Analytics, **Ctrl+Enter** (**⌘+Enter** on a Mac) starts, just like the main button.
 
 ### Transcripts
 

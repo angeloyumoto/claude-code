@@ -115,6 +115,7 @@ const PAGE = {};
 const $ = (sel, root) => (root ? root.all(e => e.tag === sel)[0] || null : PAGE[sel] || (PAGE[sel] = new El(sel)));
 const toasts = [];
 const toast = message => { toasts.push(message); };
+const toastError = toast; // a message about a problem: the same words, it only stays longer
 """
 
 
@@ -158,19 +159,19 @@ def test_every_hand_over_goes_one_way():
     (up to 50); Describe gets them in its box (its own limit is 10, said there); Analytics opens the first."""
     code = page_code(*links(), js_const("MAX_LINKS"), """
         const calls = [];
-        const window = { scrollTo: () => calls.push(['top']) };
         const showTab = name => calls.push(['tab', name]);
         const addToDescribe = (urls, options) => calls.push(['describe', urls, options]);
         const analyzeLink = url => calls.push(['analytics', url]);
         const startTranscripts = async (urls, uploads, facts) => { calls.push(['transcripts', urls, uploads, facts]); return true; };
         const startDownloads = async urls => { calls.push(['download', urls]); return urls.length < 3; };
-        const focusCard = card => calls.push(['focus', card.tag]);
+        const showNew = card => calls.push(['show', card.tag]);
         """, js_function("sendLinks"), """
         async function main(cases) {
           const out = [];
           for (const [tab, urls, options] of cases) {
-            calls.length = 0; toasts.length = 0;
+            calls.length = 0; toasts.length = 0; document.activeElement = null;
             await sendLinks(tab, urls, options || undefined);
+            if (document.activeElement) calls.push(['keyboard', document.activeElement.tag]);
             out.push({ calls: [...calls], toasts: [...toasts] });
           }
           return out;
@@ -188,15 +189,16 @@ def test_every_hand_over_goes_one_way():
         ["describe", many, {"lengths": {a: 60}, "skipped": 2}],
         ["analytics", ["https://www.tiktok.com/@nature.facts", b]],
     ])
-    # The button pressed is in a hidden tab then: the keyboard goes to the first new card
-    assert got[0] == {"calls": [["tab", "transcripts"], ["top"], ["transcripts", [a, b], [], facts],
-                                ["focus", "#t-results > .card"]], "toasts": []}
-    assert got[1] == {"calls": [["tab", "download"], ["top"], ["download", [b]], ["focus", "#d-results > .card"]],
+    # The button pressed is in a hidden tab then: the first new card is shown, with the keyboard on it
+    assert got[0] == {"calls": [["tab", "transcripts"], ["transcripts", [a, b], [], facts],
+                                ["show", "#t-results > .card"]], "toasts": []}
+    assert got[1] == {"calls": [["tab", "download"], ["download", [b]], ["show", "#d-results > .card"]],
                       "toasts": []}
     assert got[2] == {"calls": [], "toasts": ["Select up to 50 posts at a time (you selected 51)."]}
-    assert got[3]["calls"][-2:] == [["transcripts", many[:50], [], None], ["focus", "#t-results > .card"]]
+    assert got[3]["calls"][-2:] == [["transcripts", many[:50], [], None], ["show", "#t-results > .card"]]
     assert got[4] == {"calls": [], "toasts": ["Tick at least one post first"]}
-    assert got[5]["calls"] == [["tab", "download"], ["top"], ["download", many[:3]]]  # not started: the focus stays
+    # Not started (the form's red line says why): the keyboard goes to the form's button, next to that line
+    assert got[5]["calls"] == [["tab", "download"], ["download", many[:3]], ["keyboard", '#download-form button[type="submit"]']]
     assert got[6]["calls"] == [["describe", many, {"lengths": {a: 60}, "skipped": 2}]]  # Describe says its own limit
     assert got[7]["calls"] == [["analytics", "https://www.tiktok.com/@nature.facts"]]
 
@@ -205,33 +207,48 @@ def test_every_hand_over_goes_one_way():
 def test_a_hand_over_puts_the_keyboard_on_the_new_card():
     """The button pressed is in a tab that is hidden now: the keyboard goes to the card of the job it started (the
     first, when there are several), and stays where it was when nothing started. Describe has its own (its button)."""
-    code = page_code(*links(), js_const("MAX_LINKS"), js_function("focusCard"), """
-        const window = { scrollTo: () => {} };
+    code = page_code(*links(), js_const("MAX_LINKS"), js_function("focusCard"), js_function("showNew"), """
+        const scrolled = [];
+        const window = { scrollTo: () => scrolled.push('top'), innerHeight: 800, scrollY: 0 };
+        let cardEnds = 500;  // where the first new card ends, from the top of the page
+        El.prototype.getBoundingClientRect = function () { return { top: cardEnds - 150 - window.scrollY, bottom: cardEnds - window.scrollY }; };
         const showTab = () => {}, addToDescribe = () => {}, analyticsSite = () => {};
         let starts = true;
         const startTranscripts = async () => starts, startDownloads = async () => starts, startAnalysis = async () => starts;
-        """, js_function("sendLinks"), js_function("analyzeLink"), """
+        """, js_function("scrollPage"), js_function("sendLinks"), js_function("analyzeLink"), """
         async function main() {
           const out = [];
-          const a = 'https://www.youtube.com/watch?v=aaaaaaaaaaa';
-          for (const [ok, go, card] of [[true, () => sendLinks('transcripts', [a]), '#t-results > .card'],
-              [true, () => sendLinks('download', [a]), '#d-results > .card'],
-              [true, () => sendLinks('analytics', ['https://www.youtube.com/@curiousnature']), '#a-results > .card'],
-              [true, () => analyzeLink('https://www.youtube.com/@curiousnature'), '#a-results > .card'],
-              [false, () => sendLinks('transcripts', [a]), '#t-results > .card']]) {
+          const a = 'https://www.youtube.com/watch?v=aaaaaaaaaaa', channel = 'https://www.youtube.com/@curiousnature';
+          for (const [ok, go, card, form, ends, scrollY] of [
+              [true, () => sendLinks('transcripts', [a]), '#t-results > .card', '#transcript-form', 500, 0],
+              [true, () => sendLinks('download', [a]), '#d-results > .card', '#download-form', 500, 2400],
+              [true, () => sendLinks('analytics', [channel]), '#a-results > .card', '#analytics-form', 500, 0],
+              [true, () => analyzeLink(channel), '#a-results > .card', '#analytics-form', 500, 0],
+              // A phone: the form is taller than the window, so the new card is below it
+              [true, () => sendLinks('transcripts', [a]), '#t-results > .card', '#transcript-form', 1191, 0],
+              [true, () => analyzeLink(channel), '#a-results > .card', '#analytics-form', 950, 300],
+              // The app said no: the keyboard goes next to the form's red line
+              [false, () => sendLinks('transcripts', [a]), '#t-results > .card', '#transcript-form', 500, 0],
+              [false, () => sendLinks('download', [a]), '#d-results > .card', '#download-form', 500, 0],
+              [false, () => analyzeLink(channel), '#a-results > .card', '#analytics-form', 500, 0]]) {
             for (const k of Object.keys(PAGE)) delete PAGE[k];
-            starts = ok;
+            starts = ok; cardEnds = ends; window.scrollY = scrollY; scrolled.length = 0;
             const pressed = h('button');
             pressed.focus();
             await go();
-            out.push({ focus: document.activeElement === $(card) ? 'card' : document.activeElement === pressed ? 'button' : null,
-              tabindex: $(card).getAttribute('tabindex') });
+            const button = $(form + ' button[type="submit"]');
+            out.push({ focus: document.activeElement === $(card) ? 'card' : document.activeElement === pressed ? 'button'
+              : document.activeElement === button ? 'form' : null,
+              tabindex: $(card).getAttribute('tabindex'), top: scrolled.length, card: $(card).scrolled });
           }
           return out;
         }""")
     got = run_js(code, None)
-    assert got[:4] == [{"focus": "card", "tabindex": "-1"}] * 4
-    assert got[4] == {"focus": "button", "tabindex": None}
+    # The card shows with the top of the tab: the page goes to the top (its form shows too), the keyboard on the card
+    assert got[:4] == [{"focus": "card", "tabindex": "-1", "top": 1, "card": 0}] * 4
+    # Below the window from the top of the tab: the page goes to the card itself
+    assert got[4:6] == [{"focus": "card", "tabindex": "-1", "top": 0, "card": 1}] * 2
+    assert got[6:] == [{"focus": "form", "tabindex": None, "top": 0, "card": 0}] * 3
     # When the analysis is done its result takes the card's place: the keyboard goes along to it
     assert "const had = $('#a-results').contains(document.activeElement);" in js_function("renderPost")
     assert "if (had) focusCard(card);" in js_function("renderPost")
@@ -261,16 +278,18 @@ def test_the_hand_overs_all_use_send_links_and_describe_only_starts_from_its_for
 
 
 def test_transcripts_and_downloads_start_with_their_tabs_options_and_keep_the_box_until_they_did():
-    for start, kind, options in (("startTranscripts", "transcript", "transcriptOptions"),
-                                 ("startDownloads", "download", "downloadOptions")):
+    for start, kind, options, form in (("startTranscripts", "transcript", "transcriptOptions", "t"),
+                                       ("startDownloads", "download", "downloadOptions", "d")):
         code = js_function(start)
         assert f"const options = {options}();" in code
-        assert f"api.post('/api/jobs', {{ type: '{kind}', urls" in code
-        assert "return true;" in code and "catch (err) { toast(err.message); return false; }" in code
+        assert f"await startJobs({{ type: '{kind}', urls" in code  # counted in the title while they run
+        # A refusal is said under the tab's form (a hand-over that fails too), and a start that works clears it
+        assert f"formError('{form}');\n      return true;" in code
+        assert f"catch (err) {{ formError('{form}', err.message); return false; }}" in code
     js = read("app.js")
     # The forms empty their box only once the jobs were made
-    assert "if (await startTranscripts(text, files.map(f => f.id))) {\n      $('#t-urls').value = '';" in js
-    assert "if (await startDownloads(text)) $('#d-urls').value = '';" in js
+    assert "if (await pressed('t', () => startTranscripts(text, files.map(f => f.id)))) {\n      $('#t-urls').value = '';" in js
+    assert "if (await pressed('d', () => startDownloads(text))) $('#d-urls').value = '';" in js
     # What Analytics knew goes with each card, and is kept for a reload
     transcripts = js_function("startTranscripts")
     assert "const known = (facts && facts[normalizeLink(job.url)]) || null;" in transcripts
@@ -285,17 +304,19 @@ def describe_code() -> str:
                      js_function("youtubeId"), js_const_block("PLATFORMS"), js_function("platformOf"),
                      js_function("videoKey"), """
     let waitingFiles = 0;
+    const window = {};
     const vUploader = { count: () => waitingFiles };
-    const tabs = [];
+    const tabs = [], lines = [];
     const showTab = name => tabs.push(name);
-    """, js_function("addToDescribe"), """
+    const formError = (...said) => lines.push(said);
+    """, js_function("scrollPage"), js_function("addToDescribe"), """
     function main(cases) {
       return cases.map(([box, files, urls, options]) => {
         for (const k of Object.keys(PAGE)) delete PAGE[k];
-        toasts.length = 0; tabs.length = 0; document.activeElement = null; waitingFiles = files;
+        toasts.length = 0; tabs.length = 0; lines.length = 0; document.activeElement = null; waitingFiles = files;
         $('#v-urls').value = box;
         const added = addToDescribe(urls, options || {});
-        return { added, box: $('#v-urls').value, toast: toasts.join(' / '), tabs: [...tabs],
+        return { added, box: $('#v-urls').value, toast: toasts.join(' / '), tabs: [...tabs], lines: [...lines],
           focus: document.activeElement === $('#describe-form button[type="submit"]'), scrolled: $('#describe-form').scrolled };
       });
     }""")
@@ -317,7 +338,9 @@ def test_describe_gets_the_videos_in_its_box_and_says_so():
     ])
     check = "Check the AI and detail, then press Describe."
     assert got[0] == {"added": True, "box": "\n".join(v[:5]), "tabs": ["describe"], "focus": True, "scrolled": 1,
-                      "toast": f"5 videos added to Describe video (1 h 32 min in total). {check}"}
+                      "toast": f"5 videos added to Describe video (1 h 32 min in total). {check}", "lines": [["v"]]}
+    # The box changed: a red line from before ("Paste a link…") goes; when nothing was added, it stays as it was
+    assert got[1]["lines"] == [["v"]] and got[2]["lines"] == [] and got[3]["lines"] == []
     assert got[1]["box"] == f"my notes\n{v[0]}\n{v[1]}"  # under what's there, without the link it has
     assert got[1]["toast"] == f"1 video added to Describe video (2 min long). 1 was there already. {check}"
     assert got[2]["box"] == v[0] + "\n" + v[1] and got[2]["toast"] == f"Those videos are already in Describe video. {check}"
@@ -374,14 +397,14 @@ def test_describe_takes_up_to_10_videos_and_adds_nothing_past_that():
         ["\n".join(v[:5]), 0, v[5:11], {"skipped": 6}],  # 12 ticked: 6 videos, 6 photos
         [eight, 2, [v[8]], {"skipped": 1}],
     ])
-    assert got[0] == {"added": False, "box": "", "tabs": [], "focus": False, "scrolled": 0,
+    assert got[0] == {"added": False, "box": "", "tabs": [], "focus": False, "scrolled": 0, "lines": [],
                       "toast": "Describe takes up to 10 videos at a time. You picked 14 videos: untick some first."}
     assert got[1]["toast"] == ("Describe takes up to 10 videos at a time and already has 9 waiting. You picked 2 videos: "
                                "untick some first.") and got[1]["box"] == eight  # the files chosen there count too
     assert got[2]["toast"] == ("Describe takes up to 10 videos at a time and already has 10 waiting. Describe or "
                                "remove some first.")
     assert got[3]["added"] and got[3]["box"] == eight + "\n" + v[8]  # 8 links + 1 file + 1 = 10: fits
-    assert got[4] == {"added": False, "box": "", "tabs": [], "focus": False, "scrolled": 0,
+    assert got[4] == {"added": False, "box": "", "tabs": [], "focus": False, "scrolled": 0, "lines": [],
                       "toast": "Left out 3 posts that aren't videos. Nothing was added to Describe video."}
     assert got[5]["toast"] == "Tick at least one post first" and got[5]["tabs"] == []
     assert got[6]["toast"] == ("Describe takes up to 10 videos at a time and already has 5 waiting. You picked 6 videos: "
@@ -601,7 +624,7 @@ def test_the_outliers_tile_comes_first():
     assert "h('i', { class: 'key-mark', 'aria-hidden': 'true' }), 'Outliers'" in profile
     assert "`posts with 2× the median ${word} or more`" in profile and "`no post got 2× the median ${word} yet`" in profile
     assert "btn('Select them', () => {" in profile and "state.selected = outlierRows(r);" in profile
-    assert "tableCard.scrollIntoView({ block: 'start', behavior: 'smooth' });" in profile
+    assert "scrollPage(tableCard);" in profile  # smooth, unless the computer asks for less motion
     assert "$('[data-focus=\"transcribe\"]', tableCard)?.focus({ preventScroll: true });" in profile
     css = read("style.css")
     assert ".tile.key { box-shadow: inset 3px 0 0 var(--accent); }" in css

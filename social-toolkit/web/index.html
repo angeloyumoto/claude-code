@@ -13,12 +13,14 @@
     <span class="brand-mark"><svg viewBox="0 0 16 16" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round"><path d="M3 4.5h10M3 8h7M3 11.5h8.5"/></svg></span>
     Social Toolkit
   </div>
+  <!-- Each tab: its icon and name (a shorter name in a narrow window, the whole one for screen readers), and a
+       count of results that came in while another tab was shown (app.js drawProgress) -->
   <nav class="tabs" role="tablist" aria-label="Sections">
-    <button role="tab" id="tabbtn-transcripts" data-tab="transcripts" aria-controls="tab-transcripts" aria-selected="true">Transcripts</button>
-    <button role="tab" id="tabbtn-describe" data-tab="describe" aria-controls="tab-describe" aria-selected="false">Describe video</button>
-    <button role="tab" id="tabbtn-download" data-tab="download" aria-controls="tab-download" aria-selected="false">Download</button>
-    <button role="tab" id="tabbtn-analytics" data-tab="analytics" aria-controls="tab-analytics" aria-selected="false">Analytics</button>
-    <button role="tab" id="tabbtn-settings" data-tab="settings" aria-controls="tab-settings" aria-selected="false">Settings</button>
+    <button role="tab" id="tabbtn-transcripts" data-tab="transcripts" aria-controls="tab-transcripts" aria-selected="true" tabindex="0"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h6"/></svg><span class="label">Transcripts</span> <span class="tab-badge" hidden></span></button>
+    <button role="tab" id="tabbtn-describe" data-tab="describe" aria-controls="tab-describe" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg><span class="long">Describe video</span><span class="short" aria-hidden="true">Describe</span> <span class="tab-badge" hidden></span></button>
+    <button role="tab" id="tabbtn-download" data-tab="download" aria-controls="tab-download" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg><span class="label">Download</span> <span class="tab-badge" hidden></span></button>
+    <button role="tab" id="tabbtn-analytics" data-tab="analytics" aria-controls="tab-analytics" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-3"/></svg><span class="label">Analytics</span> <span class="tab-badge" hidden></span></button>
+    <button role="tab" id="tabbtn-settings" data-tab="settings" aria-controls="tab-settings" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span class="label">Settings</span></button>
   </nav>
   <button type="button" class="status-pill" id="status-pill" title="App status"><span class="dot"></span><span class="label">Starting…</span></button>
 </header>
@@ -31,7 +33,7 @@
       <p>Paste one or more links, one per line. Captions are used when they exist; otherwise the audio is transcribed with AI. Each transcript is also saved as a .txt file in your Social Toolkit folder, under Transcripts.</p>
     </div>
     <form class="card" id="transcript-form">
-      <label for="t-urls" class="muted small">Links</label>
+      <label for="t-urls" class="field-label">Links</label>
       <textarea id="t-urls" rows="4" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…&#10;https://www.tiktok.com/@creator/video/…&#10;https://www.instagram.com/reel/…&#10;https://www.reddit.com/r/…/comments/…"></textarea>
       <div class="drop" id="t-drop">
         <input type="file" id="t-file" accept="video/*,audio/*,.mkv,.mov,.m4v,.webm,.avi,.mp3,.m4a,.wav,.ogg,.opus,.flac" multiple hidden>
@@ -57,16 +59,20 @@
             <option value="0">None</option><option value="10">Top 10</option><option value="20" selected>Top 20</option><option value="50">Top 50</option>
           </select>
         </label>
-        <span class="spacer"></span>
-        <button type="submit" class="btn primary">Get transcripts</button>
       </div>
       <p class="ai-note small" id="t-ai-note"></p>
-      <div class="platform-row" aria-label="Supported sites">
-        <span><i class="platform-dot p-youtube"></i>YouTube</span><span><i class="platform-dot p-tiktok"></i>TikTok</span>
-        <span><i class="platform-dot p-instagram"></i>Instagram</span><span><i class="platform-dot p-reddit"></i>Reddit</span>
-        <span><i class="platform-dot p-facebook"></i>Facebook</span><span><i class="platform-dot p-x"></i>X / Twitter</span>
-        <span><i class="platform-dot p-other"></i>and 1,000+ other sites</span>
+      <!-- The form's last row: what it works with on the left, its button on the right (the same place on every tab),
+           with the keys that do the same just left of it -->
+      <div class="form-actions">
+        <div class="platform-row" aria-label="Supported sites">
+          <span><i class="platform-dot p-youtube"></i>YouTube</span><span><i class="platform-dot p-tiktok"></i>TikTok</span>
+          <span><i class="platform-dot p-instagram"></i>Instagram</span><span><i class="platform-dot p-reddit"></i>Reddit</span>
+          <span><i class="platform-dot p-facebook"></i>Facebook</span><span><i class="platform-dot p-x"></i>X / Twitter</span>
+          <span><i class="platform-dot p-other"></i>and 1,000+ other sites</span>
+        </div>
+        <div class="form-start"><span class="start-hint">or press Ctrl+Enter</span><button type="submit" class="btn primary">Get transcripts</button></div>
       </div>
+      <p class="form-error" id="t-error" role="alert"></p>
     </form>
     <div class="results-head" id="t-head" hidden>
       <h2>Results</h2>
@@ -78,6 +84,9 @@
       </div>
     </div>
     <div class="results" id="t-results"></div>
+    <div class="first-time" id="t-first"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h6"/></svg>
+      <p>Your transcripts will show up here, ready to copy. Each one is also saved in your Social Toolkit folder, under Transcripts.</p>
+    </div>
     <details class="card earlier" id="t-earlier" hidden>
       <summary><span id="t-earlier-title">Earlier transcripts</span></summary>
       <div class="earlier-body">
@@ -95,7 +104,7 @@
       <p>Everything in a video written out with timestamps: each shot, what happens, the people (looks, clothes, expressions), the items, all on-screen text, the editing, and what's said.</p>
     </div>
     <form class="card" id="describe-form">
-      <label for="v-urls" class="muted small">Video links</label>
+      <label for="v-urls" class="field-label">Video links</label>
       <textarea id="v-urls" rows="2" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…   (one link per line, up to 10)"></textarea>
       <div class="drop" id="v-drop">
         <input type="file" id="v-file" accept="video/*,.mkv,.mov,.m4v,.webm,.avi" multiple hidden>
@@ -122,10 +131,12 @@
         </label>
         <label class="field">Write in <input type="text" id="v-language" class="short" value="English" spellcheck="false"></label>
         <label class="check" title="Ignore the site's captions and transcribe the audio with AI (slower, sometimes more accurate)."><input type="checkbox" id="v-force-ai"> Always transcribe with AI</label>
-        <span class="spacer"></span>
-        <button type="submit" class="btn primary">Describe</button>
       </div>
-      <p class="ai-note small" id="v-ai-note"></p>
+      <div class="form-actions">
+        <p class="ai-note small" id="v-ai-note"></p>
+        <div class="form-start"><span class="start-hint">or press Ctrl+Enter</span><button type="submit" class="btn primary">Describe</button></div>
+      </div>
+      <p class="form-error" id="v-error" role="alert"></p>
     </form>
     <div class="results-head" id="v-head" hidden>
       <h2>Descriptions</h2>
@@ -136,6 +147,9 @@
       </div>
     </div>
     <div class="results" id="v-results"></div>
+    <div class="first-time" id="v-first"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+      <p>Each video will be written out here shot by shot, with times, on-screen text and what's said. Each one is also saved in your Social Toolkit folder, under Video descriptions.</p>
+    </div>
     <details class="card earlier" id="v-earlier" hidden>
       <summary><span id="v-earlier-title">Earlier descriptions</span></summary>
       <div class="earlier-body">
@@ -153,7 +167,7 @@
       <p>Save videos or audio from YouTube, TikTok, Instagram, Reddit, Facebook, X and more.</p>
     </div>
     <form class="card" id="download-form">
-      <label for="d-urls" class="muted small">Links</label>
+      <label for="d-urls" class="field-label">Links</label>
       <textarea id="d-urls" rows="4" spellcheck="false" placeholder="Paste one or more video links, one per line"></textarea>
       <div class="options">
         <label class="field">Quality
@@ -172,18 +186,23 @@
         <label class="field" id="d-max-wrap" hidden>up to
           <select id="d-max"><option>10</option><option selected>25</option><option>50</option><option>100</option><option>250</option></select> videos
         </label>
-        <span class="spacer"></span>
-        <button type="submit" class="btn primary">Download</button>
       </div>
-      <div class="folder-line">Files are saved to <code id="d-folder">…</code>
-        <button type="button" class="btn small ghost" id="d-open-folder">Open folder</button>
+      <div class="form-actions">
+        <div class="folder-line">Files are saved to <code id="d-folder">…</code>
+          <button type="button" class="btn small ghost" id="d-open-folder">Open folder</button>
+        </div>
+        <div class="form-start"><span class="start-hint">or press Ctrl+Enter</span><button type="submit" class="btn primary">Download</button></div>
       </div>
+      <p class="form-error" id="d-error" role="alert"></p>
     </form>
     <div class="results-head" id="d-head" hidden>
       <h2>Downloads</h2>
       <div class="btn-row"><button class="btn small ghost" id="d-clear" type="button">Clear finished</button></div>
     </div>
     <div class="results" id="d-results"></div>
+    <div class="first-time" id="d-first"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+      <p>Downloads will show up here. Finished files go to your download folder.</p>
+    </div>
   </section>
 
   <!-- ======================= ANALYTICS ======================= -->
@@ -197,6 +216,7 @@
         <input type="text" inputmode="url" autocomplete="off" id="a-url" spellcheck="false" aria-describedby="a-site" placeholder="https://www.youtube.com/@channel  ·  https://www.tiktok.com/@creator  ·  https://www.instagram.com/name  ·  https://www.reddit.com/r/sub">
         <button type="submit" class="btn primary">Analyze</button>
       </div>
+      <p class="form-error" id="a-error" role="alert"></p>
       <!-- The site of the pasted link; only the options for that site show (app.js analyticsSite) -->
       <div class="site-line" id="a-site"></div>
       <div class="options" style="margin-top:0">
@@ -217,6 +237,9 @@
       </div>
     </form>
     <div id="a-results"></div>
+    <div class="first-time" id="a-first"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 16v-5M12 16V8M17 16v-3"/></svg>
+      <p>Tip: paste a channel link, press Select them on the Outliers tile, then Transcribe selected to get the words of the videos that took off.</p>
+    </div>
   </section>
 
   <!-- ======================= SETTINGS ======================= -->

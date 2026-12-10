@@ -101,7 +101,7 @@ def test_the_status_is_a_real_button_that_opens_whats_set_up():
     click = js[js.index("$('#status-pill').addEventListener('click'"):]
     click = click[:click.index("\n  });")]
     assert "goToSetting({ card: '#s-setup' })" in click
-    assert "toast(stoppedHelp(), 10000)" in click  # the app stopped: the restart help, in words
+    assert "toastError(stoppedHelp(), 10000)" in click  # the app stopped: the restart help, in words (a click closes it)
     assert "if (!online) await loadStatus();" in click  # it may have been started again since
     pill = js_function("drawPill")
     for text in ("label('Ready')", "label('How to fix', 'fix')", "label('App stopped')", "label('Fix', 'fix')",
@@ -109,7 +109,7 @@ def test_the_status_is_a_real_button_that_opens_whats_set_up():
         assert text in pill, text
     # The card it opens is focused and flashed.
     go = js_function("goToSetting")
-    assert "target.focus(" in go and "flash(box);" in go and "scrollIntoView" in go
+    assert "target.focus(" in go and "flash(box);" in go and "scrollPage(box" in go
     assert "classList.add('flash')" in js_function("flash")
 
 
@@ -557,7 +557,7 @@ def test_the_transcripts_tab_warns_only_when_ai_transcription_cant_run():
         assert text in note, text
     assert "if (!st || st.ok) { replaceKids(note, []); return; }" in note  # nothing when all is well
     assert ".ai-note:empty { display: none; }" in read("style.css")
-    assert "makeUploader('t', { max: 50, onChange: () => tAiNote() })" in read("app.js")  # files picked
+    assert "makeUploader('t', { max: 50, onChange: () => { tAiNote(); formError('t'); } })" in read("app.js")  # files picked
 
 
 def test_the_describe_tab_points_to_the_free_options():
@@ -1289,9 +1289,9 @@ def test_a_card_lights_up_once():
 
 def test_a_tall_card_keeps_its_top_in_view():
     go = js_function("goToSetting")
-    assert "box.scrollIntoView({ block: 'start' });" in go
+    assert "scrollPage(box, { smooth: false });" in go  # a jump, never animated
     assert ("if (target !== box && target.getBoundingClientRect().bottom > window.innerHeight) "
-            "target.scrollIntoView({ block: 'nearest' });") in go
+            "scrollPage(target, { block: 'nearest', smooth: false });") in go
     assert "center" not in go
 
 
@@ -1436,7 +1436,7 @@ def test_not_saved_lines_go_once_the_app_is_back():
     assert "fieldError(radio, err.message, stoppedSave(err, field, radio.value));" in js_function("saveChoice")
     assert "fieldError(folderBox, err.message, stoppedSave(err, 'download_dir', value));" in js_function("useFolder")
     assert "if (back) { loadStatus(); backOnline(); }" in js_function("setOnline")
-    assert "if (wasStopped) backOnline();" in js_function("loadStatus")
+    assert "if (wasStopped) { backOnline(); drawProgress(); }" in js_function("loadStatus")
     assert js_function("checkKey").count("offlineKeys.add(key)") == 1
     save = js_function("saveKey")
     assert "offlineKeys.add(key)" in save

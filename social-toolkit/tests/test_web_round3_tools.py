@@ -143,6 +143,7 @@ const store = () => { const m = new Map(); return { getItem: k => (m.has(k) ? m.
 const localStorage = store(), sessionStorage = store();
 const toasts = [], copies = [], saves = [], went = [];
 const toast = message => { toasts.push(message); };
+const toastError = toast; // a message about a problem: the same words, it only stays longer
 const copyText = async (text, message = 'Copied to clipboard') => { copies.push(text); toast(message); };
 const saveFile = (name, text) => { saves.push([name, text]); };
 const goToSetting = where => { went.push(where); };
