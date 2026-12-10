@@ -1,6 +1,5 @@
-# Round 7 audit notes (working file, not yet a spec)
-Eight on-paper audits of `G2S_Compass.pine` at commit ffddb57, run for the request "higher win rate and more signals". Status: all eight audits finished; only the *lifecycle* audit was checked by an adversarial verifier before the usage limit ended the run. The other findings are UNVERIFIED claims: verify each against the code before building on it. No design spec exists yet and nothing in the indicator was changed.
-Next steps: verify the unchecked lenses, merge into a spec (budget: compiled-size proxy at most +1,500, local scopes at most +15), implement as patch scripts, review, regenerate the strategy build.
+# Round 7 audit notes (working file)
+Eight on-paper audits of `G2S_Compass.pine` at commit ffddb57, run for the request "higher win rate and more signals". **Status: implemented.** The findings were checked against the code, merged and built into the round-7 indicator (see the README section *Round 7*). That build was then traced through hand-made bar sequences in several verification passes, and every confirmed finding was fixed before delivery. The text below is the original audit, kept for reference: several claims were refined or dropped during verification, so where it disagrees with the README or the code, those win. Nothing was compiled or backtested in this environment.
 
 ---
 

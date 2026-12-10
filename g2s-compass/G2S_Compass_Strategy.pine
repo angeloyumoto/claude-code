@@ -12,7 +12,7 @@
 //
 //  Decision support only. It does not place trades or guarantee anything.
 // ─────────────────────────────────────────────────────────────────────────────
-strategy("G2S Compass · Rebuild (backtest)", shorttitle = "G2S-BT", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 500, dynamic_requests = true, initial_capital = 100000, default_qty_type = strategy.fixed, default_qty_value = 3, process_orders_on_close = true, calc_on_every_tick = false)
+strategy("G2S Compass · Rebuild (backtest)", shorttitle = "G2S-BT", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 500, dynamic_requests = true, initial_capital = 100000, margin_long = 0, margin_short = 0, process_orders_on_close = true, calc_on_every_tick = false)
 // Drawings convert bar-index coordinates to timestamps through `time`; an old gap's edge set thousands of bars back
 // needs that buffer (runtime error RE10143 otherwise). 5000 is the maximum; every edge is also clamped to that reach.
 max_bars_back(time, 5000)
@@ -65,7 +65,7 @@ sesStyleIn = input.string("Solid", "Line style · sessions", options = ["Solid",
 pdStyleIn  = input.string("Dashed", "PDH / PDL", options = ["Solid", "Dotted", "Dashed"], inline = "ls", group = G2)
 levelLookback = input.int(240, "Lines start at most (bars) back", minval = 20, inline = "lk", group = G2)
 takenMode  = input.string("Keep faded", "Taken levels", options = ["Keep faded", "Remove"], inline = "lk", group = G2, tooltip = "Taken level stops at the taking bar, faded or removed; label goes either way. Liq row and panel ✓ show status.")
-showSesLabels = input.bool(true, "Session level labels", group = G2, tooltip = "H/L tags 8 bars right of price (NY time). Closed session: full colour, sweepable; forming: lighter, not yet.")
+showSesLabels = input.bool(true, "Session level labels", group = G2, tooltip = "H/L tags right of price (NY time). Closed session: full colour, sweepable; forming: lighter, swept as a swing.")
 
 // ───────────────────────────── ③ Liquidity & reaction ─────────────────────────────
 const string G3 = "③ Liquidity, sweeps & reaction"
@@ -74,10 +74,10 @@ eqOn         = input.bool(true, "EQH / EQL", inline = "eq", group = G3)
 eqTolAtr     = input.float(0.1, "tolerance (ATR ×)", minval = 0, step = 0.05, inline = "eq", group = G3)
 eqTolTicks   = input.int(2, "or ticks", minval = 0, inline = "eq", group = G3, tooltip = "2+ untaken pivots within larger tolerance + max age = EQH/EQL (dotted); wick through + close back = ext sweep.")
 eqMaxAge     = input.int(150, "max age (bars)", minval = 20, inline = "eq", group = G3)
-pivLen       = input.int(5, "length", minval = 2, maxval = 30, inline = "ip", group = G3, tooltip = "Swings (N bars each side, last 24 kept) = internal liquidity, swept = faint circle; session sweeps outrank.")
-sweepBars    = input.int(3, "Sweep window (bars)", minval = 1, maxval = 20, group = G3, tooltip = "Swept = trades through, closes back within this many bars; still through after = real break. 1 = same candle.")
+pivLen       = input.int(5, "length", minval = 2, maxval = 30, inline = "ip", group = G3, tooltip = "Swings (N bars each side, last 24) = internal liquidity; equal highs / lows and session extremes = external.")
+sweepBars    = input.int(3, "Sweep window (bars)", minval = 1, maxval = 20, group = G3, tooltip = "Swept = trades through, closes back within this many bars (5m bars on fast charts; plain swings: chart bars).")
 reactWindow  = input.int(30, "Reaction window after sweep (bars)", minval = 3, group = G3, tooltip = "Sweep dropped if no displacement/sharp reversal follows within this many bars; a two-sided Review also clears.")
-thesisWindow = input.int(120, "Trade idea window after reaction (bars)", minval = 10, group = G3, tooltip = "Bars a confirmed sweep + reaction stays the working idea; also ends on a close back through the sweep extreme.")
+thesisWindow = input.int(120, "Trade idea window after reaction (bars)", minval = 10, group = G3, tooltip = "Bars a confirmed sweep + reaction stays the working idea; closes back beyond the swept level void / end it.")
 dispAtr      = input.float(1.0, "Displacement body ≥ ATR ×", minval = 0.2, step = 0.1, group = G3, tooltip = "Displacement: body ≥ this × ATR, ≥ half the range, close past prior H/L; or a ④-sized FVG the idea's way.")
 wickMult     = input.float(1.5, "Sharp reversal wick ≥ body ×", minval = 0.5, step = 0.1, group = G3, tooltip = "Sharp reversal: range ≥ 1.2 ATR, rejection wick ≥ this × body, close in the half facing the working direction.")
 legMinAtrIn   = input.float(2.0, "Displacement leg ≥ ATR ×", minval = 0, step = 0.25, group = GS, tooltip = "Leg = sweep extreme to farthest print since. No FVG/IFVG entry until the leg is ≥ this × ATR(14). 0 = off.")
@@ -165,16 +165,16 @@ devMinBars = input.int(20, "DEV eligible after (bars)", minval = 1, group = G6, 
 
 // ───────────────────────────── ⑧ Trade plan ─────────────────────────────
 const string G7 = "⑧ Trade plan"
-preset      = input.string("Balanced · A setups, any hour", "Selectivity preset", options = ["Balanced · A setups, any hour", "Strict · A setups only", "Original · every graded setup", "Custom · inputs below"], group = G7, tooltip = "Balanced (default): A, any hour, 1.5 ATR leg, 2/VP session; Strict: killzones, bias, 2 ATR; Original: B, no gates")
+preset      = input.string("Balanced · A setups, any hour", "Selectivity preset", options = ["Balanced · A setups, any hour", "Strict · A setups only", "Original · every graded setup", "Custom · inputs below"], group = G7, tooltip = "Balanced (default): A, any hour, 1.5 ATR leg, 2 stops/session; Strict: killzones, bias; Original: B, no gates")
 gradeMode   = input.string("Confluence score", "Grading", options = ["Confluence score", "G2S original (VP alignment)"], inline = "gm", group = G7)
 scoreA      = input.int(3, "A at", minval = 1, maxval = 10, inline = "gm", group = G7)
-scoreAp     = input.int(5, "A+ at", minval = 2, maxval = 10, inline = "gm", group = G7, tooltip = "Score (default): up to 10 points; A / A+ at the thresholds below. G2S: A = sweep + reaction + VP, A+ = A + 2.")
+scoreAp     = input.int(5, "A+ at", minval = 2, maxval = 10, inline = "gm", group = G7, tooltip = "Score (default): up to 11 points; A / A+ at the thresholds below. G2S: A = sweep + reaction + VP, A+ = A + 2.")
 entryGaps   = input.string("Chart + 3m / 5m map", "Entry zones from", options = ["Chart + 3m / 5m map", "Chart timeframe only"], group = G7, tooltip = "Entry gaps. Chart + 3m/5m map (default): on 1m, mapped 3m/5m gaps since the sweep count too. IFVGs: chart TF.")
 useBreaker  = input.bool(true, "Breaker block entries", inline = "bk", group = G7)
 showBreaker = input.bool(true, "draw it", inline = "bk", group = G7, tooltip = "Breaker: last old-way close at the broken swing. Close back beyond = 'Breaker Retest'; FVG overlap = Unicorn.")
 useOte      = input.bool(true, "OTE entries (62–79 % retrace of the displacement leg)", group = G7, tooltip = "OTE: pullback to 62–79% of the leg holding the 79% level arms a plan at 70.5%, stop = sweep wick. 1 per sweep.")
 showPlan    = input.string("Position boxes", "Draw the plan", options = ["Position boxes", "Lines", "Off"], group = G7, tooltip = "Plan drawings, 17 bars past price while live; frozen for 'Show result for' bars when done. Alerts still fire.")
-entryRefIn  = input.string("50%", "FVG entry reference", options = ["Near Edge", "50%", "Far Edge", "Confirmation Close"], group = G7, tooltip = "Near Edge: edge price reaches first (default). Confirmation Close: current close, so the plan is live at once.")
+entryRefIn  = input.string("50%", "FVG entry reference", options = ["Near Edge", "50%", "Far Edge", "Confirmation Close"], group = G7, tooltip = "50% = CE (default). Near Edge: edge price reaches first. Confirmation Close: current close, plan live at once.")
 stopRefIn   = input.string("Structure (sweep wick → pivot → gap)", "Stop reference (FVG models)", options = ["Structure (sweep wick → pivot → gap)", "FVG far edge", "Trade Idea High/Low", "Latest High/Low", "Internal High/Low", "ATR Stop"], group = G7, tooltip = "Structure: sweep wick within 'Max stop', else protected pivot, else far edge. Latest H/L = displacement bar.")
 slBufTicks  = input.int(4, "Stop buffer (ticks)", minval = 0, inline = "sl", group = G7)
 slBufAtr    = input.float(0.25, "or ATR ×", minval = 0, step = 0.05, inline = "sl", group = G7)
@@ -183,51 +183,52 @@ resweepModeIn = input.string("Extend", "Next pool under the wick", options = ["E
 resweepAtr  = input.float(0.5, "within (ATR ×)", minval = 0.1, step = 0.25, inline = "rs", group = GS, tooltip = "Untaken level/pivot within this × ATR(14) past the sweep wick = next target. Extend: stop past it. Skip: wait.")
 oneIdeaPerSweepIn = input.bool(true, "One saved idea per sweep", group = GS, tooltip = "One activated or stopped idea per sweep; a deeper print re-bases the sweep (new displacement + shift needed).")
 atrFallback = input.bool(false, "ATR stop when no structure fits", inline = "af", group = G7)
-slAtrMult   = input.float(1.0, "× ATR", minval = 0.2, step = 0.1, inline = "af", group = G7, tooltip = "Off (default): stop missing, < 0.5 ATR or > 'Max stop' skips the idea. On: ATR stop (× ATR 14) replaces it.")
+slAtrMult   = input.float(1.0, "× ATR", minval = 0.2, step = 0.1, inline = "af", group = G7, tooltip = "Off (default): no structure within 'Max stop' skips the idea. On: ATR stop. Stops under 0.5 ATR are widened.")
 maxSlAtr    = input.float(4.0, "Max stop (ATR ×)", minval = 0.5, step = 0.5, inline = "mx", group = G7)
 maxTpAtr    = input.float(8.0, "max target (ATR ×)", minval = 1, step = 0.5, inline = "mx", group = G7, tooltip = "Structural stop beyond the first value falls back to the ATR stop; targets beyond the second are ignored.")
 minTp1R     = input.float(0.5, "TP1 minimum (R)", minval = 0.25, step = 0.25, inline = "tp", group = G7)
 tpSepR      = input.float(0.25, "separation (R)", minval = 0.1, step = 0.05, inline = "tp", group = G7, tooltip = "Max 3 targets (VP, session H/L, pivots, FVG edges), each ≥ 'TP1 minimum' R and ≥ this R apart; none = no plan.")
-minLastR    = input.float(1.0, "last target ≥ (R)", minval = 0.25, step = 0.25, inline = "tp2", group = G7, tooltip = "TP1 may sit at 'TP1 minimum' R; the farthest target must pay at least this many R or the plan is not saved.")
+minLastR    = input.float(1.0, "last target ≥ (R)", minval = 0.25, step = 0.25, inline = "tp2", group = G7, tooltip = "Farthest target must pay this many R or no plan. No level within 1.5 R: TP1 = 1 R partial, the levels follow.")
 pendingBars = input.int(20, "Pending expires after (bars)", minval = 5, maxval = 1000, inline = "lf", group = G7)
 planMaxBars = input.int(90, "active times out after", minval = 10, maxval = 2000, inline = "lf", group = G7, tooltip = "Pending: bars a retest plan waits for entry. Active: bars an entered plan may run without TP1 before expiring.")
 resultBars  = input.int(30, "Show result for (bars)", minval = 1, group = G7, tooltip = "Finished plan stays on the chart, faded, for this many bars; its tag stays for 'Keep idea tags'.")
 minGradeIn  = input.string("A", "Minimum grade to save", options = ["B", "A", "A+"], inline = "fl", group = GS)
-qualityFloorIn = input.string("External sweep (VP-led ideas pass)", "Quality floor", options = ["Off", "External sweep or VP context", "External sweep (VP-led ideas pass)", "External sweep"], group = GS, tooltip = "Off: any sweep · Ext or VP: session/PDH/PDL sweep or VP cross · VP-led pass: VP ideas exempt · Ext: every idea")
+qualityFloorIn = input.string("External sweep (VP-led ideas pass)", "Quality floor", options = ["Off", "External sweep or VP context", "External sweep (VP-led ideas pass)", "External sweep"], group = GS, tooltip = "Off: any sweep · Ext or VP: session/PD/EQ sweep or VP cross · VP-led pass: VP ideas exempt · Ext: every idea")
 htfBiasIn    = input.string("Value location (OV / PD)", "HTF bias filter", options = ["Off", "15m+ FVG map", "Value location (OV / PD)", "Daily bias", "Value + Daily", "Map + Value"], group = GS, tooltip = "FVG map: newest active 15m+ gap = bias · Value: above last VA = bull only, below = bear only · Both: pass both")
 coolStopIn   = input.bool(true, "Cooldown · no re-entry on the same structure after a stop-out", group = GS, tooltip = "After a stop-out no same-direction idea from that sweep / VP cross until a new sweep, cross or opposite idea.")
 openQuietMinIn = input.int(5, "No ideas in the first (min) of a session", minval = 0, inline = "qt", group = GS)
-reviewQuietIn = input.int(15, "and (bars) after a two-sided sweep", minval = 0, inline = "qt", group = GS, tooltip = "No plan/alert this many minutes after a ② session opens, or this many bars after a two-sided sweep. 0 = off.")
+reviewQuietIn = input.int(15, "and (min) after a two-sided sweep", minval = 0, inline = "qt", group = GS, tooltip = "No plan/alert this many minutes after a ② session opens or after a two-sided sweep. 0 = off.")
 zoneMaxAge  = input.int(40, "Zone retest within (bars)", inline = "za", minval = 5, group = GS)
 minTradeGapAtr = input.float(0.3, "min gap to trade (ATR ×)", minval = 0, step = 0.05, inline = "za", group = GS, tooltip = "Entry gap must be inverted/formed within this many bars (IFVG Close exempt) and at least this big. 0 = off.")
-atrMinTp1R  = input.float(1.5, "TP1 minimum when the stop is the ATR fallback (R)", minval = 0.5, step = 0.25, group = G7, tooltip = "ATR fallback (none, < 0.5 ATR, > Max stop): TP1 must pay ≥ this many R; nearer targets dropped. 1.0 = normal.")
+atrMinTp1R  = input.float(1.5, "TP1 minimum when the stop is the ATR fallback (R)", minval = 0.5, step = 0.25, group = G7, tooltip = "ATR fallback (no structure within Max stop): TP1 must pay ≥ this many R; nearer targets dropped. 1.0 = normal.")
 needLiqTp   = input.bool(true, "Targets need a liquidity / VP level", group = G7, tooltip = "At least one target must be a VP level, untaken session H/L, PDH/PDL or pivot; FVG-edge-only plans wait.")
 needMssIn    = input.bool(true, "Require a market structure shift", inline = "ms", group = GS)
 mssModeIn   = input.string("Either", "Shift test", options = ["CISD", "10-bar high / low", "Either", "Both"], inline = "ms2", group = GS)
 cisdMaxRun  = input.int(12, "CISD run · max candles", minval = 1, maxval = 30, inline = "ms2", group = GS, tooltip = "CISD: body close past the open of the sweep run (≤ 1.5 ATR run = breaker). 10-bar: close past lookback H/L.")
-mssLook     = input.int(10, "lookback (bars)", minval = 2, maxval = 60, inline = "ms", group = GS, tooltip = "MSS ✓: entry needs a CLOSE beyond the highest high/lowest low of this many bars before the sweep candle.")
+mssLook     = input.int(10, "lookback (bars)", minval = 2, maxval = 60, inline = "ms", group = GS, tooltip = "MSS ✓: entry needs a CLOSE beyond the highest high / lowest low of this many bars before the raid began.")
 ifvgCloseModeIn = input.string("Pending at the IFVG (retest)", "IFVG Close entry", options = ["Pending at the IFVG (retest)", "At the inversion close (original)"], group = GS, tooltip = "Pending (default): plan armed at the IFVG, waits for retest. At the close: enters at the inversion close.")
 confirmBarsIn = input.int(2, "Confirmation closes", minval = 1, maxval = 2, inline = "cf", group = GS)
 confirmDistAtr = input.float(0.1, "beyond the entry (ATR ×)", minval = 0, step = 0.05, inline = "cf", group = GS, tooltip = "Fill: bar touches entry, closes beyond it by this many ATR (5m ATR on 1m). 2 closes: next bar not in zone.")
 ceDowngradeIn = input.bool(true, "CE downgrade", inline = "cf", group = GS, tooltip = "Wick through the 50% (CE) before fill moves entry to the CE (stop stays); a close through the CE expires it.")
 trendLockIn = input.string("Block reversals", "Trend-day lock", options = ["Block reversals", "Score only", "Off"], group = GS, tooltip = "Trend day: IB (09:30–10:30) extended ≥ own range + ≥90% closes since 10:00 one VWAP side. Block or score only.")
-confirmFill = input.bool(true, "Pending entry needs a close back beyond the entry", group = GS, tooltip = "Fill = touch + close back on trade side; far-edge close or stop wick before fill expires it. Off: touch fills.")
+confirmFill = input.bool(true, "Pending entry = zone tapped, then a close back beyond it", group = GS, tooltip = "Entry booked at that close, targets re-picked from it; far-edge close / stop wick first expires. Off: limit.")
 beMode      = input.string("After TP1", "Breakeven", options = ["After TP1", "After 1R or TP1", "Off"], group = G7, tooltip = "Stop to entry after TP1 (first liquidity target) or 1R. At entry after TP1 = win, before TP1 = scratch.")
 sesIdeaCapIn = input.int(1, "Ideas per session (0 = unlimited)", minval = 0, inline = "sc", group = GS)
 apExtraIn    = input.bool(true, "A+ may add one", inline = "sc", group = GS, tooltip = "One setup per ② session (Asia / London / NY AM / PM) unless another A+ appears; unfilled pendings don't count.")
 needOptIn    = input.bool(true, "Require an HTF FVG or SMT confluence", group = GS, tooltip = "On: saved only if sweep / entry touched a mapped 15m+ FVG in the trade direction or a fresh SMT agrees.")
-noFullFillIn = input.bool(true, "Retest must not fill the whole gap", group = GS, tooltip = "FVG / IFVG retest counts only when the retest wick stays inside the zone (no trade through its far edge).")
+noFullFillIn = input.bool(true, "Retest must not fill the whole gap", group = GS, tooltip = "Near Edge reference only: a retest wick through the gap's far edge expires the plan (others: a close through).")
 tradeWindowIn = input.string("Killzones", "during", options = ["Killzones", "Silver Bullet (10–11 · 14–15)", "Any", "NY AM + PM", "NY AM only"], inline = "fl", group = GS, tooltip = "B = complete model. A = sweep + reaction AND VP alignment. A+ = A + 2 confluences. Default A (Playbook: B).")
+kzLdn       = input.session("0200-0500", "Killzones · London", inline = "kz0", group = GS)
 kzAm        = input.session("0930-1100", "Killzones · AM", inline = "kz", group = GS)
-kzPm        = input.session("1330-1530", "PM", inline = "kz", group = GS, tooltip = "Killzones (NY time): ideas saved/alerted only inside these two ranges; 11:00–13:30 chop skipped by default.")
+kzPm        = input.session("1330-1530", "PM", inline = "kz", group = GS, tooltip = "Killzones (NY time). As trading window only these save ideas; in them or Silver Bullet hours = 'Time' point.")
 lateWin     = input.session("1530-1545", "Late · continuation only", inline = "kz2", group = GS)
-mocQuietIn  = input.bool(true, "no ideas 15:45–16:00", inline = "kz2", group = GS, tooltip = "15:30–15:45: only Value Continuation / with-trend ideas saved, reversals shadowed; none after 15:45.")
+mocQuietIn  = input.bool(true, "no ideas 15:45–16:00 · 16:55–18:05", inline = "kz2", group = GS, tooltip = "15:30–15:45: continuation / with-trend ideas only; none into the close or around the 17:00 halt (wide spread).")
 lunchQuietIn = input.bool(true, "Ignore VP crosses 12:00–13:29", inline = "lq", group = GS)
-replacePendingIn = input.bool(true, "A stronger setup replaces a pending plan", inline = "lq", group = GS, tooltip = "Lunch: midday VA cross not recorded (re-confirm after 13:30). Replace: higher score replaces a pending plan.")
+replacePendingIn = input.bool(true, "A new setup replaces a pending plan / TP1 runner", inline = "lq", group = GS, tooltip = "Lunch VP crosses re-confirm after 13:30. Replace: higher score / other side; a TP1 runner at BE is closed.")
 sbAm        = input.session("1000-1100", "Silver Bullet · AM", inline = "sb", group = GS)
 sbPm        = input.session("1400-1500", "PM", inline = "sb", group = GS, tooltip = "Silver Bullet hours (NY time). As trading window only these save ideas; in them or killzones = 'Time' point.")
 showStats   = input.bool(true, "Stats row (ideas · win rate)", inline = "st", group = G7)
-markIdeas   = input.bool(true, "Mark past ideas", inline = "st", group = G7, tooltip = "Stats: ideas since load; win % = TP1 of decided; TP3 % = complete. Marks: grade / outcome tag past each stop.")
+markIdeas   = input.bool(true, "Mark past ideas", inline = "st", group = G7, tooltip = "win = TP1 before the stop; base = same distances on random prices; full = all TPs; flat = scratch / timeout.")
 shadowMode  = input.string("Same grade or better", "Shadow ideas (filtered setups)", options = ["Same grade or better", "All grades", "Off"], group = G7, tooltip = "Refused setups = shadows: unsaved, undrawn, no alert; faint outcome tag. Same grade or better (default) / All.")
 markKeep    = input.int(80, "Keep idea tags", minval = 1, maxval = 150, inline = "mk2", group = G7)
 markDays    = input.int(3, "for (days)", minval = 1, maxval = 30, inline = "mk2", group = G7, tooltip = "Tags past each stop: grade · ✓ TP1 / ✗ stopped / ○ expired; saved solid, shadow faint. Pruned by count / age.")
@@ -245,6 +246,7 @@ isFocus    = viewPreset == "Focus · Live idea" or isMobile
 isLean     = isMinLay or isMobile or isFocus
 isPresent  = drawMode == "Present"
 chartSec   = timeframe.in_seconds(timeframe.period)
+sweepWin   = chartSec < 300 ? math.min(400, math.round(sweepBars * 300 / chartSec)) : sweepBars     // the sweep window counts 5m bars on faster charts (3 → 15 minutes)
 
 // Selectivity preset → effective gate values (the engine reads these, never the raw inputs)
 isStrict = preset == "Strict · A setups only"
@@ -318,8 +320,8 @@ pdStyle  = f_style(pdStyleIn)
 
 // ───────────────────────────── Core series ─────────────────────────────
 atr      = ta.atr(14)
-lo6      = ta.lowest(low, 6)
-hi6      = ta.highest(high, 6)
+lo6      = ta.lowest(low, math.max(6, sweepWin))
+hi6      = ta.highest(high, math.max(6, sweepWin))
 tick     = syminfo.mintick
 atr5     = request.security(syminfo.tickerid, "5", ta.atr(14)[1], lookahead = barmerge.lookahead_on)
 atrRisk  = chartSec < 300 ? nz(atr5, atr * 2) : atr     // stop floors and buffers on a 5-minute ATR, so 1m and 5m charts carry the same risk
@@ -403,6 +405,8 @@ f_smtReq(string sym, bool on) =>
 
 // Comparison swing over the same ±smtPiv window that confirms a primary pivot.
 smtWin = 2 * smtPiv + 1
+chHiW = ta.highest(high, smtWin)
+chLoW = ta.lowest(low, smtWin)
 cmpHi1 = ta.highest(cmpH1, smtWin)
 cmpLo1 = ta.lowest(cmpL1, smtWin)
 cmpHi2 = ta.highest(cmpH2, smtWin)
@@ -467,7 +471,7 @@ type Ses
     bool   loTaken
     line   hiLn
     line   loLn
-    float  dHi           // developing instance (drawn live, never sweepable)
+    float  dHi           // developing instance (drawn live; its running extreme is swept through the pivot that marks it)
     float  dLo
     int    dHiBar
     int    dLoBar
@@ -496,10 +500,10 @@ type Fvg
     bool   traded       // a plan was saved from this gap (kept visible as a short block for review)
     int    resp         // respected retests: touched the near edge, closed back off it, no full fill
     int    lastTouch
-    bool   inKz         // formed inside a killzone / Silver Bullet window (evidence for the time point)
-    bool   inSb
+    bool   inKz         // formed (an IFVG: inverted) inside a killzone / Silver Bullet window (evidence for the time point)
     float  minClose     // lowest / highest close since the gap formed (a mapped gap can be closed through between its own bars)
     float  maxClose
+    bool   shDone       // a shadow on this gap was filled and counted: the gap is not followed a second time
 
 type Profile
     string kind
@@ -530,6 +534,7 @@ type Piv
     int   eqN
     int   bBar        // sweep window: first bar through the level
     float bExt        // the extreme printed since that bar
+    bool  ses         // was the running high / low of a session in progress when it confirmed
 
 type State
     int    swDir
@@ -618,14 +623,11 @@ type State
     float  plFar        // pending-plan zone geometry for the lifecycle step
     float  plZTop
     float  plZBot
-    float  plBuf
     bool   plTouched
     int    plConfirmN
     bool   plCeHit
     float  plLegExt
-    int    nCtrl        // placebo control: same bar, direction and distances, no zone
-    int    nCtrlWin
-    int    nCtrlLoss
+    float  geoSum       // sum over decided ideas of the no-edge TP1 rate their stop / TP1 distances give (the 'base' column)
     int    pvBar        // decision aid: the last complete candidate (saved or refused), its plan and the gate that refused it
     int    pvDir
     string pvModel
@@ -642,7 +644,7 @@ type State
     bool   pvSlot       // the refusal came from the save slot (plan live, window, cooldown, same bar), not from a gate
 
 // A refused setup followed to its outcome (never saved, drawn or alerted) so past ideas stay visible and countable.
-// A pending / active lifecycle: the live plan (mirrored from st.pl*), a shadow idea, or the placebo control.
+// A pending / active lifecycle: the live plan (mirrored from st.pl*) or a shadow idea.
 type Life
     int    state        // 0 none · 1 pending · 2 active
     int    dir
@@ -674,8 +676,8 @@ type Life
     float  zTop         // entry zone (na = none)
     float  zBot
     float  far          // far edge of the zone (zone failure / CE downgrade stop)
-    float  buf
     bool   ceHit
+    float  geoSum
 
 // ───────────────────────────── Session liquidity ledger ─────────────────────────────
 f_newSes(string name, string abbr, color col, bool show, bool isPd) =>
@@ -696,6 +698,10 @@ inKzPm = f_inSess(kzPm)
 inSbAm = f_inSess(sbAm)
 inSbPm = f_inSess(sbPm)
 inLate = f_inSess(lateWin)
+inKzLdn = f_inSess(kzLdn)
+inWin  = inKzAm or inKzPm or inSbAm or inSbPm or inKzLdn      // killzone / Silver Bullet clock (the 'Time' point)
+inWin1 = inWin[1]
+inHalt = f_inSess("1655-1805")                                // daily futures halt and the thin minutes around it
 inMoc  = f_inSess("1545-1600")
 inRth  = f_inSess("0930-1600")
 inIb   = f_inSess("0930-1030")
@@ -735,7 +741,7 @@ voteUp = extUp >= 1.0 and extDn == 0 and vwPct >= 0.9 and vwSide == 1 and vwUpN 
 voteDn = extDn >= 1.0 and extUp == 0 and vwPct >= 0.9 and vwSide == -1 and vwUpN + vwDnN >= 10
 lunchNow = f_inSess("1200-1329")
 var int kzSeq = 0
-if confirmed and ((inKzAm and not inKzAm[1]) or (inKzPm and not inKzPm[1]))
+if confirmed and ((inKzAm and not inKzAm[1]) or (inKzPm and not inKzPm[1]) or (inKzLdn and not inKzLdn[1]))
     kzSeq += 1
 
 f_sesDraw(Ses s) =>
@@ -747,7 +753,7 @@ f_sesDraw(Ses s) =>
         s.hiLn := line.new(f_x(math.max(s.hiBar, bar_index - levelLookback)), s.hi, bar_index + 5, s.hi, color = color.new(c, aUntaken), style = lst)
         s.loLn := line.new(f_x(math.max(s.loBar, bar_index - levelLookback)), s.lo, bar_index + 5, s.lo, color = color.new(c, aUntaken), style = lst)
 
-// Developing instance: drawn lighter, never sweepable until it completes.
+// Developing instance: drawn lighter; as a level it is sweepable once it completes (before that, through the pivot at its running extreme).
 f_sesDrawDev(Ses s) =>
     line.delete(s.dHiLn)
     line.delete(s.dLoLn)
@@ -815,7 +821,7 @@ f_sesUpdate(Ses s, bool inNow, bool isNewDay) =>
             s.hiBreachExt := math.max(nz(s.hiBreachExt, high), high)
             hiSw := close < s.hi
             hiExt := s.hiBreachExt
-            if hiSw or bar_index - s.hiBreachBar + 1 >= sweepBars
+            if hiSw or bar_index - s.hiBreachBar + 1 >= sweepWin
                 s.hiTaken := true
                 s.hiClosed := not hiSw
                 if not na(s.hiLn)
@@ -828,7 +834,7 @@ f_sesUpdate(Ses s, bool inNow, bool isNewDay) =>
             s.loBreachExt := math.min(nz(s.loBreachExt, low), low)
             loSw := close > s.lo
             loExt := s.loBreachExt
-            if loSw or bar_index - s.loBreachBar + 1 >= sweepBars
+            if loSw or bar_index - s.loBreachBar + 1 >= sweepWin
                 s.loTaken := true
                 s.loClosed := not loSw
                 if not na(s.loLn)
@@ -844,11 +850,14 @@ pivHi = ta.pivothigh(high, pivLen, pivLen)
 pivLo = ta.pivotlow(low, pivLen, pivLen)
 
 f_pivAdd(float price, int bar, bool isHigh) =>
-    nw = Piv.new(price = price, bar = bar, isHigh = isHigh, eq = false, eqLvl = price, eqN = 1)
+    nw = Piv.new(price = price, bar = bar, isHigh = isHigh, eq = false, eqLvl = price, eqN = 1, ses = false)
+    for s in sessions
+        if s.active and price == (isHigh ? s.dHi : s.dLo)
+            nw.ses := true
     tol = math.max(eqTolTicks * tick, eqTolAtr * atr)
     if eqOn
         for p in pivs
-            if p.isHigh == isHigh and bar - p.bar <= eqMaxAge and math.abs(p.price - price) <= tol
+            if p.isHigh == isHigh and na(p.bBar) and bar - p.bar <= eqMaxAge and math.abs(p.price - price) <= tol
                 ext = isHigh ? math.max(p.eqLvl, price) : math.min(p.eqLvl, price)
                 p.eq := true
                 nw.eq := true
@@ -859,15 +868,16 @@ f_pivAdd(float price, int bar, bool isHigh) =>
     while array.size(pivs) > 24
         array.shift(pivs)
 
-// Sweep an internal pivot: returns [hiSweep, loSweep, hiLvl, loLvl, hiEq, loEq, hiExtreme, loExtreme]. The same sweep
-// window as the session levels applies; a pivot still closed through after the window is dropped as taken.
+// Sweep an internal pivot: returns [hiSweep, loSweep, hiLvl, loLvl, hiName, loName, hiExtreme, loExtreme]. A pivot that was the
+// running extreme of a session in progress (and had stood 15 minutes when price traded through it) or an equal-highs / lows cluster is named
+// and counts as external liquidity, with the session levels' sweep window; a pivot still closed through after its window is dropped as taken.
 f_pivScan() =>
     hiSw = false
     loSw = false
     hiLvl = float(na)
     loLvl = float(na)
-    hiEq = false
-    loEq = false
+    hiEq = ""
+    loEq = ""
     hiPx = float(na)
     loPx = float(na)
     i = array.size(pivs) - 1
@@ -879,40 +889,45 @@ f_pivScan() =>
             p.bBar := nz(p.bBar, bar_index)
             p.bExt := p.isHigh ? math.max(nz(p.bExt, high), high) : math.min(nz(p.bExt, low), low)
             back = p.isHigh ? close < lvl : close > lvl
-            if back and p.isHigh and (not hiSw or lvl > hiLvl)
+            // external grade: a session extreme that had stood 15 minutes when price traded through it, or an equal-highs / lows cluster
+            sesX = p.ses and (p.bBar - p.bar) * chartSec >= 900
+            ext = sesX or (p.eq and p.eqN >= 2)
+            // an external-grade pivot outranks a plain one swept by the same candle; within a grade the farther level wins
+            if back and p.isHigh and (not hiSw or (ext == (hiEq != "Internal High") ? lvl > hiLvl : ext))
                 hiSw := true
                 hiLvl := lvl
-                hiEq := p.eq and p.eqN >= 2
+                hiEq := sesX ? "Session High" : ext ? "EQH" : "Internal High"
                 hiPx := p.bExt
-            if back and not p.isHigh and (not loSw or lvl < loLvl)
+            if back and not p.isHigh and (not loSw or (ext == (loEq != "Internal Low") ? lvl < loLvl : ext))
                 loSw := true
                 loLvl := lvl
-                loEq := p.eq and p.eqN >= 2
+                loEq := sesX ? "Session Low" : ext ? "EQL" : "Internal Low"
                 loPx := p.bExt
-            if back or bar_index - p.bBar + 1 >= sweepBars
+            if back or bar_index - p.bBar + 1 >= (ext ? sweepWin : sweepBars)
                 array.remove(pivs, i)
         i -= 1
     [hiSw, loSw, hiLvl, loLvl, hiEq, loEq, hiPx, loPx]
 
-// Run of candles closing into the swept extreme: [CISD level = open of the run's first candle, run high, run low, run length]
-f_cisd(int d) =>
-    k = (d == 1 ? close < open : close > open) ? 0 : 1
+// Run of candles closing into the swept extreme, printed j bars back: [CISD level = open of the run's first candle, run high, run low, bars back to that candle]
+f_cisd(int d, int j) =>
+    k = (d == 1 ? close[j] < open[j] : close[j] > open[j]) ? j : j + 1
     lvl = float(na)
     hi = float(na)
     lo = float(na)
-    while k < cisdMaxRun + 1 and k < 400 and (d == 1 ? close[k] < open[k] : close[k] > open[k])
+    while k < j + cisdMaxRun + 1 and k < 400 and (d == 1 ? close[k] < open[k] : close[k] > open[k])
         lvl := open[k]
         hi := na(hi) ? high[k] : math.max(hi, high[k])
         lo := na(lo) ? low[k] : math.min(lo, low[k])
         k += 1
-    [lvl, hi, lo, k - 1]
+    // no run into the extreme (that candle stands alone): the shift is a close beyond it
+    lv = na(lvl) ? (d == 1 ? high[j] : low[j]) : lvl
+    [lv, hi, lo, k - 1]
 
 // ───────────────────────────── Engine state ─────────────────────────────
 var array<label> sweepMarks = array.new<label>()
-var State st = State.new(swDir = 0, swName = "", swExternal = false, reactOK = false, reactType = "", reactDir = 0, smtDir = 0, smtWho = "", vpDir = 0, vpRole = "", vpLevel = "", vpKind = "", holdCount = 0, vpModel = "", plState = 0, plDir = 0, plTps = array.new<float>(), plHit = 0, plGrade = "", plModel = "", plFamily = "", plLed = "", plVpBasis = "", lastResult = "", lnTps = array.new<line>(), nPlans = 0, nWin = 0, nLoss = 0, nFull = 0, nExp = 0, mssOK = false, plBe = false, ideaSes = -1, ideaCount = 0, swHtf = "", brkOK = false, brkUsed = false, oteUsed = false, vpOpenOut = 0, plScore = 0, plPts = "", swUsed = false, mssInWin = false, resweepSkip = false, mssVia = "", trendDir = 0, plTouched = false, plConfirmN = 0, plCeHit = false, nCtrl = 0, nCtrlWin = 0, nCtrlLoss = 0, pvBar = -1, pvDir = 0, pvModel = "", pvLed = "", pvTpN = 0, pvScore = 0, pvGrade = "", pvPts = "", pvGates = "", pvBlock = "", pvSlot = false)
+var State st = State.new(swDir = 0, swName = "", swExternal = false, reactOK = false, reactType = "", reactDir = 0, smtDir = 0, smtWho = "", vpDir = 0, vpRole = "", vpLevel = "", vpKind = "", holdCount = 0, vpModel = "", plState = 0, plDir = 0, plTps = array.new<float>(), plHit = 0, plGrade = "", plModel = "", plFamily = "", plLed = "", plVpBasis = "", lastResult = "", lnTps = array.new<line>(), nPlans = 0, nWin = 0, nLoss = 0, nFull = 0, nExp = 0, mssOK = false, plBe = false, ideaSes = -1, ideaCount = 0, swHtf = "", brkOK = false, brkUsed = false, oteUsed = false, vpOpenOut = 0, plScore = 0, plPts = "", swUsed = false, mssInWin = false, resweepSkip = false, mssVia = "", trendDir = 0, plTouched = false, plConfirmN = 0, plCeHit = false, geoSum = 0.0, pvBar = -1, pvDir = 0, pvModel = "", pvLed = "", pvTpN = 0, pvScore = 0, pvGrade = "", pvPts = "", pvGates = "", pvBlock = "", pvSlot = false)
 var Life sh = Life.new(state = 0, dir = 0, tps = array.new<float>(), hit = 0, be = false, why = "", lastFvgBar = -1, lastFvgTf = "", lastVpBar = -1, lastBrkBar = -1, lastOteBar = -1, nPlans = 0, nWin = 0, nLoss = 0, nFull = 0, nExp = 0, touched = false, confirmN = 0, ceHit = false)
 var Life pl = Life.new(state = 0, dir = 0, tps = array.new<float>(), hit = 0, be = false, why = "", lastFvgBar = -1, lastFvgTf = "", lastVpBar = -1, lastBrkBar = -1, lastOteBar = -1, nPlans = 0, nWin = 0, nLoss = 0, nFull = 0, nExp = 0, touched = false, confirmN = 0, ceHit = false)
-var Life ct = Life.new(state = 0, dir = 0, tps = array.new<float>(), hit = 0, be = false, why = "", lastFvgBar = -1, lastFvgTf = "", lastVpBar = -1, lastBrkBar = -1, lastOteBar = -1, nPlans = 0, nWin = 0, nLoss = 0, nFull = 0, nExp = 0, touched = false, confirmN = 0, ceHit = false)
 
 // ───────────────────────────── Volume Profile engine ─────────────────────────────
 f_newProfile(string kind, float rowSize) =>
@@ -1258,6 +1273,9 @@ oppHiBar = bar_index - 1 + ta.highestbars(high, mssLook)[1]
 oppLoBar = bar_index - 1 + ta.lowestbars(low, mssLook)[1]
 var int sesOpenTime = na
 var int twoSidedBar = na
+var int beyondN = 0         // consecutive closes beyond the swept level
+var int voidBar = na        // bar on which such a close last undid a confirmed reaction
+var bool swRebased = false  // the live idea's start bar was moved by a deeper print after its adoption
 
 sweepHiExt = false
 sweepLoExt = false
@@ -1295,6 +1313,8 @@ intHiLvl = float(na)
 intLoLvl = float(na)
 intHiEq = false
 intLoEq = false
+intHiNm = ""
+intLoNm = ""
 intHiPx = float(na)
 intLoPx = float(na)
 if confirmed and useInternal
@@ -1305,22 +1325,28 @@ if confirmed and useInternal
     intLoSw := b
     intHiLvl := c
     intLoLvl := d
-    intHiEq := eqH
-    intLoEq := eqL
+    intHiNm := eqH
+    intLoNm := eqL
+    intHiEq := a and eqH != "Internal High"
+    intLoEq := b and eqL != "Internal Low"
 
 hiSweep = sweepHiExt or intHiSw
 loSweep = sweepLoExt or intLoSw
 sweepEvent = false
+sweepAdopted = false        // a sweep became the live idea on this bar (not a kept, ignored or same-idea one)
 reactEvent = false
 var array<label> reactMarks = array.new<label>()
 
 if confirmed
     // ── Step 1: recognized sweep (external priority, two-sided = review) ──
-    // A candle that sweeps an external level on one side and only an internal pivot on the other takes the external side.
-    twoSided = hiSweep and loSweep and (sweepHiExt == sweepLoExt)
+    // Review only when both sides are external (session level, session extreme or EQ cluster); a mixed candle takes its external
+    // side; a candle that only wicks a plain pivot on both sides is noise and the live idea stands.
+    hiX = sweepHiExt or intHiEq
+    loX = sweepLoExt or intLoEq
+    twoSided = hiSweep and loSweep and hiX and loX
     if hiSweep and loSweep and not twoSided
-        hiSweep := sweepHiExt
-        loSweep := sweepLoExt
+        hiSweep := hiX
+        loSweep := loX
     if twoSided
         st.swDir := 2
         st.swName := "Two-sided"
@@ -1335,63 +1361,86 @@ if confirmed
         sweepEvent := true
     else if hiSweep or loSweep
         newDir  = hiSweep ? -1 : 1
-        newName = hiSweep ? (sweepHiExt ? sweepHiName : intHiEq ? "EQH" : "Internal High") : (sweepLoExt ? sweepLoName : intLoEq ? "EQL" : "Internal Low")
+        newName = hiSweep ? (sweepHiExt ? sweepHiName : intHiNm) : (sweepLoExt ? sweepLoName : intLoNm)
         newLvl  = hiSweep ? (sweepHiExt ? sweepHiLvl : intHiLvl) : (sweepLoExt ? sweepLoLvl : intLoLvl)
         // the sweep extreme: the farthest print of the whole raid (a multi-bar raid ends on the candle that closes back)
         newPx   = nz(hiSweep ? (sweepHiExt ? sweepHiPx : intHiPx) : (sweepLoExt ? sweepLoPx : intLoPx), hiSweep ? high : low)
-        // A shallower same-direction re-sweep inside a reaction-confirmed idea (a pullback wicking a minor
-        // level) is fresh evidence for the SAME trade idea: keep the thesis sweep, its extreme, its start bar
-        // and the confirmed reaction so the displacement FVG stays eligible. Only a deeper or opposite-side
-        // sweep starts a new idea.
-        sameIdea = st.swDir == newDir and st.reactOK and (newDir == 1 ? newPx > st.swExt : newPx < st.swExt)
-        keepExt = st.swDir == -newDir and st.swExternal and st.reactOK and not (hiSweep ? sweepHiExt : sweepLoExt)
+        newX    = hiSweep ? hiX : loX
+        // The same wick reported again for a nearer external level that is only now reclaimed upgrades a reaction-confirmed plain idea
+        // in place: the raid took that liquidity too, and the reaction it has already printed stands. Only inside the sweep window of the
+        // idea's start bar (a later report with the same extreme is another wick), and not while a plan is active or after one ended on a
+        // later bar of this idea: only then can the extreme be newer than the reaction (an active plan defers the re-base).
+        upg = st.swDir == newDir and st.reactOK and not st.swExternal and newX and newPx == st.swExt and (newDir == 1 ? newLvl >= st.swLevel : newLvl <= st.swLevel) and st.plState != 2 and nz(st.plEndBar, -1) <= st.swBar and bar_index - st.swBar < sweepWin
+        st.swExternal := st.swExternal or upg
+        st.swName := upg ? newName : st.swName
+        st.swLevel := upg ? newLvl : st.swLevel
+        // A same-direction re-sweep inside a reaction-confirmed idea that is shallower (a pullback wicking a minor level), or that
+        // reports the same wick again when a nearer level is reclaimed later, is fresh evidence for the SAME trade idea: keep the
+        // thesis sweep, its extreme, its start bar and the confirmed reaction so the displacement FVG stays eligible. Only a deeper
+        // sweep (also the same wick reported for a farther level, or for an external level a plain idea cannot take over in place) or
+        // an opposite-side sweep starts a new idea.
+        sameIdea = st.swDir == newDir and st.reactOK and ((newDir == 1 ? newPx > st.swExt : newPx < st.swExt) or (newPx == st.swExt and (newDir == 1 ? newLvl >= st.swLevel : newLvl <= st.swLevel) and (st.swExternal or not newX)))
+        // an external idea is protected from an opposite plain-pivot sweep once it has reacted and while it still waits for its reaction
+        // (unless a deeper print re-based it), but not while closes beyond its own level are voiding it
+        keepExt = st.swDir == -newDir and st.swExternal and beyondN == 0 and (st.reactOK or not swRebased) and not newX
         if not sameIdea and not keepExt
-            // an internal re-sweep deeper than a live external sweep extends that external idea instead of demoting it
-            extendExt = st.swDir == newDir and st.swExternal and not (hiSweep ? sweepHiExt : sweepLoExt)
+            // a plain-pivot re-sweep deeper than a live external sweep extends that external idea instead of demoting it, provided the
+            // close is back on the trade side of the external level; otherwise it is a new idea at the level actually reclaimed
+            extendExt = st.swDir == newDir and st.swExternal and not newX and (hiSweep ? close <= st.swLevel : close >= st.swLevel)
             // a same-direction sweep deeper than the wick a pending plan was built on re-bases that plan too (see the expiry before the lifecycle step);
             // a sweep in the plan's direction registered on the bar that stops an active plan is not that plan's sweep: f_planEnd(4) leaves it uncooled / unspent
             if st.plDir == newDir and (st.plState == 1 ? st.swDir == newDir and (newDir == 1 ? newPx < st.swExt : newPx > st.swExt) : st.plState == 2 and (newDir == 1 ? low <= st.plSl : high >= st.plSl))
                 st.rebaseBar := bar_index
             st.swDir := newDir
-            st.swExternal := (hiSweep ? sweepHiExt : sweepLoExt) or (hiSweep ? intHiEq : intLoEq) or extendExt
+            st.swExternal := newX or extendExt
             st.swName := extendExt ? st.swName : newName
             st.swLevel := extendExt ? st.swLevel : newLvl
             st.swExt := extendExt ? (hiSweep ? math.max(nz(st.swExt, newPx), newPx) : math.min(nz(st.swExt, newPx), newPx)) : newPx
             st.swBar := bar_index
+            swRebased := false
+            sweepAdopted := true
             st.reactOK := false
             st.reactType := ""
-            // market structure shift reference: the short-term high (low sweep) / low (high sweep) just before the sweep
-            st.swOpp := hiSweep ? oppLo : oppHi
-            st.swOppBar := hiSweep ? oppLoBar : oppHiBar
-            st.mssOK := hiSweep ? close < st.swOpp : close > st.swOpp
+            // the raid: this bar and the bars before it that traded through the level; xb = bars back to the one that printed its extreme
+            nb = 1
+            xb = 0
+            while nb < sweepWin and (hiSweep ? (high[nb] > newLvl or high[xb] < newPx) : (low[nb] < newLvl or low[xb] > newPx))
+                xb := (hiSweep ? high[nb] > high[xb] : low[nb] < low[xb]) ? nb : xb
+                nb += 1
+            // market structure shift reference: the short-term high (low sweep) / low (high sweep) before the raid began
+            st.swOpp := hiSweep ? oppLo[nb - 1] : oppHi[nb - 1]
+            st.swOppBar := hiSweep ? oppLoBar[nb - 1] : oppHiBar[nb - 1]
+            st.mssOK := false
             st.legExt := hiSweep ? low : high
             st.swHtf := ""
             st.brkOK := false
+            st.brkBar := na
             st.brkUsed := false
             st.oteUsed := false
             st.swUsed := false
             st.legExtBar := bar_index
             st.mssVia := ""
-            [cl, ch, cL, cn] = f_cisd(newDir)
+            [cl, ch, cL, cn] = f_cisd(newDir, xb)
             st.cisdLvl := cl
             st.cisdRunHi := ch
             st.cisdRunLo := cL
             st.cisdBar := bar_index - cn
         sweepEvent := true
-        if useSweepMk and (sweepMarkIn == "All" or (hiSweep ? sweepHiExt : sweepLoExt) or (hiSweep ? intHiEq : intLoEq))
-            extMk = (hiSweep ? sweepHiExt : sweepLoExt) or (hiSweep ? intHiEq : intLoEq)
+        extMk = newX
+        if useSweepMk and (sweepMarkIn == "All" or extMk)
             array.push(sweepMarks, label.new(bar_index, newPx, "", style = label.style_circle, color = color.new(hiSweep ? bearCol : bullCol, extMk ? 40 : 75), size = extMk ? size.small : size.tiny, tooltip = "Sweep · " + newName + " · " + f_price(newLvl)))
             while array.size(sweepMarks) > 20
                 label.delete(array.shift(sweepMarks))
     // ── Trade-idea extreme: always the lowest / highest print since the sweep. A deeper print re-bases the idea:
     //    new displacement and structure shift required, a pending plan expires, an active plan keeps its stop until the bar that takes it, which re-bases too ──
-    if (st.swDir == 1 or st.swDir == -1) and sweepEvent == false
+    if (st.swDir == 1 or st.swDir == -1) and (not sweepEvent or st.swBar != bar_index)
         dx = st.swDir
         if (dx == 1 ? low < st.swExt : high > st.swExt) and (st.plState != 2 or (dx == 1 ? low <= st.plSl : high >= st.plSl))
             st.swOpp := dx == 1 ? oppHi : oppLo
             st.swOppBar := dx == 1 ? oppHiBar : oppLoBar
             st.mssOK := false
             st.brkOK := false
+            st.brkBar := na
             st.oteUsed := false
             st.reactOK := false
             st.reactType := ""
@@ -1400,8 +1449,9 @@ if confirmed
             st.legExtBar := bar_index
             st.swUsed := false
             st.rebaseBar := bar_index
+            swRebased := true
             st.mssVia := ""
-            [cl, ch, cL, cn] = f_cisd(dx)
+            [cl, ch, cL, cn] = f_cisd(dx, 0)
             st.cisdLvl := cl
             st.cisdRunHi := ch
             st.cisdRunLo := cL
@@ -1416,7 +1466,8 @@ if confirmed
         lowerWick = math.min(open, close) - low
         upperWick = high - math.max(open, close)
         isSharp = rangeSz >= atr * 1.2 and (d == 1 ? lowerWick >= wickMult * bodySz and close > (high + low) / 2 : upperWick >= wickMult * bodySz and close < (high + low) / 2)
-        if isDisp or (isSharp and fresh)
+        // a reaction counts only once the close is back on the trade side of the swept level
+        if (isDisp or (isSharp and fresh)) and (st.swDir != d or na(st.swLevel) or (d == 1 ? close >= st.swLevel : close <= st.swLevel))
             st.reactOK := true
             st.reactDir := d
             st.reactType := isDisp ? (fresh ? "Displacement" : "Displacement + Reversal") : "Sharp Reversal"
@@ -1427,28 +1478,29 @@ if confirmed
                 array.push(reactMarks, label.new(bar_index, d == 1 ? low : high, "", style = d == 1 ? label.style_triangleup : label.style_triangledown, color = d == 1 ? bullCol : bearCol, size = size.tiny))
                 while array.size(reactMarks) > 60
                     label.delete(array.shift(reactMarks))
-    // ── Structure shift: CISD (close through the open of the run into the sweep) and / or the 10-bar swing break ──
-    if (st.swDir == 1 or st.swDir == -1) and not st.mssOK
+    // ── Structure shift: CISD (close through the open of the run into the sweep) and / or the 10-bar swing break, on the trade side of the swept level ──
+    if (st.swDir == 1 or st.swDir == -1) and (not st.mssOK or na(st.brkBar))
         oldOK = not na(st.swOpp) and (st.swDir == 1 ? close > st.swOpp : close < st.swOpp)
         cisdOK = not na(st.cisdLvl) and (st.swDir == 1 ? close > st.cisdLvl : close < st.cisdLvl)
         shiftOK = mssMode == "CISD" ? cisdOK : mssMode == "10-bar high / low" ? oldOK : mssMode == "Both" ? (oldOK and cisdOK) : (oldOK or cisdOK)
-        if shiftOK
+        if not st.mssOK and shiftOK and (na(st.swLevel) or (st.swDir == 1 ? close >= st.swLevel : close <= st.swLevel))
             st.mssOK := true
             st.mssBar := bar_index
-            st.mssInWin := inKzAm or inKzPm or inSbAm or inSbPm
+            st.mssInWin := inWin
             st.mssVia := cisdOK and mssMode != "10-bar high / low" ? "CISD" : "MSS"
-            st.brkOK := false
-            // breaker block: a small CISD run is the breaker itself; otherwise the last candle that closed in the old direction at the broken swing
+        // breaker block, once per idea (a void and a second shift do not bring a failed or traded breaker back): a small CISD run is the
+        // breaker itself; otherwise the last candle that closed in the old direction at the swing, once that swing is broken
+        if st.mssOK and na(st.brkBar)
             if cisdOK and not na(st.cisdRunHi) and st.cisdRunHi - st.cisdRunLo <= 1.5 * atr
                 st.brkTop := st.cisdRunHi
                 st.brkBot := st.cisdRunLo
                 st.brkBar := st.cisdBar
                 st.brkOK := true
                 st.brkUsed := false
-            else
+            else if oldOK
                 k0 = math.max(0, bar_index - nz(st.swOppBar, bar_index))
                 for k = k0 to k0 + 3
-                    if not st.brkOK and k < 400
+                    if na(st.brkBar) and k < 400
                         if (st.swDir == 1 ? close[k] > open[k] : close[k] < open[k])
                             st.brkTop := high[k]
                             st.brkBot := low[k]
@@ -1464,8 +1516,11 @@ if confirmed
         st.legExtBar := newLeg != st.legExt ? bar_index : st.legExtBar
         st.legExt := newLeg
     // ── Context expiry / invalidation ──
+    // closes beyond the swept level: one undoes the reaction and the shift (both must print again, within a fresh reaction window);
+    // a full sweep window of them (the chart-bar window for a plain-pivot idea) is a break
+    beyondN := (st.swDir == 1 or st.swDir == -1) and not na(st.swLevel) and (st.swDir == 1 ? close < st.swLevel : close > st.swLevel) ? beyondN + 1 : 0
     if st.swDir != 0
-        aged = bar_index - st.swBar
+        aged = bar_index - math.max(st.swBar, nz(voidBar, 0))
         if st.swDir == 2 and aged > reactWindow
             st.swDir := 0
         else if (st.swDir == 1 or st.swDir == -1)
@@ -1473,8 +1528,13 @@ if confirmed
                 st.swDir := 0
             else if st.reactOK and bar_index - st.reactBar > thesisWindow
                 st.swDir := 0
-            else if st.reactOK and not na(st.swLevel) and (st.swDir == 1 ? close < st.swLevel : close > st.swLevel)
+            else if beyondN >= (st.swExternal ? sweepWin : sweepBars)
                 st.swDir := 0
+            else if beyondN > 0
+                voidBar := st.reactOK ? bar_index : voidBar
+                st.reactOK := false
+                st.reactType := ""
+                st.mssOK := false
             if st.swDir == 0
                 st.reactOK := false
                 st.reactType := ""
@@ -1552,6 +1612,14 @@ if confirmed and (smtOn1 or smtOn2)
         prevPlC2 := c2
         prevPlBar := pb
 
+// Early SMT on the bar a sweep is adopted (not a kept or ignored one): over the same window the chart has taken out its last swing and
+// the comparison has not. Valid for two pivot lengths, by which time the confirmed pivot above has recorded (and drawn) it or it has lapsed.
+if confirmed and smtOn1 and not smtEvent and sweepAdopted and (st.swDir == 1 or st.swDir == -1) and cmpT1 == time and cmpT1[smtWin - 1] == time[smtWin - 1]
+    if (st.swDir == 1 ? chLoW < prevPl and cmpLo1 > prevPlC1 : chHiW > prevPh and cmpHi1 < prevPhC1)
+        st.smtBar := st.smtDir == st.swDir and not na(st.smtBar) ? math.max(st.smtBar, bar_index - smtValid + 2 * smtPiv) : bar_index - smtValid + 2 * smtPiv
+        st.smtDir := st.swDir
+        st.smtWho := f_symShort(smtSym1)
+
 smtFresh = st.smtDir != 0 and bar_index - st.smtBar <= smtValid
 
 // ───────────────────────────── FVG engine ─────────────────────────────
@@ -1590,7 +1658,7 @@ f_fvgAdd(array<Fvg> arr, float top, float bottom, int dir, int barIdx, string tf
     line ce = na
     if showCe
         ce := line.new(barIdx, (top + bottom) / 2, bar_index + 4, (top + bottom) / 2, color = color.new(dirCol, 50), style = line.style_dotted, extend = extend.none)
-    array.push(arr, Fvg.new(bx, ce, top, bottom, dir, barIdx, 0, na, tfLbl, rightSide, false, fvgSes, false, 0, -1, inKzAm or inKzPm, inSbAm or inSbPm, close, close))
+    array.push(arr, Fvg.new(bx, ce, top, bottom, dir, barIdx, 0, na, tfLbl, rightSide, false, fvgSes, false, 0, -1, isHtf ? inWin1 : inWin, close, close, false))
 
 f_fvgFreeze(Fvg f) =>
     if f.rightSide
@@ -1615,6 +1683,8 @@ f_fvgUpdate(array<Fvg> arr, bool isHtf, float px) =>
                 if owned
                     f.state := 1
                     f.used := false   // the inverted zone is a new zone: a gap spent on a retest plan can still trade as an IFVG
+                    f.shDone := false
+                    f.inKz := inWin   // its time evidence is the inversion
                     box.set_bgcolor(f.bx, ifvgCol)
                     box.set_text(f.bx, f.tf + " IFVG")
                     box.set_text_color(f.bx, f.dir == 1 ? bearCol : bullCol)
@@ -1729,6 +1799,98 @@ f_htfAligned(int d) =>
 if confirmed and (st.swDir == 1 or st.swDir == -1) and st.swHtf == ""
     st.swHtf := f_htfAligned(st.swDir)
 
+// Target candidates [liquidity / VP pool, fill-in pool]: every level must lie beyond the entry AND beyond the current price.
+f_candidates(int d, float e0) =>
+    entry = d == 1 ? math.max(e0, close) : math.min(e0, close)
+    pool = array.new<float>()
+    poolB = array.new<float>()
+    for role in vpRoles
+        if f_roleShown(role)
+            for lvl in vpLvls
+                L = f_levelVal(role, lvl, false)
+                if not na(L) and (d == 1 ? L > entry : L < entry)
+                    array.push(pool, L)
+    for s in sessions
+        if s.done
+            if d == 1 and not s.hiTaken and s.hi > entry
+                array.push(pool, s.hi)
+            if d == -1 and not s.loTaken and s.lo < entry
+                array.push(pool, s.lo)
+    for p in pivs
+        if d == 1 and p.isHigh and p.price > entry
+            array.push(pool, p.price)
+        if d == -1 and not p.isHigh and p.price < entry
+            array.push(pool, p.price)
+    // the displacement high / low is the first opposing liquidity: the natural TP1; its 1.272 / 1.618 extensions only fill empty slots
+    if st.swDir == d and not na(st.legExt) and (d == 1 ? st.legExt > entry : st.legExt < entry)
+        array.push(pool, st.legExt)
+        array.push(poolB, st.legExt + 0.272 * (st.legExt - st.swExt))
+        array.push(poolB, st.legExt + 0.618 * (st.legExt - st.swExt))
+    for f in fvgs
+        if f.state == 0 and f.dir == -d
+            if d == 1 and f.bottom > entry
+                array.push(poolB, f.bottom)
+            if d == -1 and f.top < entry
+                array.push(poolB, f.top)
+    [pool, poolB]
+
+// Value Rotation keeps target slots for its own profile's POC and far boundary, when they lie beyond the entry and the current price
+f_pri(int d, string family, float e0) =>
+    ref = d == 1 ? math.max(e0, close) : math.min(e0, close)
+    pri = array.new<float>()
+    if family == "Value Rotation" and st.vpDir == d
+        pocL = f_levelVal(st.vpRole, "POC", false)
+        farL = f_levelVal(st.vpRole, d == 1 ? "VAH" : "VAL", false)
+        if not na(pocL) and (d == 1 ? pocL > ref : pocL < ref)
+            array.push(pri, pocL)
+        if not na(farL) and (d == 1 ? farL > ref : farL < ref)
+            array.push(pri, farL)
+    pri
+
+f_tpOk(array<float> tps, float entry, float R, float p) =>
+    ok = math.abs(p - entry) >= minTp1R * R and math.abs(p - entry) <= maxTpAtr * atr and array.size(tps) < 3
+    for t in tps
+        if math.abs(math.abs(t - entry) - math.abs(p - entry)) < tpSepR * R
+            ok := false
+    ok
+
+// Profile hierarchy keeps its slots, the liquidity/VP pool fills the rest nearest-first,
+// lower-timeframe FVG edges and leg extensions only fill what is still empty; the final list is nearest → farthest.
+f_pickTargets(int d, float entry, float R, array<float> pri, array<float> poolA, array<float> poolB) =>
+    tps = array.new<float>()
+    if d == 1
+        array.sort(poolA, order.ascending)
+        array.sort(poolB, order.ascending)
+    else
+        array.sort(poolA, order.descending)
+        array.sort(poolB, order.descending)
+    for p in pri
+        if f_tpOk(tps, entry, R, p)
+            array.push(tps, p)
+    for p in poolA
+        if f_tpOk(tps, entry, R, p)
+            array.push(tps, p)
+    nLiq = array.size(tps)
+    for p in poolB
+        if f_tpOk(tps, entry, R, p)
+            array.push(tps, p)
+    if nLiq == 0 and needLiqTp
+        array.clear(tps)
+    if d == 1
+        array.sort(tps, order.ascending)
+    else
+        array.sort(tps, order.descending)
+    if array.size(tps) > 0 and math.abs(array.get(tps, array.size(tps) - 1) - entry) < minLastR * R
+        array.clear(tps)
+    // no level within 1.5 R: TP1 is a 1 R partial (the stop goes to the entry there), the levels follow as TP2 / TP3
+    p1R = d == 1 ? entry + R : entry - R
+    if array.size(tps) > 0 and math.abs(array.get(tps, 0) - entry) > 1.5 * R and minTp1R <= 1 and (d == 1 ? p1R > close : p1R < close)
+        if array.size(tps) > 2
+            // the partial takes one slot: the farthest level gives way, unless it is a priority level of the profile or the list would then end below the last-target minimum
+            array.remove(tps, (array.indexof(pri, array.get(tps, 2)) >= 0 or math.abs(array.get(tps, 1) - entry) < minLastR * R) ? (array.indexof(pri, array.get(tps, 1)) >= 0 ? 0 : 1) : 2)
+        array.unshift(tps, p1R)
+    tps
+
 // ───────────────────────────── Plan management ─────────────────────────────
 f_planFreeze() =>
     if not na(st.lnEntry)
@@ -1779,44 +1941,53 @@ f_markTag(int bar, int dir, string grade, int hit, int nT, float entry, float R,
 f_markIdea(int state) =>
     f_markTag(st.plBar, st.plDir, st.plGrade, st.plHit, array.size(st.plTps), st.plEntry, st.plR, st.plFamily, st.plModel, st.plLed, st.lastResult, state, "")
 
-// One bar of a pending / active lifecycle (plan, shadow or control). Returns [endState, result, activated]:
-// endState 0 = still running · 3 complete · 4 stopped · 5 expired.
-f_lifeStep(Life L, bool useFill) =>
+// One bar of a pending / active lifecycle (plan or shadow). Returns [endState, result, activated]:
+// endState 0 = still running · 3 complete · 4 stopped · 5 expired. With the confirmation fill a pending plan fills when its zone
+// has been tapped and a bar closes back beyond it: the entry is booked at that close and the targets are picked again from it
+// (no paying target from that close = no fill yet). A touch of the entry reference fills when the confirmation is off.
+f_lifeStep(Life L) =>
     d = L.dir
     n = array.size(L.tps)
     endState = 0
     result = ""
     activated = false
     if L.state == 1
-        L.touched := L.touched or (d == 1 ? low <= L.entry : high >= L.entry)
-        held = not useFill or not confirmFill or (d == 1 ? close > math.max(L.entry + confirmDistAtr * atrRisk, nz(L.zTop, L.entry)) : close < math.min(L.entry - confirmDistAtr * atrRisk, nz(L.zBot, L.entry)))
+        L.touched := L.touched or (d == 1 ? low <= (confirmFill ? nz(L.zTop, L.entry) : L.entry) : high >= (confirmFill ? nz(L.zBot, L.entry) : L.entry))
         ceLvl = (L.zTop + L.zBot) / 2
-        if useFill and ceDowngrade and not na(L.zTop) and not na(L.far) and not L.ceHit and (d == 1 ? L.entry > ceLvl and low <= ceLvl : L.entry < ceLvl and high >= ceLvl)
+        if confirmFill and ceDowngrade and not na(L.zTop) and not na(L.far) and not L.ceHit and (d == 1 ? L.entry > ceLvl + tick and low <= ceLvl : L.entry < ceLvl - tick and high >= ceLvl)
             L.ceHit := true
             L.entry := ceLvl
             L.R := math.abs(L.entry - L.sl)
-        zoneFail = useFill and confirmFill and not na(L.far) and (d == 1 ? close < L.far : close > L.far)
-        ceFail = useFill and ceDowngrade and L.ceHit and (d == 1 ? close < ceLvl : close > ceLvl)
+        held = not confirmFill or (d == 1 ? close > math.max(L.entry + confirmDistAtr * atrRisk, nz(L.zTop, L.entry)) : close < math.min(L.entry - confirmDistAtr * atrRisk, nz(L.zBot, L.entry)))
+        zoneFail = confirmFill and not na(L.far) and (d == 1 ? close < L.far : close > L.far)
+        ceFail = ceDowngrade and L.ceHit and (d == 1 ? close < ceLvl : close > ceLvl)
         // a retest wick through the far edge of an FVG / IFVG zone is a full fill: no entry (④ 'Retest must not fill the whole gap')
-        fullFill = useFill and noFullFill and entryRefIn == "Near Edge" and not na(L.far) and not na(L.fvg) and (d == 1 ? low < L.far : high > L.far)
+        fullFill = confirmFill and noFullFill and entryRefIn == "Near Edge" and not na(L.far) and not na(L.fvg) and (d == 1 ? low < L.far : high > L.far)
         if bar_index - L.bar > pendingBars
             endState := 5
             result := "Expired · no activation"
-        else if n > 0 and (d == 1 ? high >= array.get(L.tps, 0) : low <= array.get(L.tps, 0))
-            endState := 5
-            result := "Expired · target first"
         else if (d == 1 ? low <= L.sl : high >= L.sl)
-            endState := useFill and confirmFill ? 5 : 4
-            result := useFill and confirmFill ? "Expired · stop swept before entry" : "Setup Invalid · SL before activation"
+            endState := confirmFill ? 5 : 4
+            result := confirmFill ? "Expired · stop swept before entry" : "Setup Invalid · SL before activation"
         else if zoneFail or ceFail or fullFill
             endState := 5
             result := fullFill ? "Expired · full fill before entry" : "Expired · zone failed before entry"
         else if L.touched and held
             L.confirmN += 1
-            if L.confirmN >= (useFill ? confirmBars : 1)
-                L.state := 2
-                L.bar := bar_index
-                activated := true
+            if L.confirmN >= (confirmFill ? confirmBars : 1)
+                nt = L.tps
+                if confirmFill
+                    [cA, cB] = f_candidates(d, close)
+                    nt := f_pickTargets(d, close, math.abs(close - L.sl), f_pri(d, L.family, close), cA, cB)
+                if array.size(nt) > 0 and (not confirmFill or math.abs(close - L.sl) <= 1.5 * maxSlAtr * atr)
+                    L.tps := nt
+                    L.entry := confirmFill ? close : L.entry
+                    L.R := math.abs(L.entry - L.sl)
+                    L.state := 2
+                    L.bar := bar_index
+                    activated := true
+                else
+                    L.confirmN := confirmBars - 1
         else
             L.confirmN := 0
     if L.state == 2 and endState == 0
@@ -1825,7 +1996,7 @@ f_lifeStep(Life L, bool useFill) =>
             result := L.be ? (L.hit >= 1 ? "Breakeven · stopped at entry after TP" + str.tostring(L.hit) : "Breakeven · scratch at entry") : "Setup Invalid · SL hit"
         else if L.hit == 0 and bar_index - L.bar > planMaxBars
             endState := 5
-            result := "Stale · timed out"
+            result := "Stale · timed out · exit"
         else if not activated
             k = L.hit
             while k < n
@@ -1843,18 +2014,25 @@ f_lifeStep(Life L, bool useFill) =>
     [endState, result, activated]
 
 f_shEnd(int state, string result) =>
-    if state == 3
-        sh.nFull += 1
-    if sh.hit >= 1
-        sh.nWin += 1
-    else if state == 4
-        sh.nLoss += 1
+    // a shadow that never filled is not a filtered idea: no tag, no count, and its own zone may be followed again
+    if state == 5 and str.startswith(result, "Expired")
+        sh.nPlans -= 1
+        sh.lastFvgBar := result == "Expired · stop swept before entry" or result == "Expired · full fill before entry" ? sh.lastFvgBar : -1
+        sh.lastBrkBar := sh.model == "Breaker Retest" ? -1 : sh.lastBrkBar
+        sh.lastOteBar := sh.model == "OTE Retest" ? -1 : sh.lastOteBar
     else
-        sh.nExp += 1
-    f_markTag(sh.bar, sh.dir, sh.grade, sh.hit, array.size(sh.tps), sh.entry, sh.R, sh.family, sh.model, sh.led, result, state, sh.why)
+        if not na(sh.fvg) and (sh.model != "FVG Retest" or sh.fvg.state != 1)
+            sh.fvg.shDone := true
+        dec = sh.hit >= 1 or state == 4
+        sh.nFull += state == 3 ? 1 : 0
+        sh.nWin += sh.hit >= 1 ? 1 : 0
+        sh.nLoss += sh.hit == 0 and state == 4 ? 1 : 0
+        sh.nExp += dec ? 0 : 1
+        sh.geoSum := nz(sh.geoSum) + (dec ? sh.R / (sh.R + math.abs(array.get(sh.tps, 0) - sh.entry)) : 0)
+        f_markTag(sh.bar, sh.dir, sh.grade, sh.hit, array.size(sh.tps), sh.entry, sh.R, sh.family, sh.model, sh.led, result, state, sh.why)
     sh.state := 0
 
-f_shStart(int d, float entry, float sl, float R, array<float> tps, string grade, string model, string family, string led, bool liveNow, Fvg f, string why, float far, float zTop, float zBot, float buf) =>
+f_shStart(int d, float entry, float sl, float R, array<float> tps, string grade, string model, string family, string led, bool liveNow, Fvg f, string why, float far, float zTop, float zBot) =>
     sh.state := liveNow ? 2 : 1
     sh.dir := d
     sh.entry := entry
@@ -1863,7 +2041,6 @@ f_shStart(int d, float entry, float sl, float R, array<float> tps, string grade,
     sh.far := far
     sh.zTop := zTop
     sh.zBot := zBot
-    sh.buf := buf
     sh.touched := false
     sh.confirmN := 0
     sh.ceHit := false
@@ -1888,47 +2065,29 @@ f_shStart(int d, float entry, float sl, float R, array<float> tps, string grade,
         sh.lastFvgTf := ""
     sh.nPlans += 1
 
-// Placebo control: same bar and direction, entry at the close, stop and TP1 at the same distances, no zone. One at a time.
-f_ctStart(int d, float R, float tpDist) =>
-    if ct.state == 0
-        ct.state := 2
-        ct.dir := d
-        ct.entry := close
-        ct.sl := d == 1 ? close - R : close + R
-        ct.tps := array.from(d == 1 ? close + tpDist : close - tpDist)
-        ct.hit := 0
-        ct.bar := bar_index
-        ct.R := R
-        ct.be := false
-        ct.touched := true
-        ct.confirmN := 0
-        ct.ceHit := false
-        st.nCtrl += 1
-
 f_planEnd(int state, string result) =>
     st.plState := state
     st.plEndBar := bar_index
     st.lastResult := result
-    if state == 6
-        // the replaced plan never had an outcome: it is not an idea for the stats
-        st.nPlans -= 1
-    // a replaced plan or a pending that never filled is not a setup taken: it gives its per-session slot back
-    if state == 6 or (state == 5 and str.startswith(result, "Expired"))
-        st.ideaCount := math.max(0, st.ideaCount - 1)
-    if state != 6
+    // a replaced plan or a pending that never filled is not an idea taken: no tag, no count
+    unfilled = state == 6 or (state == 5 and str.startswith(result, "Expired"))
+    st.nPlans -= unfilled ? 1 : 0
+    // it gives its per-session slot back; under Balanced the cap counts stop-outs only, so every ending but a stop before TP1 does
+    st.ideaCount := math.max(0, st.ideaCount - (unfilled or (isBal and (state != 4 or st.plHit >= 1)) ? 1 : 0))
+    if not unfilled
         f_markIdea(state)
-        if st.plHit >= 1
-            st.nWin += 1
-        else if state == 4
+        dec = st.plHit >= 1 or state == 4
+        st.nWin += st.plHit >= 1 ? 1 : 0
+        st.nExp += dec ? 0 : 1
+        st.nFull += state == 3 ? 1 : 0
+        // 'base': the chance a driftless walk reaches TP1 before the stop from the booked entry (what these distances win with no edge)
+        st.geoSum += dec ? st.plR / (st.plR + math.abs(array.get(st.plTps, 0) - st.plEntry)) : 0
+        if st.plHit == 0 and state == 4
             st.nLoss += 1
             st.coolDir := st.plDir
             st.coolSwBar := nz(st.rebaseBar, -1) == bar_index ? -1 : st.swBar
             st.coolVpBar := st.vpBar
             st.swUsed := st.swDir == st.plDir and nz(st.rebaseBar, -1) != bar_index ? true : st.swUsed
-        else
-            st.nExp += 1
-    if state == 3
-        st.nFull += 1
     if state == 6
         f_planClear()
     else
@@ -1951,17 +2110,17 @@ f_planBe() =>
         box.set_bgcolor(st.bxRisk, color.new(chart.fg_color, 90))
 
 drawPlanNow = false
-// One lifecycle pass for the live plan (k = 0, mirrored in / out of st.pl*), the shadow idea (k = 1: the same lifecycle
-// without drawings, alerts or session counting) and the placebo control (k = 2, no fill rules): a single f_lifeStep call site.
+planGo = false      // a pending plan filled on this bar (the ENTRY alert)
+planEv = ""         // what happened to a filled plan on this bar: 'TPn ✓' / 'CLOSED' ('CANCELLED' for a resting limit), for the alert
+// One lifecycle pass for the live plan (k = 0, mirrored in / out of st.pl*) and the shadow idea (k = 1: the same lifecycle
+// without drawings, alerts or session counting): a single f_lifeStep call site.
 if confirmed
-    for k = 0 to 2
-        Life L = k == 0 ? pl : k == 1 ? sh : ct
-        run = k == 0 ? (st.plState == 1 or st.plState == 2) : k == 1 ? (sh.state == 1 or sh.state == 2) : ct.state == 2
+    for k = 0 to 1
+        Life L = k == 0 ? pl : sh
+        run = k == 0 ? (st.plState == 1 or st.plState == 2) : (sh.state == 1 or sh.state == 2)
         if run
-            // a deeper print re-based the sweep, or the leg an OTE plan was measured from has extended: the pending plan is stale
-            deeper = nz(st.rebaseBar, -1) == bar_index and st.plDir == st.swDir
-            stale = k == 0 and st.plState == 1 and (deeper or (st.plModel == "OTE Retest" and not na(st.plLegExt) and st.plLegExt != st.legExt))
             beBefore = st.plBe
+            hitBefore = st.plHit
             if k == 0
                 pl.state := st.plState
                 pl.dir := st.plDir
@@ -1975,25 +2134,31 @@ if confirmed
                 pl.far := st.plFar
                 pl.zTop := st.plZTop
                 pl.zBot := st.plZBot
-                pl.buf := st.plBuf
                 pl.touched := st.plTouched
                 pl.confirmN := st.plConfirmN
                 pl.ceHit := st.plCeHit
                 pl.fvg := st.plFvg
+                pl.family := st.plFamily
+            // a deeper print re-based the sweep, an opposite sweep has reacted, or the leg an OTE plan was measured from has extended: the pending
+            // idea is stale (plan and shadow alike). A resting limit the bar traded through is filled first, its outcome is not skipped
+            deeper = nz(st.rebaseBar, -1) == bar_index and (L.dir == st.swDir or (st.swDir == 0 and (L.dir == 1 ? close < st.swLevel : close > st.swLevel)))
+            flip = st.swDir == -L.dir and st.reactOK
+            stale = L.state == 1 and (deeper or flip or (k == 0 and st.plModel == "OTE Retest" and not na(st.plLegExt) and st.plLegExt != st.legExt)) and (confirmFill or (L.dir == 1 ? low > L.entry : high < L.entry))
             es = 0
             res = ""
             act = false
             if stale
                 es := 5
-                res := deeper ? "Expired · deeper sweep before entry" : "Expired · leg extended"
+                res := deeper ? "Expired · deeper sweep before entry" : flip ? "Expired · opposite sweep" : (L.dir == 1 ? st.legExt > st.plLegExt : st.legExt < st.plLegExt) ? "Expired · leg extended" : "Expired · sweep replaced before entry"
             else
-                [es0, res0, act0] = f_lifeStep(L, k != 2)
+                [es0, res0, act0] = f_lifeStep(L)
                 es := es0
                 res := res0
                 act := act0
             if k == 0 and not stale
                 st.plState := pl.state
                 st.plEntry := pl.entry
+                st.plTps := pl.tps
                 st.plSl := pl.sl
                 st.plHit := pl.hit
                 st.plR := pl.R
@@ -2004,19 +2169,18 @@ if confirmed
                 st.plCeHit := pl.ceHit
                 if act
                     drawPlanNow := true
+                    planGo := true
                     st.swUsed := st.swDir == st.plDir ? true : st.swUsed
                     st.brkUsed := st.plModel == "Breaker Retest" ? true : st.brkUsed
                     st.oteUsed := st.plModel == "OTE Retest" ? true : st.oteUsed
+            if k == 0
+                planEv := es == 0 ? (st.plHit > hitBefore ? "TP" + str.tostring(st.plHit) + " ✓" : "") : not str.startswith(res, "Expired") ? "CLOSED" : confirmFill ? "" : "CANCELLED"
             if k == 0 and es != 0
                 f_planEnd(es, res)
             else if k == 0 and st.plBe and not beBefore
                 f_planBe()
             else if k == 1 and es != 0
                 f_shEnd(es, res)
-            else if k == 2 and es != 0
-                st.nCtrlWin += ct.hit >= 1 ? 1 : 0
-                st.nCtrlLoss += es == 4 ? 1 : 0
-                ct.state := 0
 
 if confirmed and (st.plState == 3 or st.plState == 4 or st.plState == 5) and bar_index - st.plEndBar > resultBars and (not na(st.lnEntry) or not na(st.bxZone))
     f_planClear()
@@ -2026,7 +2190,7 @@ if confirmed and array.size(ideaMarkT) > 0
 
 // ───────────────────────────── Entry models → trade plan ─────────────────────────────
 paDir  = (st.swDir == 1 or st.swDir == -1) and st.reactOK ? st.swDir : 0
-extSw  = (st.swDir == 1 or st.swDir == -1) and st.swExternal
+extSw  = (st.swDir == 1 or st.swDir == -1) and st.swExternal and beyondN == 0
 dirNow = paDir != 0 ? paDir : extSw ? st.swDir : st.vpDir != 0 ? st.vpDir : (st.swDir == 1 or st.swDir == -1) ? st.swDir : 0
 ctxBar = paDir != 0 or extSw ? st.swBar : st.vpDir != 0 ? st.vpBar : st.swBar
 
@@ -2096,7 +2260,7 @@ f_protectedPivot(int d, float entry) =>
 
 // Structural stop ladder (checklist: below / above the rejection wick, 1–2 structure legs behind the entry, protected by
 // internal liquidity): the sweep wick while it is within 'Max stop', else the nearest protected pivot between the entry
-// and that wick, else the far edge of the zone. The sweep wick is the stop at any distance up to the cap (the plan builder still skips a wick + buffer closer than 0.5 chart ATR); a pivot or far edge closer than 0.5 chart ATR is not a structure; the cap is 'Max stop' × the chart ATR.
+// and that wick, else the far edge of the zone. The sweep wick is the stop at any distance up to the cap (the plan builder widens a stop closer than half the risk ATR to that distance); a pivot or far edge closer than 0.5 chart ATR is not a structure; the cap is 'Max stop' × the chart ATR.
 f_structStop(int d, float entry, float far) =>
     float r = na
     lim = maxSlAtr * atr
@@ -2125,74 +2289,6 @@ f_structStop(int d, float entry, float far) =>
         r := far
     r
 
-f_candidates(int d, float entry) =>
-    pool = array.new<float>()
-    poolB = array.new<float>()
-    for role in vpRoles
-        if f_roleShown(role)
-            for lvl in vpLvls
-                L = f_levelVal(role, lvl, false)
-                if not na(L) and (d == 1 ? L > entry : L < entry)
-                    array.push(pool, L)
-    for s in sessions
-        if s.done
-            if d == 1 and not s.hiTaken and s.hi > entry
-                array.push(pool, s.hi)
-            if d == -1 and not s.loTaken and s.lo < entry
-                array.push(pool, s.lo)
-    for p in pivs
-        if d == 1 and p.isHigh and p.price > entry
-            array.push(pool, p.price)
-        if d == -1 and not p.isHigh and p.price < entry
-            array.push(pool, p.price)
-    // the displacement high / low is the first opposing liquidity: the natural TP1
-    if st.swDir == d and not na(st.legExt) and (d == 1 ? st.legExt > entry : st.legExt < entry)
-        array.push(pool, st.legExt)
-    for f in fvgs
-        if f.state == 0 and f.dir == -d
-            if d == 1 and f.bottom > entry
-                array.push(poolB, f.bottom)
-            if d == -1 and f.top < entry
-                array.push(poolB, f.top)
-    [pool, poolB]
-
-f_tpOk(array<float> tps, float entry, float R, float p) =>
-    ok = math.abs(p - entry) >= minTp1R * R and math.abs(p - entry) <= maxTpAtr * atr and array.size(tps) < 3
-    for t in tps
-        if math.abs(math.abs(t - entry) - math.abs(p - entry)) < tpSepR * R
-            ok := false
-    ok
-
-// Profile hierarchy keeps its slots, the liquidity/VP pool fills the rest nearest-first,
-// lower-timeframe FVG edges only fill what is still empty; the final list is nearest → farthest.
-f_pickTargets(int d, float entry, float R, array<float> pri, array<float> poolA, array<float> poolB) =>
-    tps = array.new<float>()
-    if d == 1
-        array.sort(poolA, order.ascending)
-        array.sort(poolB, order.ascending)
-    else
-        array.sort(poolA, order.descending)
-        array.sort(poolB, order.descending)
-    for p in pri
-        if f_tpOk(tps, entry, R, p)
-            array.push(tps, p)
-    for p in poolA
-        if f_tpOk(tps, entry, R, p)
-            array.push(tps, p)
-    nLiq = array.size(tps)
-    for p in poolB
-        if f_tpOk(tps, entry, R, p)
-            array.push(tps, p)
-    if nLiq == 0 and needLiqTp
-        array.clear(tps)
-    if d == 1
-        array.sort(tps, order.ascending)
-    else
-        array.sort(tps, order.descending)
-    if array.size(tps) > 0 and math.abs(array.get(tps, array.size(tps) - 1) - entry) < minLastR * R
-        array.clear(tps)
-    tps
-
 f_grade(int d, string led, float entry) =>
     vpAligned = led == "VP-led" or st.vpDir == d
     paAligned = st.swDir == d and st.reactOK and st.reactDir == d and (not needMss or st.mssOK)
@@ -2210,7 +2306,7 @@ f_optConf(int d) =>
 f_addPt(int pts, string txt, bool ok, string name) =>
     [pts + (ok ? 1 : 0), txt + (ok ? "✓ " : "☐ ") + name + "   "]
 
-// Confluence score, 10 points. zTop / zBot = the entry zone (na when there is none yet).
+// Confluence score, 11 points. zTop / zBot = the entry zone (na when there is none yet).
 f_score(int d, string led, float entry, float zTop, float zBot, Fvg zoneF) =>
     leg = st.swDir == d and not na(st.legExt) ? (d == 1 ? st.legExt - st.swExt : st.swExt - st.legExt) : float(na)
     swOK = st.swDir == d
@@ -2220,7 +2316,7 @@ f_score(int d, string led, float entry, float zTop, float zBot, Fvg zoneF) =>
     [p4, t4] = f_addPt(p3, t3, (swOK and st.swHtf != "") or f_htfAligned(d) != "" or dayBias == d, "HTF FVG / daily bias")
     [p5, t5] = f_addPt(p4, t4, smtFresh and st.smtDir == d, "SMT")
     [p6, t6] = f_addPt(p5, t5, led == "VP-led" or st.vpDir == d, "VP aligned")
-    zoneWin = not na(zoneF) ? ((zoneF.inKz or zoneF.inSb) and zoneF.barIdx >= st.swBar) : swOK and st.mssOK ? st.mssInWin : (inKzAm or inKzPm or inSbAm or inSbPm)
+    zoneWin = not na(zoneF) ? zoneF.inKz : swOK and st.mssOK ? st.mssInWin : inWin
     [p7, t7] = f_addPt(p6, t6, zoneWin, "Time (zone formed in a window)")
     [p8, t8] = f_addPt(p7, t7, not na(leg) and not na(entry) and (d == 1 ? entry <= st.legExt - 0.5 * leg : entry >= st.legExt + 0.5 * leg), d == 1 ? "Discount entry" : "Premium entry")
     [p9, t9] = f_addPt(p8, t8, swOK and st.brkOK and not na(zTop) and not (zTop == st.brkTop and zBot == st.brkBot) and zTop > st.brkBot and zBot < st.brkTop, "Unicorn (breaker overlap)")
@@ -2241,6 +2337,8 @@ f_scoreGrade(int s, int free) =>
     s - free >= scoreAp ? "A+" : s - free >= scoreA ? "A" : "B"
 f_ck(bool b) =>
     b ? "✓" : "✗"
+f_pct(float a, float n) =>
+    n > 0 ? str.tostring(math.round(100.0 * a / n)) + "%" : "–"
 
 // The plan on the chart: a pending plan is a dotted outline of its zone; an active plan is the entry line with a risk box
 // (entry ↔ stop) and a reward box (entry ↔ TP1), TP2 / TP3 dotted. Every label comes from the right-edge registry.
@@ -2317,13 +2415,16 @@ f_biasOK(int d) =>
     pdBlock = dayD != 0 and pdS.done and ((d == -1 and pdS.hiClosed and close > pdS.hi) or (d == 1 and pdS.loClosed and close < pdS.lo))
     (mapD == 0 or mapD == d) and (valD == 0 or valD == d) and (dayD == 0 or dayD == d) and not pdBlock
 
-quietNow = (openQuietMin > 0 and not na(sesOpenTime) and time - sesOpenTime < openQuietMin * 60000) or (reviewQuiet > 0 and not na(twoSidedBar) and bar_index - twoSidedBar <= reviewQuiet) or (mocQuiet and inMoc)
-windowOK = (tradeWindow == "Any" or (tradeWindow == "Killzones" and (inKzAm or inKzPm or inLate)) or (tradeWindow == "Silver Bullet (10–11 · 14–15)" and (inSbAm or inSbPm)) or (tradeWindow == "NY AM + PM" and (array.get(inSesArr, 2) or array.get(inSesArr, 3))) or (tradeWindow == "NY AM only" and array.get(inSesArr, 2))) and not quietNow
-cooled = coolStop and dirNow == nz(st.coolDir) and ((st.swDir == dirNow and st.swBar == nz(st.coolSwBar, -1)) or (st.vpDir == dirNow and st.vpBar == nz(st.coolVpBar, -1)))
+quietNow = (openQuietMin > 0 and not na(sesOpenTime) and time - sesOpenTime < openQuietMin * 60000) or (reviewQuiet > 0 and not na(twoSidedBar) and (bar_index - twoSidedBar) * chartSec <= reviewQuiet * 60) or (mocQuiet and (inMoc or inHalt))
+windowOK = (tradeWindow == "Any" or (tradeWindow == "Killzones" and (inKzAm or inKzPm or inKzLdn or inLate)) or (tradeWindow == "Silver Bullet (10–11 · 14–15)" and (inSbAm or inSbPm)) or (tradeWindow == "NY AM + PM" and (array.get(inSesArr, 2) or array.get(inSesArr, 3))) or (tradeWindow == "NY AM only" and array.get(inSesArr, 2))) and not quietNow
+cooled = coolStop and dirNow == nz(st.coolDir) and ((st.swDir == dirNow and st.swBar == nz(st.coolSwBar, -1)) or (st.vpDir == dirNow and st.vpBar == nz(st.coolVpBar, -1) and not (st.swDir == dirNow and st.reactOK and (not needMss or st.mssOK) and st.swBar != nz(st.coolSwBar, -1))))
 newPlan = false
+slotWhy = not windowOK ? (quietNow ? "quiet period (open / review / close / halt)" : "outside the trading window") : cooled ? "cooldown after a stop-out" : ""
+// a plan with TP1 banked and its stop at the entry is a free runner: it gives the slot to the next idea and is closed there as the win it is
+runner = replacePending and st.plState == 2 and st.plHit >= 1 and st.plBe
 // a plan may be saved on this bar (save slot); otherwise a complete candidate can still be followed as a shadow idea
-saveSlot   = windowOK and not cooled and st.plState != 2 and (st.plState != 1 or replacePending) and (nz(st.plEndBar, -1) != bar_index or (st.plState == 4 and st.plDir != dirNow))
-shadowSlot = shadowMode != "Off" and useIdeaMk and sh.state == 0
+saveSlot   = windowOK and not cooled and (st.plState != 2 or runner) and (st.plState != 1 or replacePending) and (nz(st.plEndBar, -1) != bar_index or st.plDir != dirNow)
+shadowSlot = shadowMode != "Off" and not isValue and (sh.state == 0 or (sh.state == 2 and sh.hit >= 1))
 
 // every complete candidate is evaluated, even with no save or shadow slot, so the Decision row can say what would be done and why not
 if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
@@ -2419,7 +2520,7 @@ if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
         led := "VP-led"
         family := "Value Rotation"
         L0 = f_levelVal(st.vpRole, st.vpLevel, false)
-        entry := model == "VP Hold" ? close : L0
+        entry := close        // VP-led ideas are live at this close: the level itself is a price that has already traded
         structStop := d == 1 ? math.min(st.vpModelExt, L0) : math.max(st.vpModelExt, L0)
         basis := st.vpRole + " " + st.vpLevel
         liveNow := true
@@ -2428,7 +2529,7 @@ if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
         // no structure within reach = no idea (unless the ATR stop is allowed): a stop nothing protects is the stop that gets hit
         buf0 = math.max(slBufTicks * tick, math.max(slBufAtr * atr, slBufLegPct / 100 * nz(leg, 0)))
         sl0 = d == 1 ? structStop - buf0 : structStop + buf0
-        noStruct = na(sl0) or (d == 1 ? sl0 >= entry - tick : sl0 <= entry + tick) or math.abs(entry - sl0) < 0.5 * atr or math.abs(entry - sl0) > maxSlAtr * atr + buf0
+        noStruct = na(sl0) or (d == 1 ? sl0 >= entry - tick : sl0 <= entry + tick) or math.abs(entry - sl0) > maxSlAtr * atr + buf0
         if noStruct and not atrFallback and stopRefIn != "ATR Stop"
             if saveSlot and led == "VP-led"
                 st.vpModel := ""
@@ -2451,21 +2552,18 @@ if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
     if model != "" and not na(entry)
         buf = math.max(slBufTicks * tick, math.max(slBufAtr * atr, slBufLegPct / 100 * nz(leg, 0)))
         sl = d == 1 ? structStop - buf : structStop + buf
-        atrStop = na(sl) or (d == 1 ? sl >= entry - tick : sl <= entry + tick) or math.abs(entry - sl) < 0.5 * atr or math.abs(entry - sl) > maxSlAtr * atr + buf
+        atrStop = na(sl) or (d == 1 ? sl >= entry - tick : sl <= entry + tick) or math.abs(entry - sl) > maxSlAtr * atr + buf
         if atrStop
             sl := d == 1 ? entry - slAtrMult * atr : entry + slAtrMult * atr
+        // a stop closer than half the risk ATR is widened to it, not refused: one bar's noise must not decide the idea
+        sl := d == 1 ? math.min(sl, entry - 0.5 * atrRisk) : math.max(sl, entry + 0.5 * atrRisk)
         R = math.abs(entry - sl)
-        pri = array.new<float>()
-        if family == "Value Rotation" and st.vpDir == d
-            pocL = f_levelVal(st.vpRole, "POC", false)
-            farL = f_levelVal(st.vpRole, d == 1 ? "VAH" : "VAL", false)
-            if not na(pocL) and (d == 1 ? pocL > entry : pocL < entry)
-                array.push(pri, pocL)
-            if not na(farL) and (d == 1 ? farL > entry : farL < entry)
-                array.push(pri, farL)
-        [poolA, poolB] = f_candidates(d, entry)
-        tps = f_pickTargets(d, entry, R, pri, poolA, poolB)
-        while atrStop and array.size(tps) > 0 and math.abs(array.get(tps, 0) - entry) < atrMinTp1R * R
+        // targets are measured from where the fill can happen: the entry itself, or the nearest confirming close beyond the zone
+        eT = liveNow or not confirmFill ? entry : d == 1 ? math.max(entry + confirmDistAtr * atrRisk, nz(zTop, entry)) : math.min(entry - confirmDistAtr * atrRisk, nz(zBot, entry))
+        RT = math.abs(eT - sl)
+        [poolA, poolB] = f_candidates(d, eT)
+        tps = f_pickTargets(d, eT, RT, f_pri(d, family, eT), poolA, poolB)
+        while atrStop and array.size(tps) > 0 and math.abs(array.get(tps, 0) - eT) < atrMinTp1R * RT
             array.shift(tps)
         [scoreNow, ptsNow] = f_score(d, led, entry, zTop, zBot, usedFvg)
         gradeNow = gradeMode == "Confluence score" ? f_scoreGrade(scoreNow, f_freePts(d, led)) : f_grade(d, led, entry)
@@ -2476,27 +2574,36 @@ if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
         if st.ideaSes != capKey
             st.ideaSes := capKey
             st.ideaCount := 0
-        cntNow = st.ideaCount - (st.plState == 1 ? 1 : 0)      // a pending plan this candidate may replace frees its own slot
+        cntNow = st.ideaCount - (st.plState == 1 or (runner and isBal) ? 1 : 0)      // the plan this candidate may replace frees its own slot
         capOK = sesIdeaCap == 0 or cntNow < sesIdeaCap or (apExtra and gradeNow == "A+" and cntNow < sesIdeaCap + 1)
         optOK = not needOpt or f_optConf(d)
         lateOK = not inLate or family == "Value Continuation" or (st.trendDir != 0 and st.trendDir == d)
         trendOK = trendLock != "Block reversals" or family != "Liquidity Inversion" or st.trendDir == 0 or st.trendDir == d
-        replaceOK = st.plState != 1 or (scoreNow > st.plScore and (d == 1 ? entry <= st.plEntry : entry >= st.plEntry))
-        canSave = saveSlot and biasOK and gradeOK and floorOK and optOK and capOK and lateOK and trendOK and replaceOK and array.size(tps) > 0
+        replaceOK = st.plState != 1 or d != st.plDir or (scoreNow > st.plScore and (model != st.plModel or entry != st.plEntry) and (d == 1 ? entry <= st.plEntry : entry >= st.plEntry))
+        // a runner is not closed for a second entry on the VP cross it already trades
+        sameVp = st.plState == 2 and led == "VP-led" and st.plLed == "VP-led" and st.vpBar <= st.plBar
+        canSave = saveSlot and not sameVp and biasOK and gradeOK and floorOK and optOK and capOK and lateOK and trendOK and replaceOK and array.size(tps) > 0
         st.pvBar := bar_index
         st.pvDir := d
         st.pvModel := model
         st.pvLed := led
-        st.pvEntry := entry
+        st.pvEntry := eT
         st.pvSl := sl
-        st.pvSlot := not saveSlot
+        st.pvSlot := not saveSlot or sameVp or not replaceOK
         st.pvTp1 := array.size(tps) > 0 ? array.get(tps, 0) : float(na)
         st.pvTpN := array.size(tps)
         st.pvScore := scoreNow
         st.pvGrade := gradeNow
         st.pvPts := ptsNow
-        st.pvGates := "Window " + f_ck(windowOK) + " · Slot " + f_ck(st.plState != 2 and (st.plState != 1 or replacePending)) + " · Cooldown " + f_ck(not cooled) + " · Target " + f_ck(array.size(tps) > 0) + " · HTF bias " + f_ck(biasOK) + " · Quality floor " + f_ck(floorOK) + " · Grade " + gradeNow + " ≥ " + gradeFloor + " " + f_ck(gradeOK) + " · HTF FVG / SMT " + f_ck(optOK) + " · Not late " + f_ck(lateOK) + " · Day type " + f_ck(trendOK) + " · Session cap " + f_ck(capOK) + " · Replace " + f_ck(replaceOK)
-        st.pvBlock := canSave ? "" : not saveSlot ? (st.plState == 2 ? "a plan is already active" : st.plState == 1 ? "a pending plan is already live" : not windowOK ? (quietNow ? "quiet period (open / review / close)" : "outside the trading window") : cooled ? "cooldown after a stop-out" : "same bar as the last result") : array.size(tps) == 0 ? "no target within reach" : not biasOK ? "against the HTF bias" : not floorOK ? "quality floor · no external sweep" : not gradeOK ? "grade " + gradeNow + " below " + gradeFloor : not optOK ? "no HTF FVG / SMT confluence" : not lateOK ? "late-session reversal" : not trendOK ? "trend day against the idea" : not replaceOK ? "weaker than the pending plan" : "ideas-per-session cap"
+        st.pvGates := "Window " + f_ck(windowOK) + " · Slot " + f_ck((st.plState != 2 or runner) and not sameVp and (st.plState != 1 or replacePending)) + " · Cooldown " + f_ck(not cooled) + " · Target " + f_ck(array.size(tps) > 0) + " · HTF bias " + f_ck(biasOK) + " · Quality floor " + f_ck(floorOK) + " · Grade " + gradeNow + " ≥ " + gradeFloor + " " + f_ck(gradeOK) + " · HTF FVG / SMT " + f_ck(optOK) + " · Not late " + f_ck(lateOK) + " · Day type " + f_ck(trendOK) + " · Session cap " + f_ck(capOK) + " · Replace " + f_ck(replaceOK)
+        st.pvBlock := canSave ? "" : not saveSlot or sameVp ? (st.plState == 2 ? "a plan is already active" : st.plState == 1 ? "a pending plan is already live" : slotWhy != "" ? slotWhy : "same bar as the last result") : not replaceOK ? "weaker than the pending plan" : array.size(tps) == 0 ? "no target within reach" : not biasOK ? "against the HTF bias" : not floorOK ? "quality floor · no external sweep" : not gradeOK ? "grade " + gradeNow + " below " + gradeFloor : not optOK ? "no HTF FVG / SMT confluence" : not lateOK ? "late-session reversal" : not trendOK ? "trend day against the idea" : "ideas-per-session cap"
+        // a tap of the zone on the arming bar counts (the fill is booked at a later close) when that candle opened on the trade side of the
+        // zone and wicked into it. The candle that completes a gap has its low / high ON the gap's edge by construction, and a candle that
+        // came through the zone (the break of a breaker, the inversion of an IFVG, a close out of a gap it opened inside) is not a retest
+        tapNow = confirmFill and not liveNow and model != "IFVG Close" and (d == 1 ? open >= nz(zTop, entry) and low < nz(zTop, entry) : open <= nz(zBot, entry) and high > nz(zBot, entry))
+        // the same unfilled plan armed again is not a new idea: no second alert (a resting limit was announced as cancelled, so there it is one)
+        sameZone = st.plState == 5 and str.startswith(st.lastResult, "Expired") and st.plDir == d and (st.plModel == model or (st.plModel == "IFVG Close" and model == "IFVG Retest")) and nz(st.plZTop, st.plEntry) == nz(zTop, entry)
+        rearm = confirmFill and not liveNow and sameZone
         if not canSave
             if saveSlot and st.plState != 1 and led == "VP-led"
                 st.vpModel := ""
@@ -2504,19 +2611,30 @@ if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
             // follow the refused setup as a shadow idea (once per zone / level) so its outcome can be tagged and counted
             dupShadow = false
             if not na(usedFvg)
-                dupShadow := usedFvg.barIdx == sh.lastFvgBar and usedFvg.tf == sh.lastFvgTf
+                dupShadow := usedFvg.shDone or (usedFvg.barIdx == sh.lastFvgBar and usedFvg.tf == sh.lastFvgTf)
             else
-                dupShadow := (st.plState == 1 and st.plModel == model) or (model == "Breaker Retest" ? st.brkBar == sh.lastBrkBar : model == "OTE Retest" ? st.swBar == sh.lastOteBar : st.vpBar == sh.lastVpBar)
-            if shadowSlot and array.size(tps) > 0 and not dupShadow and (shadowMode == "All grades" or gradeOK)
+                dupShadow := sameVp or (st.plState == 1 and st.plModel == model) or (model == "Breaker Retest" ? st.brkBar == sh.lastBrkBar : model == "OTE Retest" ? st.swBar == sh.lastOteBar : st.vpBar == sh.lastVpBar)
+            // (not on the bar the plan itself expired unfilled: it is armed again on the next bar)
+            if shadowSlot and array.size(tps) > 0 and not dupShadow and not (sameZone and st.plEndBar == bar_index) and (shadowMode == "All grades" or gradeOK)
                 why = st.pvBlock
-                f_shStart(d, entry, sl, R, tps, gradeNow, model, family, led, liveNow, usedFvg, why, farEdge, zTop, zBot, buf)
-                f_ctStart(d, R, math.abs(array.get(tps, 0) - entry))
+                // a shadow runner gives its place to the next refused setup, as the win it is
+                if sh.state == 2
+                    f_shEnd(4, "TP" + str.tostring(sh.hit) + " ✓ · followed until the next shadow")
+                f_shStart(d, entry, sl, R, tps, gradeNow, model, family, led, liveNow, usedFvg, why, farEdge, zTop, zBot)
+                sh.touched := tapNow
         else
-            // a saved plan on the zone a shadow was following makes the shadow redundant
-            if sh.state != 0 and not na(usedFvg) and not na(sh.fvg) and sh.fvg.barIdx == usedFvg.barIdx and sh.fvg.tf == usedFvg.tf
+            // a saved plan on the zone a pending shadow was waiting at makes that shadow redundant (it never became an idea)
+            if sh.state == 1 and ((not na(usedFvg) and not na(sh.fvg) and sh.fvg.barIdx == usedFvg.barIdx and sh.fvg.tf == usedFvg.tf) or (na(usedFvg) and na(sh.fvg) and sh.dir == d and sh.model == model and sh.zTop == zTop and sh.zBot == zBot))
                 sh.state := 0
-            if st.plState == 1
-                f_planEnd(6, "Replaced by a stronger setup")
+                sh.nPlans -= 1
+                sh.lastFvgBar := -1
+                sh.lastBrkBar := sh.model == "Breaker Retest" ? -1 : sh.lastBrkBar
+                sh.lastOteBar := sh.model == "OTE Retest" ? -1 : sh.lastOteBar
+            st.plVpBasis := led == "VP-led" ? basis + " · Entry basis" : st.vpDir == d ? st.vpRole + " " + st.vpLevel + " · Same direction" : vpLocation
+            // the plan this one replaces ends here: a pending plan without a trace, a TP1 runner as the win it already is
+            if st.plState == 1 or st.plState == 2
+                planEv := "CLOSED"
+                f_planEnd(st.plState == 1 ? 6 : 4, st.plState == 1 ? "Replaced by a stronger setup" : "TP" + str.tostring(st.plHit) + " ✓ · runner closed for the next idea")
             st.plState := liveNow ? 2 : 1
             st.swUsed := liveNow and st.swDir == d ? true : st.swUsed
             st.plDir := d
@@ -2527,12 +2645,10 @@ if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
             st.plFar := farEdge
             st.plZTop := zTop
             st.plZBot := zBot
-            st.plBuf := buf
-            st.plTouched := not liveNow and (d == 1 ? low <= entry : high >= entry)
+            st.plTouched := tapNow
             st.plConfirmN := 0
             st.plCeHit := false
             st.plLegExt := st.legExt
-            f_ctStart(d, R, math.abs(array.get(tps, 0) - entry))
             st.plTps := tps
             st.plHit := 0
             st.plBar := bar_index
@@ -2545,7 +2661,6 @@ if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
             st.plModel := model
             st.plFamily := family
             st.plLed := led
-            st.plVpBasis := led == "VP-led" ? basis + " · Entry basis" : st.vpDir == d ? st.vpRole + " " + st.vpLevel + " · Same direction" : vpLocation
             st.lastResult := ""
             st.plFvg := usedFvg
             if not na(usedFvg)
@@ -2554,8 +2669,13 @@ if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
             if led == "VP-led"
                 st.vpModel := ""
                 st.holdCount := 0
-            newPlan := true
+            newPlan := not rearm
             drawPlanNow := true
+
+// the price a pending plan fills beyond: a close past its zone (and the confirmation distance) once the zone has been tapped
+trig = not confirmFill ? st.plEntry : st.plDir == 1 ? math.max(st.plEntry + confirmDistAtr * atrRisk, nz(st.plZTop, st.plEntry)) : math.min(st.plEntry - confirmDistAtr * atrRisk, nz(st.plZBot, st.plEntry))
+// as shown: the last tick-aligned close that does NOT fill, so the printed 'close > …' / 'close < …' is exact
+trigShown = st.plDir == 1 ? math.floor(trig / tick + 0.000001) * tick : math.ceil(trig / tick - 0.000001) * tick
 
 // one draw of the final state: an activation in the lifecycle above and / or a plan saved in the candidate block
 if drawPlanNow
@@ -2846,19 +2966,26 @@ if barstate.islast
         macroBg  = macroOn ? color.new(okCol, 85) : color.new(color.white, 100)
         decided = st.nWin + st.nLoss
         shDecided = sh.nWin + sh.nLoss
-        shadowTxt = "Filtered · " + str.tostring(sh.nPlans) + " · win " + (shDecided > 0 ? str.tostring(math.round(100.0 * sh.nWin / shDecided)) + "%" : "–") + " · TP3 " + (shDecided > 0 ? str.tostring(math.round(100.0 * sh.nFull / shDecided)) + "%" : "–") + " · stops " + str.tostring(sh.nLoss) + " · exp " + str.tostring(sh.nExp)
-        statsTxt = (shadowMode != "Off" ? "Saved · " : "") + str.tostring(st.nPlans) + " ideas · win " + (decided > 0 ? str.tostring(math.round(100.0 * st.nWin / decided)) + "%" : "–") + " (TP1) · TP3 " + (decided > 0 ? str.tostring(math.round(100.0 * st.nFull / decided)) + "%" : "–") + " · stops " + str.tostring(st.nLoss) + " · exp " + str.tostring(st.nExp) + " · ctrl " + (st.nCtrlWin + st.nCtrlLoss > 0 ? str.tostring(math.round(100.0 * st.nCtrlWin / (st.nCtrlWin + st.nCtrlLoss))) + "%" : "–")
-        // Decision aid: GO (a plan is live) · NO (a complete setup was refused, with the gate) · WAIT (what is still missing)
-        decTxt = st.plState == 2 ? "GO · " + (st.plDir == 1 ? "LONG" : "SHORT") + " active · " + (st.plHit > 0 ? "TP" + str.tostring(st.plHit) + " ✓ · " : "") + "manage to the targets" : st.plState == 1 ? "GO · limit " + (st.plDir == 1 ? "LONG" : "SHORT") + " at " + f_price(st.plEntry) + " · wait for the fill" : pvFresh and st.pvBlock != "" and st.pvDir == dirNow and not (st.pvSlot and saveSlot) ? "NO · " + st.pvBlock : st.swDir == 2 ? "WAIT · two-sided sweep, let it resolve" : dirNow == 0 ? "WAIT · no liquidity sweep or value context yet" : cooled ? "NO · cooldown after a stop-out" : not windowOK ? "NO · " + (quietNow ? "quiet period (open / review / close)" : "outside the trading window") : st.swDir == dirNow and not st.reactOK ? "WAIT · sweep in, no displacement / reversal yet" : st.swDir == dirNow and needMss and not st.mssOK ? "WAIT · no structure shift (CISD / MSS) yet" : st.swDir == dirNow and math.abs(st.legExt - st.swExt) < legMinAtr * atr ? "WAIT · leg " + str.tostring(math.abs(st.legExt - st.swExt) / atr, "#.#") + " < " + str.tostring(legMinAtr) + " ATR" : st.vpDir == dirNow and st.swDir != dirNow ? "WAIT · value context, no retest / hold yet" : "WAIT · no zone retest yet"
-        decCol = str.startswith(decTxt, "GO") ? okCol : str.startswith(decTxt, "NO") ? bearCol : warnCol
+        shadowTxt = "Filtered · " + str.tostring(sh.nPlans) + " · win " + f_pct(sh.nWin, shDecided) + " · base " + f_pct(nz(sh.geoSum), shDecided) + " · stops " + str.tostring(sh.nLoss) + " · flat " + str.tostring(sh.nExp)
+        statsTxt = (shadowMode != "Off" ? "Saved · " : "") + str.tostring(st.nPlans) + " ideas · win " + f_pct(st.nWin, decided) + " (TP1) · base " + f_pct(st.geoSum, decided) + " · full " + f_pct(st.nFull, decided) + " · stops " + str.tostring(st.nLoss) + " · flat " + str.tostring(st.nExp)
+        // Decision aid: PENDING (what fills the plan) · GO (filled: enter) · LIVE (manage) · END (result) · NO (a complete setup was refused, with the gate) · WAIT (what is still missing)
+        side = st.plDir == 1 ? "LONG" : "SHORT"
+        livTxt = (bar_index - st.plBar <= 2 and st.plHit == 0 ? "GO · " : "LIVE · ") + side + " at " + f_price(st.plEntry) + " · SL " + f_price(st.plSl) + (st.plBe ? " BE" : "") + (st.plHit < array.size(st.plTps) ? " · next TP" + str.tostring(st.plHit + 1) + " " + f_price(array.get(st.plTps, st.plHit)) : "")
+        pndTxt = confirmFill ? "PENDING · " + side + (st.plTouched ? " · tapped, GO needs " : " · tap the zone, then ") + (confirmBars - st.plConfirmN > 1 ? "2 closes " : "a close ") + (st.plDir == 1 ? "> " : "< ") + f_price(trigShown) : "GO · limit " + side + " at " + f_price(st.plEntry) + " · wait for the fill"
+        scanTxt = pvFresh and st.pvBlock != "" and st.pvDir == dirNow and not st.pvSlot ? "NO · " + st.pvBlock : st.swDir == 2 ? "WAIT · two-sided sweep, let it resolve" : dirNow == 0 ? "WAIT · no liquidity sweep or value context yet" : slotWhy != "" ? "NO · " + slotWhy : st.swDir == dirNow and not st.reactOK ? (beyondN > 0 ? "WAIT · closed back beyond the swept level" : "WAIT · sweep in, no displacement / reversal yet") : st.swDir == dirNow and needMss and not st.mssOK ? "WAIT · no structure shift (CISD / MSS) yet" : st.swDir == dirNow and math.abs(st.legExt - st.swExt) < legMinAtr * atr ? "WAIT · leg " + str.tostring(math.abs(st.legExt - st.swExt) / atr, "#.#") + " < " + str.tostring(legMinAtr) + " ATR" : st.vpDir == dirNow and st.swDir != dirNow ? (st.vpKind == "Rotation" ? "WAIT · value context, no retest / hold yet" : "WAIT · value breakout, needs an FVG retest") : "WAIT · no zone retest yet"
+        decTxt = st.plState == 2 ? livTxt : st.plState == 1 ? pndTxt : resultFresh and bar_index - st.plEndBar <= 1 ? "END · " + st.lastResult : scanTxt
+        decCol = st.plState == 2 or str.startswith(decTxt, "GO") ? okCol : str.startswith(decTxt, "NO") ? bearCol : warnCol
         decTip = pvFresh ? "Last complete setup · " + st.pvModel + " · " + st.pvLed + "\n" + st.pvGates + "\n" + st.pvPts : "No complete setup yet"
         pvShow = planLive or pvFresh
         pvD = planLive ? st.plDir : st.pvDir
-        pvE = planLive ? st.plEntry : st.pvEntry
+        // a pending plan is shown from its trigger: the confirming close books the entry at or beyond it
+        plE = st.plState == 1 ? trig : st.plEntry
+        plRk = st.plState == 1 ? math.abs(trig - st.plSl) : st.plR
+        pvE = planLive ? plE : st.pvEntry
         pvS = planLive ? st.plSl : st.pvSl
         pvT = planLive ? (array.size(st.plTps) > 0 ? array.get(st.plTps, 0) : float(na)) : st.pvTp1
-        pvRisk = planLive ? st.plR : math.abs(pvE - pvS)
-        pvTxt = not pvShow ? "—" : (pvD == 1 ? "LONG" : "SHORT") + " · " + (planLive ? st.plModel : st.pvModel) + (planLive ? " · " + st.plGrade + " " + str.tostring(st.plScore) + "/11" : st.pvGrade != "" ? " · " + st.pvGrade + " " + str.tostring(st.pvScore) + "/11" : "") + "\nE " + f_price(pvE) + (na(pvS) ? " · no stop" : " · SL " + f_price(pvS) + " (" + str.tostring(pvRisk, "#.##") + " · " + str.tostring(pvRisk / nz(atr, 1), "#.#") + " ATR)") + (na(pvT) ? " · no target" : " · TP1 " + f_price(pvT) + (na(pvS) ? "" : " (" + str.tostring(math.abs(pvT - pvE) / pvRisk, "#.##") + "R)"))
+        pvRisk = planLive ? plRk : math.abs(pvE - pvS)
+        pvTxt = not pvShow ? "—" : (pvD == 1 ? "LONG" : "SHORT") + " · " + (planLive ? st.plModel : st.pvModel) + (planLive ? " · " + st.plGrade + " " + str.tostring(st.plScore) + "/11" : st.pvGrade != "" ? " · " + st.pvGrade + " " + str.tostring(st.pvScore) + "/11" : "") + "\nE " + (st.plState == 1 and confirmFill ? (pvD == 1 ? "≥ " : "≤ ") : "") + f_price(pvE) + (na(pvS) ? " · no stop" : " · SL " + f_price(pvS) + " (" + str.tostring(pvRisk, "#.##") + " · " + str.tostring(pvRisk / nz(atr, 1), "#.#") + " ATR)") + (na(pvT) ? " · no target" : " · TP1 " + f_price(pvT) + (na(pvS) ? "" : " (" + str.tostring(math.abs(pvT - pvE) / pvRisk, "#.##") + "R)"))
         pvCol = planLive ? okCol : pvShow ? txtCol : dimCol
         swCol = sweepLive ? okCol : st.swDir == 2 ? warnCol : dimCol
         modelCol = st.plState == 2 ? okCol : st.plState == 1 or resultFresh ? warnCol : dimCol
@@ -2883,12 +3010,12 @@ if barstate.islast
                 f_add("Day", dayTxt, st.trendDir != 0 ? warnCol : dimCol, "")
             f_add("Liq left", f_liqLeft(), dimCol, "")
             f_add("Decision", decTxt, decCol, decTip)
-            f_add("Plan preview", pvTxt, pvCol, pvFresh ? st.pvPts : "")
+            f_add("Plan preview", pvTxt, pvCol, planLive ? st.plPts : pvFresh ? st.pvPts : "")
             f_add("Macro Window", macroTxt, macroCol, "")
             macroRow := array.size(rk)
             if clLayout == "Full" and (planLive or (resultFresh and st.plState == 3))
                 for [i, tp] in st.plTps
-                    f_add("TP" + str.tostring(i + 1) + (i < st.plHit ? " ✓" : ""), f_price(tp) + " · " + str.tostring(math.abs(tp - st.plEntry) / st.plR, "#.##") + "R", txtCol, "")
+                    f_add("TP" + str.tostring(i + 1) + (i < st.plHit ? " ✓" : ""), f_price(tp) + " · " + str.tostring(math.abs(tp - plE) / plRk, "#.##") + "R", txtCol, "")
             if showStats
                 nextRow = array.size(rk) + 1
                 table.cell(cl, 0, nextRow, statsTxt, text_color = dimCol, text_size = panelSize, text_halign = text.align_left)
@@ -2906,35 +3033,40 @@ if barstate.islast
             table.cell_set_bgcolor(cl, 1, macroRow, macroBg)
 
 // ───────────────────────────── Alerts ─────────────────────────────
-if newPlan
+// one alert() stream for the whole plan: NEW IDEA (armed) · ENTRY (filled at this close) · TPn ✓ · CLOSED
+if newPlan or planGo or planEv != ""
     tpTxt = ""
     for [i, tp] in st.plTps
         tpTxt := tpTxt + " · TP" + str.tostring(i + 1) + " " + f_price(tp)
-    alert("NEW IDEA · G2S " + (st.plDir == 1 ? "Bull · LONG" : "Bear · SHORT") + " · Grade " + st.plGrade + " · " + st.plFamily + " · " + st.plModel + " (" + st.plLed + ") · " + syminfo.ticker + " " + chartTfLabel + " · Entry " + f_price(st.plEntry) + " · SL " + f_price(st.plSl) + tpTxt + " · " + (st.plState == 2 ? "ACTIVE" : "Pending"), alert.freq_once_per_bar_close)
+    alert((newPlan ? (planEv != "" ? "PREVIOUS PLAN CLOSED · " : "") + "NEW IDEA" : planGo ? "ENTRY" : planEv) + " · G2S " + (st.plDir == 1 ? "Bull · LONG" : "Bear · SHORT") + " · Grade " + st.plGrade + " · " + st.plFamily + " · " + st.plModel + " (" + st.plLed + ") · " + syminfo.ticker + " " + chartTfLabel + " · Entry " + (st.plState == 1 and confirmFill ? (st.plTouched ? "on " : "after a zone tap, on ") + (confirmBars > 1 ? "2 closes " : "a close ") + (st.plDir == 1 ? "> " : "< ") + f_price(trigShown) : f_price(st.plEntry)) + " · SL " + f_price(st.plSl) + tpTxt + " · " + (st.plState == 2 ? "ACTIVE" : st.plState == 1 ? "Pending" : st.lastResult), alert.freq_once_per_bar_close)
 
 
 // ───────────────────────────── Backtest orders (strategy build only) ─────────────────────────────
 // Enters at the close of the bar on which a plan becomes ACTIVE (the indicator books its entry at that same
-// close), scales out at TP1 / TP2 / TP3 with the shared stop, optionally moves the stop to breakeven after
-// TP1, and flattens when the plan ends or another plan takes its place (a runner handed over to a setup
-// that is live at once re-enters on the next bar's close).
+// close), scales out at the targets with the plan's own stop (the Breakeven setting of the plan moves it to
+// the entry after TP1), and flattens when the plan ends or another plan takes its place (a runner handed
+// over to a setup that is live at once re-enters on the next bar's close).
 const string GBT = "⑩ Backtest"
-btBreakeven = input.bool(true, "Move stop to breakeven after TP1", group = GBT)
-btSplit     = input.bool(true, "Scale out one third at each target", group = GBT)
+btQty       = input.float(3, "Contracts per trade", minval = 0.01, step = 1, group = GBT, tooltip = "Order size of every backtest trade. It replaces the order size of the Properties tab.")
+btSplit     = input.bool(true, "Scale out at each target", group = GBT, tooltip = "Whole contracts: a third each with three targets, half each with two; the last takes the rest. Off: one exit.")
 var int btPlanBar = na
-if confirmed
-    if st.plState == 2 and strategy.position_size == 0 and (na(btPlanBar) or btPlanBar != st.plBar)
-        btPlanBar := st.plBar
-        strategy.entry("G2S", st.plDir == 1 ? strategy.long : strategy.short, comment = st.plGrade + " " + st.plModel)
-    if st.plState == 2 and btPlanBar == st.plBar
-        slNow = btBreakeven and st.plHit >= 1 ? st.plEntry : st.plSl
-        nT = array.size(st.plTps)
-        if btSplit and nT >= 2
-            strategy.exit("TP1", "G2S", limit = array.get(st.plTps, 0), stop = slNow, qty_percent = nT == 3 ? 34 : 50)
-            strategy.exit("TP2", "G2S", limit = array.get(st.plTps, 1), stop = slNow, qty_percent = nT == 3 ? 33 : 50)
-            if nT == 3
-                strategy.exit("TP3", "G2S", limit = array.get(st.plTps, 2), stop = slNow, qty_percent = 33)
-        else
-            strategy.exit("TP", "G2S", limit = array.get(st.plTps, nT - 1), stop = slNow)
-    if strategy.position_size != 0 and (st.plState != 2 or btPlanBar != st.plBar)
-        strategy.close("G2S", comment = "plan ended")
+// a plan that has just become ACTIVE while the tester is flat: enter at this close
+btNew = confirmed and st.plState == 2 and strategy.position_size == 0 and (na(btPlanBar) or btPlanBar != st.plBar)
+btPlanBar := btNew ? st.plBar : btPlanBar
+if btNew
+    strategy.entry("G2S", st.plDir == 1 ? strategy.long : strategy.short, qty = btQty, comment = st.plGrade + " " + st.plModel)
+// the exits are sent on the entry bar and again on every bar in the position, so they follow the plan's stop; none while the tester is flat
+if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or strategy.position_size != 0)
+    slNow = st.plSl
+    nT = array.size(st.plTps)
+    // a partial exit is a whole number of contracts worked out here, so the split does not depend on how the tester rounds a share,
+    // and it is only sent while the position still holds its share (on the entry bar, then until it has filled);
+    // the last exit carries no size and takes what is left, so no contract is ever without a stop and a target
+    btPart = math.floor(btQty / (nT == 3 ? 3 : 2))
+    if btSplit and nT >= 2 and btPart > 0 and (btNew or strategy.position_size * st.plDir > btQty - btPart)
+        strategy.exit("TP1", "G2S", qty = btPart, limit = array.get(st.plTps, 0), stop = slNow)
+    if btSplit and nT == 3 and btPart > 0 and (btNew or strategy.position_size * st.plDir > btQty - 2 * btPart)
+        strategy.exit("TP2", "G2S", qty = btPart, limit = array.get(st.plTps, 1), stop = slNow)
+    strategy.exit("TP last", "G2S", limit = array.get(st.plTps, nT - 1), stop = slNow)
+if confirmed and strategy.position_size != 0 and (st.plState != 2 or btPlanBar != st.plBar)
+    strategy.close("G2S", comment = "plan ended")
