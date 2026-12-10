@@ -32,11 +32,12 @@ clPosIn      = input.string("Auto", "at", options = ["Auto", "Top Right", "Top L
 drawMode     = input.string("Present", "Mode", options = ["Present", "Historical"], inline = "md", group = G1)
 presentBars  = input.int(1500, "bars", minval = 100, maxval = 2000, inline = "md", group = G1, tooltip = "Present: drawings only on last N bars; older chart-TF gaps, tags, marks, SMT removed (mapped HTF gaps stay).")
 panelSizeIn  = input.string("Small", "Text size · panels", options = ["Tiny", "Small", "Normal"], inline = "tx", group = G1)
-chartTextIn  = input.string("Tiny", "chart labels", options = ["Tiny", "Small"], inline = "tx", group = G1, tooltip = "Panel: the checklist table. Chart labels: right-edge tabs, box texts, idea tags (plan tab +1 size).")
+chartTextIn  = input.string("Small", "chart labels", options = ["Tiny", "Small"], inline = "tx", group = G1, tooltip = "Panel: the checklist table. Chart labels: right-edge tabs, box texts, idea tags (plan tab +1 size).")
 labelMergeAtr = input.float(0.3, "Merge labels within (ATR ×)", minval = 0.05, step = 0.05, group = G1, tooltip = "Price labels share one right-edge column; labels closer than this merge into one tab, hover lists every level.")
 bullCol      = input.color(#1e9e6a, "Bull", inline = "dc", group = G1)
 bearCol      = input.color(#d9453b, "Bear", inline = "dc", group = G1)
 levelCol     = input.color(#78909c, "Levels", inline = "dc", group = G1)
+lvlAutoIn    = input.bool(true, "auto", inline = "dc", group = G1, tooltip = "Auto: level lines and tags take the chart's text colour (dark on a light chart, light on a dark one).")
 sesIndivCol  = input.bool(false, "colour sessions individually", group = G1, tooltip = "Off: session, PDH/PDL and VP levels use the one Levels colour. On: ② session colours apply.")
 
 // ───────────────────────────── ② Sessions ─────────────────────────────
@@ -83,6 +84,7 @@ wickMult     = input.float(1.5, "Sharp reversal wick ≥ body ×", minval = 0.5,
 legMinAtrIn   = input.float(2.0, "Displacement leg ≥ ATR ×", minval = 0, step = 0.25, group = GS, tooltip = "Leg = sweep extreme to farthest print since. No FVG/IFVG entry until the leg is ≥ this × ATR(14). 0 = off.")
 sweepMarkIn  = input.string("External only", "Mark sweeps", options = ["External only", "All", "Off"], inline = "mk", group = G3)
 showReactTri = input.bool(false, "Reversal triangles", inline = "mk", group = G3, tooltip = "Circle at swept extreme (bigger for session levels), triangle on the confirming candle; hidden in Value view.")
+spikeAtr     = input.float(12, "Bad-print guard · wick ≥ ATR ×", minval = 0, step = 1, group = G3, tooltip = "Wick ≥ this × ATR (5m scale) past the body and 3× the rest of its bar = bad tick, read at the body. 0 = off")
 
 // ───────────────────────────── ④ Fair Value Gaps ─────────────────────────────
 const string G4 = "④ Fair Value Gaps (chart timeframe)"
@@ -173,7 +175,7 @@ entryGaps   = input.string("Chart + 3m / 5m map", "Entry zones from", options = 
 useBreaker  = input.bool(true, "Breaker block entries", inline = "bk", group = G7)
 showBreaker = input.bool(true, "draw it", inline = "bk", group = G7, tooltip = "Breaker: last old-way close at the broken swing. Close back beyond = 'Breaker Retest'; FVG overlap = Unicorn.")
 useOte      = input.bool(true, "OTE entries (62–79 % retrace of the displacement leg)", group = G7, tooltip = "OTE: pullback to 62–79% of the leg holding the 79% level arms a plan at 70.5%, stop = sweep wick. 1 per sweep.")
-showPlan    = input.string("Position boxes", "Draw the plan", options = ["Position boxes", "Lines", "Off"], group = G7, tooltip = "Plan drawings, 17 bars past price while live; frozen for 'Show result for' bars when done. Alerts still fire.")
+showPlan    = input.string("Position boxes", "Draw the plan", options = ["Position boxes", "Lines", "Off"], group = G7, tooltip = "Plan lines run up to their tags while live; frozen for 'Show result for' bars when done. Alerts still fire.")
 entryRefIn  = input.string("50%", "FVG entry reference", options = ["Near Edge", "50%", "Far Edge", "Confirmation Close"], group = G7, tooltip = "50% = CE (default). Near Edge: edge price reaches first. Confirmation Close: current close, plan live at once.")
 stopRefIn   = input.string("Structure (sweep wick → pivot → gap)", "Stop reference (FVG models)", options = ["Structure (sweep wick → pivot → gap)", "FVG far edge", "Trade Idea High/Low", "Latest High/Low", "Internal High/Low", "ATR Stop"], group = G7, tooltip = "Structure: sweep wick within 'Max stop', else protected pivot, else far edge. Latest H/L = displacement bar.")
 slBufTicks  = input.int(4, "Stop buffer (ticks)", minval = 0, inline = "sl", group = G7)
@@ -228,7 +230,10 @@ replacePendingIn = input.bool(true, "A new setup replaces a pending plan / TP1 r
 sbAm        = input.session("1000-1100", "Silver Bullet · AM", inline = "sb", group = GS)
 sbPm        = input.session("1400-1500", "PM", inline = "sb", group = GS, tooltip = "Silver Bullet hours (NY time). As trading window only these save ideas; in them or killzones = 'Time' point.")
 showStats   = input.bool(true, "Stats row (ideas · win rate)", inline = "st", group = G7)
-markIdeas   = input.bool(true, "Mark past ideas", inline = "st", group = G7, tooltip = "win = TP1 before the stop; base = same distances on random prices; full = all TPs; flat = scratch / timeout.")
+markIdeas   = input.bool(true, "Mark past ideas", inline = "st", group = G7, tooltip = "win = TP1 before the stop · base = TP1 rate of random prices · net = R per idea after costs · flat = scratch")
+costPts     = input.float(1.0, "Spread + costs per trade (points)", minval = 0, step = 0.25, group = G7, tooltip = "One round trip in price points (IG US Tech 100: about 1 in New York hours, wider overnight). Used by net R.")
+edgeOn      = input.bool(true, "Edge report", inline = "eg", group = G7)
+edgePosIn   = input.string("Bottom Left", "at", options = ["Bottom Left", "Bottom Right", "Top Left", "Top Right"], inline = "eg", group = G7, tooltip = "Saved + filtered ideas by refusal gate, time, model, side, sweep and grade. Green / red: beyond luck.")
 shadowMode  = input.string("Same grade or better", "Shadow ideas (filtered setups)", options = ["Same grade or better", "All grades", "Off"], group = G7, tooltip = "Refused setups = shadows: unsaved, undrawn, no alert; faint outcome tag. Same grade or better (default) / All.")
 markKeep    = input.int(80, "Keep idea tags", minval = 1, maxval = 150, inline = "mk2", group = G7)
 markDays    = input.int(3, "for (days)", minval = 1, maxval = 30, inline = "mk2", group = G7, tooltip = "Tags past each stop: grade · ✓ TP1 / ✗ stopped / ○ expired; saved solid, shadow faint. Pruned by count / age.")
@@ -291,17 +296,19 @@ useReactTri  = showReactTri and not isValue
 useIdeaMk    = markIdeas and not isValue and not isLean
 useSesLabels = showSesLabels and not isLean
 useVpLabels  = vpLabels and not isLean
+useEdge      = edgeOn and not isValue and not isLean
 
 panelSize = panelSizeIn == "Tiny" ? size.tiny : panelSizeIn == "Normal" ? size.normal : size.small
 lblSz     = chartTextIn == "Small" ? size.small : size.tiny
 lblSzUp   = chartTextIn == "Small" ? size.normal : size.small
 fvgTxtSz  = lblSzUp
 markSize  = lblSz
-// alpha ladder: live 10 · untaken 45 · developing 65 · taken / bookkeeping 80
-const int aLive = 10
-const int aUntaken = 45
-const int aDev = 65
+// alpha ladder: live 25 · untaken 40 · developing 60 · taken / bookkeeping 80 (with 'auto' these apply to the chart's text colour)
+const int aLive = 25
+const int aUntaken = 40
+const int aDev = 60
 const int aTaken = 80
+lvlCol = lvlAutoIn ? chart.fg_color : levelCol
 var int labelX = 6
 
 f_pos(string s) =>
@@ -319,15 +326,30 @@ pdStyle  = f_style(pdStyleIn)
 
 
 // ───────────────────────────── Core series ─────────────────────────────
-atr      = ta.atr(14)
-lo6      = ta.lowest(low, math.max(6, sweepWin))
-hi6      = ta.highest(high, math.max(6, sweepWin))
+// Bad-print guard: a wick longer than k × the previous ATR and three times the rest of its candle is a one-tick feed error (an IG
+// cash-index print hundreds of points from the market): the engine reads that candle at its body and the ATR leaves the wick out.
+// hiC / loC stand in for high / low everywhere below; only the other-timeframe and other-symbol feeds read raw prices.
+f_clean(float k) =>
+    var float a = na
+    r = nz(a, high - low)
+    oc1 = math.max(open, close)
+    oc0 = math.min(open, close)
+    h = k > 0 and high - oc1 > k * r and high - oc1 > 3 * (oc1 - low) ? oc1 : high
+    l = k > 0 and oc0 - low > k * r and oc0 - low > 3 * (high - oc0) ? oc0 : low
+    t = na(close[1]) ? h - l : math.max(h, close[1]) - math.min(l, close[1])
+    a := na(a) ? t : a + (t - a) / 14
+    [a, h, l, a[1]]
+
+// charts faster than 5m measure the wick on the 5-minute scale (k × √(300 s / chart)), so a real news candle is not cut
+[atr, hiC, loC, atrPrev] = f_clean(spikeAtr * (chartSec < 300 ? math.sqrt(300.0 / chartSec) : 1.0))
+lo6      = ta.lowest(loC, math.max(6, sweepWin))
+hi6      = ta.highest(hiC, math.max(6, sweepWin))
 tick     = syminfo.mintick
-atr5     = request.security(syminfo.tickerid, "5", ta.atr(14)[1], lookahead = barmerge.lookahead_on)
+[a5x, h5x, l5x, atr5] = request.security(syminfo.tickerid, "5", f_clean(spikeAtr), lookahead = barmerge.lookahead_on)     // clean ATR of the last completed 5m bar
 atrRisk  = chartSec < 300 ? nz(atr5, atr * 2) : atr     // stop floors and buffers on a 5-minute ATR, so 1m and 5m charts carry the same risk
 isLtf    = chartSec < 15 * 60
 bodySz   = math.abs(close - open)
-rangeSz  = high - low
+rangeSz  = hiC - loC
 confirmed = barstate.isconfirmed
 
 f_tfLabel(string tf) =>
@@ -351,6 +373,13 @@ f_mmss(int secs) =>
 // Previous-day high / low from the daily feed (non-repainting: closed bar + lookahead_on).
 [pdHigh, pdLow, pdTime, pdClose, ppdHigh, ppdLow] = request.security(syminfo.tickerid, "D", [high[1], low[1], time[1], close[1], high[2], low[2]], lookahead = barmerge.lookahead_on)
 dayBias = pdClose > ppdHigh ? 1 : pdClose < ppdLow ? -1 : 0   // yesterday closed outside the prior day's range → bias for today
+// the previous day's high / low as this chart's clean candles printed them (a bad tick in the daily feed is not a level); the
+// daily feed stands in until the chart has followed one whole day
+var float pdHiC = na
+var float pdLoC = na
+var float dHiC = na
+var float dLoC = na
+var bool  dFull = false
 // Intrabar candles for the Volume Profile (one lower timeframe per chart timeframe; never equal to or above the chart's).
 ltfStr = chartSec <= 900 ? "1" : chartSec <= 3600 ? "5" : chartSec <= 14400 ? "15" : "60"
 ltfOK  = vpDist == "Intrabar (auto)" and timeframe.in_seconds(ltfStr) < chartSec
@@ -405,8 +434,8 @@ f_smtReq(string sym, bool on) =>
 
 // Comparison swing over the same ±smtPiv window that confirms a primary pivot.
 smtWin = 2 * smtPiv + 1
-chHiW = ta.highest(high, smtWin)
-chLoW = ta.lowest(low, smtWin)
+chHiW = ta.highest(hiC, smtWin)
+chLoW = ta.lowest(loC, smtWin)
 cmpHi1 = ta.highest(cmpH1, smtWin)
 cmpLo1 = ta.lowest(cmpL1, smtWin)
 cmpHi2 = ta.highest(cmpH2, smtWin)
@@ -642,6 +671,7 @@ type State
     string pvGates
     string pvBlock      // "" when the candidate was saved
     bool   pvSlot       // the refusal came from the save slot (plan live, window, cooldown, same bar), not from a gate
+    int    plCat        // Edge report category at save: time-of-day bucket 0–6, + 10 when the idea came from an external sweep
 
 // A refused setup followed to its outcome (never saved, drawn or alerted) so past ideas stay visible and countable.
 // A pending / active lifecycle: the live plan (mirrored from st.pl*) or a shadow idea.
@@ -678,6 +708,7 @@ type Life
     float  far          // far edge of the zone (zone failure / CE downgrade stop)
     bool   ceHit
     float  geoSum
+    int    cat          // Edge report category (as State.plCat)
 
 // ───────────────────────────── Session liquidity ledger ─────────────────────────────
 f_newSes(string name, string abbr, color col, bool show, bool isPd) =>
@@ -706,7 +737,10 @@ inMoc  = f_inSess("1545-1600")
 inRth  = f_inSess("0930-1600")
 inIb   = f_inSess("0930-1030")
 rthStart = inRth and not inRth[1]
-vw = ta.vwap(hlc3, rthStart)
+vw = ta.vwap((hiC + loC + close) / 3, rthStart)
+nyMin  = hour(time, TZ) * 60 + minute(time, TZ)
+// Edge report time of day at the signal: Asia 18–02 · London 02–07 · pre-open 07–09:30 · NY AM 09:30–11 · midday 11–13:30 · NY PM 13:30–16 · after 16–18
+sesB   = nyMin >= 1080 or nyMin < 120 ? 0 : nyMin < 420 ? 1 : nyMin < 570 ? 2 : nyMin < 660 ? 3 : nyMin < 810 ? 4 : nyMin < 960 ? 5 : 6
 // Day type: Initial Balance extension and VWAP side since 10:00
 var float ibHi = na
 var float ibLo = na
@@ -715,18 +749,18 @@ var float rthLo = na
 var int vwUpN = 0
 var int vwDnN = 0
 if confirmed and rthStart
-    ibHi := high
-    ibLo := low
-    rthHi := high
-    rthLo := low
+    ibHi := hiC
+    ibLo := loC
+    rthHi := hiC
+    rthLo := loC
     vwUpN := 0
     vwDnN := 0
 if confirmed and inRth
-    rthHi := math.max(nz(rthHi, high), high)
-    rthLo := math.min(nz(rthLo, low), low)
+    rthHi := math.max(nz(rthHi, hiC), hiC)
+    rthLo := math.min(nz(rthLo, loC), loC)
     if inIb
-        ibHi := math.max(nz(ibHi, high), high)
-        ibLo := math.min(nz(ibLo, low), low)
+        ibHi := math.max(nz(ibHi, hiC), hiC)
+        ibLo := math.min(nz(ibLo, loC), loC)
     else
         vwUpN += close > vw ? 1 : 0
         vwDnN += close < vw ? 1 : 0
@@ -749,7 +783,7 @@ f_sesDraw(Ses s) =>
     line.delete(s.loLn)
     if useSesLines and s.show
         lst = s.isPd ? pdStyle : sesStyle
-        c = sesIndivCol ? s.col : levelCol
+        c = sesIndivCol ? s.col : lvlCol
         s.hiLn := line.new(f_x(math.max(s.hiBar, bar_index - levelLookback)), s.hi, bar_index + 5, s.hi, color = color.new(c, aUntaken), style = lst)
         s.loLn := line.new(f_x(math.max(s.loBar, bar_index - levelLookback)), s.lo, bar_index + 5, s.lo, color = color.new(c, aUntaken), style = lst)
 
@@ -758,7 +792,7 @@ f_sesDrawDev(Ses s) =>
     line.delete(s.dHiLn)
     line.delete(s.dLoLn)
     if useSesLines and s.show and s.abbr != "NY"
-        c = sesIndivCol ? s.col : levelCol
+        c = sesIndivCol ? s.col : lvlCol
         s.dHiLn := line.new(f_x(math.max(s.dHiBar, bar_index - levelLookback)), s.dHi, bar_index + 5, s.dHi, color = color.new(c, aDev), style = sesStyle)
         s.dLoLn := line.new(f_x(math.max(s.dLoBar, bar_index - levelLookback)), s.dLo, bar_index + 5, s.dLo, color = color.new(c, aDev), style = sesStyle)
 
@@ -789,36 +823,36 @@ f_sesUpdate(Ses s, bool inNow, bool isNewDay) =>
     loExt = float(na)
     if s.isPd
         if isNewDay and not na(pdHigh)
-            f_sesCommit(s, pdHigh, pdLow, bar_index, bar_index)
+            f_sesCommit(s, nz(pdHiC, pdHigh), nz(pdLoC, pdLow), bar_index, bar_index)
     else if inNow and not s.active
         s.active := true
-        s.dHi := high
-        s.dLo := low
+        s.dHi := hiC
+        s.dLo := loC
         s.dHiBar := bar_index
         s.dLoBar := bar_index
         f_sesDrawDev(s)
     else if inNow
-        if high > s.dHi
-            s.dHi := high
+        if hiC > s.dHi
+            s.dHi := hiC
             s.dHiBar := bar_index
             if not na(s.dHiLn)
-                line.set_xy1(s.dHiLn, bar_index, high)
-                line.set_xy2(s.dHiLn, bar_index + 5, high)
-        if low < s.dLo
-            s.dLo := low
+                line.set_xy1(s.dHiLn, bar_index, hiC)
+                line.set_xy2(s.dHiLn, bar_index + 5, hiC)
+        if loC < s.dLo
+            s.dLo := loC
             s.dLoBar := bar_index
             if not na(s.dLoLn)
-                line.set_xy1(s.dLoLn, bar_index, low)
-                line.set_xy2(s.dLoLn, bar_index + 5, low)
+                line.set_xy1(s.dLoLn, bar_index, loC)
+                line.set_xy2(s.dLoLn, bar_index + 5, loC)
     else if s.active
         s.active := false
         line.delete(s.dHiLn)
         line.delete(s.dLoLn)
         f_sesCommit(s, s.dHi, s.dLo, s.dHiBar, s.dLoBar)
     if s.done and not na(s.hi)
-        if not s.hiTaken and (not na(s.hiBreachBar) or high > s.hi)
+        if not s.hiTaken and (not na(s.hiBreachBar) or hiC > s.hi)
             s.hiBreachBar := nz(s.hiBreachBar, bar_index)
-            s.hiBreachExt := math.max(nz(s.hiBreachExt, high), high)
+            s.hiBreachExt := math.max(nz(s.hiBreachExt, hiC), hiC)
             hiSw := close < s.hi
             hiExt := s.hiBreachExt
             if hiSw or bar_index - s.hiBreachBar + 1 >= sweepWin
@@ -826,12 +860,12 @@ f_sesUpdate(Ses s, bool inNow, bool isNewDay) =>
                 s.hiClosed := not hiSw
                 if not na(s.hiLn)
                     line.set_x2(s.hiLn, bar_index)
-                    line.set_color(s.hiLn, color.new(sesIndivCol ? s.col : levelCol, aTaken))
+                    line.set_color(s.hiLn, color.new(sesIndivCol ? s.col : lvlCol, aTaken))
                     if takenMode == "Remove"
                         line.delete(s.hiLn)
-        if not s.loTaken and (not na(s.loBreachBar) or low < s.lo)
+        if not s.loTaken and (not na(s.loBreachBar) or loC < s.lo)
             s.loBreachBar := nz(s.loBreachBar, bar_index)
-            s.loBreachExt := math.min(nz(s.loBreachExt, low), low)
+            s.loBreachExt := math.min(nz(s.loBreachExt, loC), loC)
             loSw := close > s.lo
             loExt := s.loBreachExt
             if loSw or bar_index - s.loBreachBar + 1 >= sweepWin
@@ -839,15 +873,15 @@ f_sesUpdate(Ses s, bool inNow, bool isNewDay) =>
                 s.loClosed := not loSw
                 if not na(s.loLn)
                     line.set_x2(s.loLn, bar_index)
-                    line.set_color(s.loLn, color.new(sesIndivCol ? s.col : levelCol, aTaken))
+                    line.set_color(s.loLn, color.new(sesIndivCol ? s.col : lvlCol, aTaken))
                     if takenMode == "Remove"
                         line.delete(s.loLn)
     [hiSw, loSw, hiExt, loExt]
 
 // Internal (confirmed pivot) liquidity
 var array<Piv> pivs = array.new<Piv>()
-pivHi = ta.pivothigh(high, pivLen, pivLen)
-pivLo = ta.pivotlow(low, pivLen, pivLen)
+pivHi = ta.pivothigh(hiC, pivLen, pivLen)
+pivLo = ta.pivotlow(loC, pivLen, pivLen)
 
 f_pivAdd(float price, int bar, bool isHigh) =>
     nw = Piv.new(price = price, bar = bar, isHigh = isHigh, eq = false, eqLvl = price, eqN = 1, ses = false)
@@ -884,10 +918,10 @@ f_pivScan() =>
     while i >= 0
         p = array.get(pivs, i)
         lvl = p.eq ? p.eqLvl : p.price
-        hit = not na(p.bBar) or (p.isHigh ? high > lvl : low < lvl)
+        hit = not na(p.bBar) or (p.isHigh ? hiC > lvl : loC < lvl)
         if hit
             p.bBar := nz(p.bBar, bar_index)
-            p.bExt := p.isHigh ? math.max(nz(p.bExt, high), high) : math.min(nz(p.bExt, low), low)
+            p.bExt := p.isHigh ? math.max(nz(p.bExt, hiC), hiC) : math.min(nz(p.bExt, loC), loC)
             back = p.isHigh ? close < lvl : close > lvl
             // external grade: a session extreme that had stood 15 minutes when price traded through it, or an equal-highs / lows cluster
             sesX = p.ses and (p.bBar - p.bar) * chartSec >= 900
@@ -916,11 +950,11 @@ f_cisd(int d, int j) =>
     lo = float(na)
     while k < j + cisdMaxRun + 1 and k < 400 and (d == 1 ? close[k] < open[k] : close[k] > open[k])
         lvl := open[k]
-        hi := na(hi) ? high[k] : math.max(hi, high[k])
-        lo := na(lo) ? low[k] : math.min(lo, low[k])
+        hi := na(hi) ? hiC[k] : math.max(hi, hiC[k])
+        lo := na(lo) ? loC[k] : math.min(lo, loC[k])
         k += 1
     // no run into the extreme (that candle stands alone): the shift is a close beyond it
-    lv = na(lvl) ? (d == 1 ? high[j] : low[j]) : lvl
+    lv = na(lvl) ? (d == 1 ? hiC[j] : loC[j]) : lvl
     [lv, hi, lo, k - 1]
 
 // ───────────────────────────── Engine state ─────────────────────────────
@@ -931,7 +965,7 @@ var Life pl = Life.new(state = 0, dir = 0, tps = array.new<float>(), hit = 0, be
 
 // ───────────────────────────── Volume Profile engine ─────────────────────────────
 f_newProfile(string kind, float rowSize) =>
-    Profile.new(kind = kind, startBar = bar_index, rowSize = rowSize, base = na, vol = array.new<float>(), upv = array.new<float>(), total = 0.0, hi = high, lo = low, done = false, boxes = array.new<box>(), pocIdx = 0, pocVol = 0.0, bars = 0)
+    Profile.new(kind = kind, startBar = bar_index, rowSize = rowSize, base = na, vol = array.new<float>(), upv = array.new<float>(), total = 0.0, hi = hiC, lo = loC, done = false, boxes = array.new<box>(), pocIdx = 0, pocVol = 0.0, bars = 0)
 
 f_accRange(Profile p, float h, float l, float vol0, bool isUp) =>
     v = na(vol0) or vol0 <= 0 ? 1.0 : vol0
@@ -977,8 +1011,9 @@ f_acc(Profile p) =>
     // one call site: every intrabar row when there are any, otherwise the chart bar (or its close) once
     n = nIb > 0 ? nIb : 1
     for i = 0 to n - 1
-        h = nIb > 0 ? array.get(ibH, i) : (vpDist == "Close only" ? close : high)
-        l = nIb > 0 ? array.get(ibL, i) : (vpDist == "Close only" ? close : low)
+        // intrabar candles are held inside the clean chart candle, so a bad tick cannot stretch the profile's range
+        h = nIb > 0 ? math.max(math.min(array.get(ibH, i), hiC), loC) : (vpDist == "Close only" ? close : hiC)
+        l = nIb > 0 ? math.min(math.max(array.get(ibL, i), loC), h) : (vpDist == "Close only" ? close : loC)
         v = nIb > 0 ? array.get(ibV, i) : volume
         up = nIb > 0 ? array.get(ibUp, i) : close >= open
         f_accRange(p, h, l, v, up)
@@ -1230,7 +1265,7 @@ if confirmed and useVp
         st.vpKind := newKind
         st.vpBar := bar_index
         st.holdCount := 0
-        st.holdExt := newDir == 1 ? low : high
+        st.holdExt := newDir == 1 ? loC : hiC
         st.vpModel := ""
         if st.swDir != 1 and st.swDir != -1 and st.reactDir != st.vpDir
             st.reactOK := false
@@ -1247,16 +1282,16 @@ if confirmed and useVp
             onSide = d == 1 ? close > L + 0.1 * atr : close < L - 0.1 * atr
             if onSide
                 st.holdCount += 1
-                st.holdExt := d == 1 ? math.min(st.holdExt, low) : math.max(st.holdExt, high)
+                st.holdExt := d == 1 ? math.min(st.holdExt, loC) : math.max(st.holdExt, hiC)
             else
                 st.holdCount := 0
-                st.holdExt := d == 1 ? low : high
-            retest = d == 1 ? (low <= L and close > L) : (high >= L and close < L)
+                st.holdExt := d == 1 ? loC : hiC
+            retest = d == 1 ? (loC <= L and close > L) : (hiC >= L and close < L)
             if st.vpKind == "Rotation"
                 if retest
                     st.vpModel := "VP Retest"
                     st.vpModelBar := bar_index
-                    st.vpModelExt := d == 1 ? low : high
+                    st.vpModelExt := d == 1 ? loC : hiC
                 else if st.holdCount >= holdBars and math.abs(close - L) <= holdMaxAtr * atr
                     st.vpModel := "VP Hold"
                     st.vpModelBar := bar_index
@@ -1267,10 +1302,15 @@ if confirmed and useVp
 
 
 newDay = not na(pdTime) and (na(pdTime[1]) or pdTime != pdTime[1])
-oppHi  = ta.highest(high, mssLook)[1]   // short-term high / low just before the current bar (market structure shift reference)
-oppLo  = ta.lowest(low, mssLook)[1]
-oppHiBar = bar_index - 1 + ta.highestbars(high, mssLook)[1]
-oppLoBar = bar_index - 1 + ta.lowestbars(low, mssLook)[1]
+pdHiC := newDay ? (dFull ? dHiC : float(na)) : pdHiC
+pdLoC := newDay ? (dFull ? dLoC : float(na)) : pdLoC
+dFull := dFull or (newDay and not na(pdTime[1]))
+dHiC := newDay ? hiC : math.max(nz(dHiC, hiC), hiC)
+dLoC := newDay ? loC : math.min(nz(dLoC, loC), loC)
+oppHi  = ta.highest(hiC, mssLook)[1]   // short-term high / low just before the current bar (market structure shift reference)
+oppLo  = ta.lowest(loC, mssLook)[1]
+oppHiBar = bar_index - 1 + ta.highestbars(hiC, mssLook)[1]
+oppLoBar = bar_index - 1 + ta.lowestbars(loC, mssLook)[1]
 var int sesOpenTime = na
 var int twoSidedBar = na
 var int beyondN = 0         // consecutive closes beyond the swept level
@@ -1364,7 +1404,7 @@ if confirmed
         newName = hiSweep ? (sweepHiExt ? sweepHiName : intHiNm) : (sweepLoExt ? sweepLoName : intLoNm)
         newLvl  = hiSweep ? (sweepHiExt ? sweepHiLvl : intHiLvl) : (sweepLoExt ? sweepLoLvl : intLoLvl)
         // the sweep extreme: the farthest print of the whole raid (a multi-bar raid ends on the candle that closes back)
-        newPx   = nz(hiSweep ? (sweepHiExt ? sweepHiPx : intHiPx) : (sweepLoExt ? sweepLoPx : intLoPx), hiSweep ? high : low)
+        newPx   = nz(hiSweep ? (sweepHiExt ? sweepHiPx : intHiPx) : (sweepLoExt ? sweepLoPx : intLoPx), hiSweep ? hiC : loC)
         newX    = hiSweep ? hiX : loX
         // The same wick reported again for a nearer external level that is only now reclaimed upgrades a reaction-confirmed plain idea
         // in place: the raid took that liquidity too, and the reaction it has already printed stands. Only inside the sweep window of the
@@ -1389,7 +1429,7 @@ if confirmed
             extendExt = st.swDir == newDir and st.swExternal and not newX and (hiSweep ? close <= st.swLevel : close >= st.swLevel)
             // a same-direction sweep deeper than the wick a pending plan was built on re-bases that plan too (see the expiry before the lifecycle step);
             // a sweep in the plan's direction registered on the bar that stops an active plan is not that plan's sweep: f_planEnd(4) leaves it uncooled / unspent
-            if st.plDir == newDir and (st.plState == 1 ? st.swDir == newDir and (newDir == 1 ? newPx < st.swExt : newPx > st.swExt) : st.plState == 2 and (newDir == 1 ? low <= st.plSl : high >= st.plSl))
+            if st.plDir == newDir and (st.plState == 1 ? st.swDir == newDir and (newDir == 1 ? newPx < st.swExt : newPx > st.swExt) : st.plState == 2 and (newDir == 1 ? loC <= st.plSl : hiC >= st.plSl))
                 st.rebaseBar := bar_index
             st.swDir := newDir
             st.swExternal := newX or extendExt
@@ -1404,14 +1444,14 @@ if confirmed
             // the raid: this bar and the bars before it that traded through the level; xb = bars back to the one that printed its extreme
             nb = 1
             xb = 0
-            while nb < sweepWin and (hiSweep ? (high[nb] > newLvl or high[xb] < newPx) : (low[nb] < newLvl or low[xb] > newPx))
-                xb := (hiSweep ? high[nb] > high[xb] : low[nb] < low[xb]) ? nb : xb
+            while nb < sweepWin and (hiSweep ? (hiC[nb] > newLvl or hiC[xb] < newPx) : (loC[nb] < newLvl or loC[xb] > newPx))
+                xb := (hiSweep ? hiC[nb] > hiC[xb] : loC[nb] < loC[xb]) ? nb : xb
                 nb += 1
             // market structure shift reference: the short-term high (low sweep) / low (high sweep) before the raid began
             st.swOpp := hiSweep ? oppLo[nb - 1] : oppHi[nb - 1]
             st.swOppBar := hiSweep ? oppLoBar[nb - 1] : oppHiBar[nb - 1]
             st.mssOK := false
-            st.legExt := hiSweep ? low : high
+            st.legExt := hiSweep ? loC : hiC
             st.swHtf := ""
             st.brkOK := false
             st.brkBar := na
@@ -1435,7 +1475,7 @@ if confirmed
     //    new displacement and structure shift required, a pending plan expires, an active plan keeps its stop until the bar that takes it, which re-bases too ──
     if (st.swDir == 1 or st.swDir == -1) and (not sweepEvent or st.swBar != bar_index)
         dx = st.swDir
-        if (dx == 1 ? low < st.swExt : high > st.swExt) and (st.plState != 2 or (dx == 1 ? low <= st.plSl : high >= st.plSl))
+        if (dx == 1 ? loC < st.swExt : hiC > st.swExt) and (st.plState != 2 or (dx == 1 ? loC <= st.plSl : hiC >= st.plSl))
             st.swOpp := dx == 1 ? oppHi : oppLo
             st.swOppBar := dx == 1 ? oppHiBar : oppLoBar
             st.mssOK := false
@@ -1445,7 +1485,7 @@ if confirmed
             st.reactOK := false
             st.reactType := ""
             st.swBar := bar_index
-            st.legExt := dx == 1 ? high : low
+            st.legExt := dx == 1 ? hiC : loC
             st.legExtBar := bar_index
             st.swUsed := false
             st.rebaseBar := bar_index
@@ -1456,26 +1496,26 @@ if confirmed
             st.cisdRunHi := ch
             st.cisdRunLo := cL
             st.cisdBar := bar_index - cn
-        st.swExt := dx == 1 ? math.min(st.swExt, low) : math.max(st.swExt, high)
+        st.swExt := dx == 1 ? math.min(st.swExt, loC) : math.max(st.swExt, hiC)
     // ── Step 4: displacement / sharp reversal in the working direction (sweep first, else VP context) ──
     ctxDir = (st.swDir == 1 or st.swDir == -1) ? st.swDir : st.vpDir
     if ctxDir != 0 and (not st.reactOK or st.reactDir != ctxDir or st.reactType == "Sharp Reversal")
         d = ctxDir
         fresh = not st.reactOK or st.reactDir != d
-        isDisp = (bodySz >= dispAtr * atr and rangeSz > 0 and bodySz / rangeSz >= 0.5 and (d == 1 ? close > open and close > high[1] : close < open and close < low[1])) or ((d == 1 ? low - high[2] : low[2] - high) >= math.max(minFvgPts, minFvgAtr * atr) and (not midClose or (d == 1 ? close[1] > high[2] : close[1] < low[2])))
-        lowerWick = math.min(open, close) - low
-        upperWick = high - math.max(open, close)
-        isSharp = rangeSz >= atr * 1.2 and (d == 1 ? lowerWick >= wickMult * bodySz and close > (high + low) / 2 : upperWick >= wickMult * bodySz and close < (high + low) / 2)
+        isDisp = (bodySz >= dispAtr * atr and rangeSz > 0 and bodySz / rangeSz >= 0.5 and (d == 1 ? close > open and close > hiC[1] : close < open and close < loC[1])) or ((d == 1 ? loC - hiC[2] : loC[2] - hiC) >= math.max(minFvgPts, minFvgAtr * atr) and (not midClose or (d == 1 ? close[1] > hiC[2] : close[1] < loC[2])))
+        lowerWick = math.min(open, close) - loC
+        upperWick = hiC - math.max(open, close)
+        isSharp = rangeSz >= atr * 1.2 and (d == 1 ? lowerWick >= wickMult * bodySz and close > (hiC + loC) / 2 : upperWick >= wickMult * bodySz and close < (hiC + loC) / 2)
         // a reaction counts only once the close is back on the trade side of the swept level
         if (isDisp or (isSharp and fresh)) and (st.swDir != d or na(st.swLevel) or (d == 1 ? close >= st.swLevel : close <= st.swLevel))
             st.reactOK := true
             st.reactDir := d
             st.reactType := isDisp ? (fresh ? "Displacement" : "Displacement + Reversal") : "Sharp Reversal"
             st.reactBar := bar_index
-            st.reactExt := d == 1 ? low : high
+            st.reactExt := d == 1 ? loC : hiC
             reactEvent := true
             if useReactTri
-                array.push(reactMarks, label.new(bar_index, d == 1 ? low : high, "", style = d == 1 ? label.style_triangleup : label.style_triangledown, color = d == 1 ? bullCol : bearCol, size = size.tiny))
+                array.push(reactMarks, label.new(bar_index, d == 1 ? loC : hiC, "", style = d == 1 ? label.style_triangleup : label.style_triangledown, color = d == 1 ? bullCol : bearCol, size = size.tiny))
                 while array.size(reactMarks) > 60
                     label.delete(array.shift(reactMarks))
     // ── Structure shift: CISD (close through the open of the run into the sweep) and / or the 10-bar swing break, on the trade side of the swept level ──
@@ -1502,8 +1542,8 @@ if confirmed
                 for k = k0 to k0 + 3
                     if na(st.brkBar) and k < 400
                         if (st.swDir == 1 ? close[k] > open[k] : close[k] < open[k])
-                            st.brkTop := high[k]
-                            st.brkBot := low[k]
+                            st.brkTop := hiC[k]
+                            st.brkBot := loC[k]
                             st.brkBar := bar_index - k
                             st.brkOK := true
                             st.brkUsed := false
@@ -1512,7 +1552,7 @@ if confirmed
         st.brkOK := false
     // ── Displacement leg: farthest print since the sweep (and the bar that printed it) ──
     if st.swDir == 1 or st.swDir == -1
-        newLeg = st.swDir == 1 ? math.max(nz(st.legExt, high), high) : math.min(nz(st.legExt, low), low)
+        newLeg = st.swDir == 1 ? math.max(nz(st.legExt, hiC), hiC) : math.min(nz(st.legExt, loC), loC)
         st.legExtBar := newLeg != st.legExt ? bar_index : st.legExtBar
         st.legExt := newLeg
     // ── Context expiry / invalidation ──
@@ -1551,8 +1591,8 @@ f_symShort(string sym) =>
     s = array.get(parts, array.size(parts) - 1)
     str.replace_all(str.replace_all(s, "1!", ""), "!", "")
 
-smtPh = ta.pivothigh(high, smtPiv, smtPiv)
-smtPl = ta.pivotlow(low, smtPiv, smtPiv)
+smtPh = ta.pivothigh(hiC, smtPiv, smtPiv)
+smtPl = ta.pivotlow(loC, smtPiv, smtPiv)
 var float prevPh = na
 var float prevPhC1 = na
 var float prevPhC2 = na
@@ -1708,13 +1748,13 @@ f_fvgUpdate(array<Fvg> arr, bool isHtf, float px) =>
 
 if useFvg and confirmed
     f_fvgUpdate(fvgs, false, close)
-    bullGap = low - high[2]
-    bearGap = low[2] - high
-    upG = bullGap > 0 and bullGap >= minGap and (not midClose or close[1] > high[2])
-    dnG = bearGap > 0 and bearGap >= minGap and (not midClose or close[1] < low[2])
+    bullGap = loC - hiC[2]
+    bearGap = loC[2] - hiC
+    upG = bullGap > 0 and bullGap >= minGap and (not midClose or close[1] > hiC[2])
+    dnG = bearGap > 0 and bearGap >= minGap and (not midClose or close[1] < loC[2])
     // low > high[2] and low[2] > high exclude each other, so at most one of the two holds: one call site
     if upG or dnG
-        f_fvgAdd(fvgs, upG ? low : low[2], upG ? high[2] : high, upG ? 1 : -1, bar_index - 1, chartTfLabel, false, maxFvg, false, false)
+        f_fvgAdd(fvgs, upG ? loC : loC[2], upG ? hiC[2] : hiC, upG ? 1 : -1, bar_index - 1, chartTfLabel, false, maxFvg, false, false)
 
 var array<int> htfOpen1 = array.new<int>(4, na)
 var array<int> htfOpen2 = array.new<int>(4, na)
@@ -1765,7 +1805,7 @@ f_respectPass(array<Fvg> arr) =>
     for f in arr
         if f.state != 2 and bar_index > f.barIdx + 1 and f.lastTouch != bar_index
             zd = f.state == 1 ? -f.dir : f.dir
-            held = zd == 1 ? (low <= f.top and close > f.top and low > f.bottom and low[1] > f.top) : (high >= f.bottom and close < f.bottom and high < f.top and high[1] < f.bottom)
+            held = zd == 1 ? (loC <= f.top and close > f.top and loC > f.bottom and loC[1] > f.top) : (hiC >= f.bottom and close < f.bottom and hiC < f.top and hiC[1] < f.bottom)
             if held
                 f.resp += 1
                 f.lastTouch := bar_index
@@ -1941,6 +1981,31 @@ f_markTag(int bar, int dir, string grade, int hit, int nT, float entry, float R,
 f_markIdea(int state) =>
     f_markTag(st.plBar, st.plDir, st.plGrade, st.plHit, array.size(st.plTps), st.plEntry, st.plR, st.plFamily, st.plModel, st.plLed, st.lastResult, state, "")
 
+// ───────────────────────────── Edge report ─────────────────────────────
+// Every finished idea (saved or filtered) is added to each row it belongs to. Six sums a row: decided ideas · TP1 wins · base
+// (the no-edge TP1 chance of its distances) · net R · net R² · filled ideas. Rows 0–30 are shown; row 31 takes a saved idea's gate.
+var array<float>  egA = array.new<float>(192, 0.0)
+var array<string> egN = array.from("All saved", "All filtered", "Refused · HTF bias", "Refused · quality floor", "Refused · grade", "Refused · HTF FVG / SMT", "Refused · late session", "Refused · trend day", "Refused · session cap", "Refused · a plan was live", "Refused · window / cooldown", "Asia 18–02", "London 02–07", "Pre-open 07–09:30", "NY AM 09:30–11", "Midday 11–13:30", "NY PM 13:30–16", "After 16–18", "FVG Retest", "IFVG Retest", "IFVG Close", "Breaker Retest", "OTE Retest", "VP-led", "Long", "Short", "External sweep", "Internal sweep / VP", "Grade A+", "Grade A", "Grade B")
+
+// realized R of a filled idea: each target banks an equal share at its price, the rest leaves at xR (stop −1, breakeven 0, an exit close)
+f_realR(array<float> tps, int hit, float entry, float R, int dir, float xR) =>
+    n = math.max(array.size(tps), 1)
+    h = math.min(hit, n)
+    (h > 0 ? (array.sum(array.slice(tps, 0, h)) - h * entry) * dir : 0.0) / R / n + (n - h) * xR / n
+
+f_egIdea(bool saved, string why, int cat, string model, string led, int dir, string grade, bool dec, bool win, float geo, float r) =>
+    g = str.startswith(why, "against") ? 2 : str.startswith(why, "quality") ? 3 : str.startswith(why, "grade") ? 4 : str.startswith(why, "no HTF") ? 5 : str.startswith(why, "late") ? 6 : str.startswith(why, "trend") ? 7 : str.startswith(why, "ideas") ? 8 : str.startswith(why, "a ") or str.startswith(why, "weaker") or str.startswith(why, "same") ? 9 : 10
+    m = led == "VP-led" ? 23 : model == "FVG Retest" ? 18 : model == "IFVG Retest" ? 19 : model == "IFVG Close" ? 20 : model == "Breaker Retest" ? 21 : 22
+    egRows = array.from(saved ? 0 : 1, saved ? 31 : g, 11 + nz(cat) % 10, m, dir == 1 ? 24 : 25, nz(cat) >= 10 ? 26 : 27, grade == "A+" ? 28 : grade == "A" ? 29 : 30)
+    for egRow in egRows
+        eb = egRow * 6
+        array.set(egA, eb, array.get(egA, eb) + (dec ? 1 : 0))
+        array.set(egA, eb + 1, array.get(egA, eb + 1) + (win ? 1 : 0))
+        array.set(egA, eb + 2, array.get(egA, eb + 2) + geo)
+        array.set(egA, eb + 3, array.get(egA, eb + 3) + r)
+        array.set(egA, eb + 4, array.get(egA, eb + 4) + r * r)
+        array.set(egA, eb + 5, array.get(egA, eb + 5) + 1)
+
 // One bar of a pending / active lifecycle (plan or shadow). Returns [endState, result, activated]:
 // endState 0 = still running · 3 complete · 4 stopped · 5 expired. With the confirmation fill a pending plan fills when its zone
 // has been tapped and a bar closes back beyond it: the entry is booked at that close and the targets are picked again from it
@@ -1952,9 +2017,9 @@ f_lifeStep(Life L) =>
     result = ""
     activated = false
     if L.state == 1
-        L.touched := L.touched or (d == 1 ? low <= (confirmFill ? nz(L.zTop, L.entry) : L.entry) : high >= (confirmFill ? nz(L.zBot, L.entry) : L.entry))
+        L.touched := L.touched or (d == 1 ? loC <= (confirmFill ? nz(L.zTop, L.entry) : L.entry) : hiC >= (confirmFill ? nz(L.zBot, L.entry) : L.entry))
         ceLvl = (L.zTop + L.zBot) / 2
-        if confirmFill and ceDowngrade and not na(L.zTop) and not na(L.far) and not L.ceHit and (d == 1 ? L.entry > ceLvl + tick and low <= ceLvl : L.entry < ceLvl - tick and high >= ceLvl)
+        if confirmFill and ceDowngrade and not na(L.zTop) and not na(L.far) and not L.ceHit and (d == 1 ? L.entry > ceLvl + tick and loC <= ceLvl : L.entry < ceLvl - tick and hiC >= ceLvl)
             L.ceHit := true
             L.entry := ceLvl
             L.R := math.abs(L.entry - L.sl)
@@ -1962,11 +2027,11 @@ f_lifeStep(Life L) =>
         zoneFail = confirmFill and not na(L.far) and (d == 1 ? close < L.far : close > L.far)
         ceFail = ceDowngrade and L.ceHit and (d == 1 ? close < ceLvl : close > ceLvl)
         // a retest wick through the far edge of an FVG / IFVG zone is a full fill: no entry (④ 'Retest must not fill the whole gap')
-        fullFill = confirmFill and noFullFill and entryRefIn == "Near Edge" and not na(L.far) and not na(L.fvg) and (d == 1 ? low < L.far : high > L.far)
+        fullFill = confirmFill and noFullFill and entryRefIn == "Near Edge" and not na(L.far) and not na(L.fvg) and (d == 1 ? loC < L.far : hiC > L.far)
         if bar_index - L.bar > pendingBars
             endState := 5
             result := "Expired · no activation"
-        else if (d == 1 ? low <= L.sl : high >= L.sl)
+        else if (d == 1 ? loC <= L.sl : hiC >= L.sl)
             endState := confirmFill ? 5 : 4
             result := confirmFill ? "Expired · stop swept before entry" : "Setup Invalid · SL before activation"
         else if zoneFail or ceFail or fullFill
@@ -1991,16 +2056,16 @@ f_lifeStep(Life L) =>
         else
             L.confirmN := 0
     if L.state == 2 and endState == 0
-        if (d == 1 ? low <= L.sl : high >= L.sl)
+        if (d == 1 ? loC <= L.sl : hiC >= L.sl)
             endState := L.be ? (L.hit >= 1 ? 4 : 5) : 4
             result := L.be ? (L.hit >= 1 ? "Breakeven · stopped at entry after TP" + str.tostring(L.hit) : "Breakeven · scratch at entry") : "Setup Invalid · SL hit"
-        else if L.hit == 0 and bar_index - L.bar > planMaxBars
+        else if L.hit == 0 and bar_index - L.bar > planMaxBars and not (d == 1 ? hiC >= array.get(L.tps, 0) : loC <= array.get(L.tps, 0))
             endState := 5
             result := "Stale · timed out · exit"
         else if not activated
             k = L.hit
             while k < n
-                if (d == 1 ? high >= array.get(L.tps, k) : low <= array.get(L.tps, k))
+                if (d == 1 ? hiC >= array.get(L.tps, k) : loC <= array.get(L.tps, k))
                     L.hit := k + 1
                     k += 1
                 else
@@ -2008,7 +2073,7 @@ f_lifeStep(Life L) =>
             if L.hit >= n
                 endState := 3
                 result := "TP" + str.tostring(n) + " ✓ · Complete"
-            else if beMode != "Off" and not L.be and (L.hit >= 1 or (beMode == "After 1R or TP1" and (d == 1 ? high >= L.entry + L.R : low <= L.entry - L.R)))
+            else if beMode != "Off" and not L.be and (L.hit >= 1 or (beMode == "After 1R or TP1" and (d == 1 ? hiC >= L.entry + L.R : loC <= L.entry - L.R)))
                 L.be := true
                 L.sl := L.entry
     [endState, result, activated]
@@ -2028,7 +2093,11 @@ f_shEnd(int state, string result) =>
         sh.nWin += sh.hit >= 1 ? 1 : 0
         sh.nLoss += sh.hit == 0 and state == 4 ? 1 : 0
         sh.nExp += dec ? 0 : 1
-        sh.geoSum := nz(sh.geoSum) + (dec ? sh.R / (sh.R + math.abs(array.get(sh.tps, 0) - sh.entry)) : 0)
+        geo = dec ? sh.R / (sh.R + math.abs(array.get(sh.tps, 0) - sh.entry)) : 0.0
+        sh.geoSum := nz(sh.geoSum) + geo
+        // the rest of a shadow handed over to the next one, or timed out, leaves at this close
+        xR = (state == 5 and str.startswith(result, "Stale")) or str.contains(result, "followed until") ? (close - sh.entry) * sh.dir / sh.R : sh.be ? 0.0 : -1.0
+        f_egIdea(false, sh.why, sh.cat, sh.model, sh.led, sh.dir, sh.grade, dec, sh.hit >= 1, geo, f_realR(sh.tps, sh.hit, sh.entry, sh.R, sh.dir, xR) - costPts / sh.R)
         f_markTag(sh.bar, sh.dir, sh.grade, sh.hit, array.size(sh.tps), sh.entry, sh.R, sh.family, sh.model, sh.led, result, state, sh.why)
     sh.state := 0
 
@@ -2054,6 +2123,7 @@ f_shStart(int d, float entry, float sl, float R, array<float> tps, string grade,
     sh.be := false
     sh.fvg := f
     sh.why := why
+    sh.cat := sesB + (st.swDir == d and st.swExternal ? 10 : 0)
     sh.lastVpBar := led == "VP-led" ? st.vpBar : sh.lastVpBar
     sh.lastBrkBar := model == "Breaker Retest" ? st.brkBar : sh.lastBrkBar
     sh.lastOteBar := model == "OTE Retest" ? st.swBar : sh.lastOteBar
@@ -2081,7 +2151,12 @@ f_planEnd(int state, string result) =>
         st.nExp += dec ? 0 : 1
         st.nFull += state == 3 ? 1 : 0
         // 'base': the chance a driftless walk reaches TP1 before the stop from the booked entry (what these distances win with no edge)
-        st.geoSum += dec ? st.plR / (st.plR + math.abs(array.get(st.plTps, 0) - st.plEntry)) : 0
+        geo = dec ? st.plR / (st.plR + math.abs(array.get(st.plTps, 0) - st.plEntry)) : 0.0
+        st.geoSum += geo
+        // net R after costs: the targets bank equal shares; the rest leaves at the stop, at the entry (breakeven) or, for a timed-out
+        // plan and a runner closed for the next idea, at this close
+        xR = (state == 5 and str.startswith(result, "Stale")) or str.contains(result, "runner closed") ? (close - st.plEntry) * st.plDir / st.plR : st.plBe ? 0.0 : -1.0
+        f_egIdea(true, "", st.plCat, st.plModel, st.plLed, st.plDir, st.plGrade, dec, st.plHit >= 1, geo, f_realR(st.plTps, st.plHit, st.plEntry, st.plR, st.plDir, xR) - costPts / st.plR)
         if st.plHit == 0 and state == 4
             st.nLoss += 1
             st.coolDir := st.plDir
@@ -2098,7 +2173,7 @@ f_planEnd(int state, string result) =>
         f_vpReset()
     if st.plLed != "VP-led"
         st.holdCount := 0
-        st.holdExt := st.vpDir == 1 ? low : high
+        st.holdExt := st.vpDir == 1 ? loC : hiC
     if (state == 5 or state == 6) and not na(st.plFvg) and result != "Expired · stop swept before entry" and result != "Expired · full fill before entry"
         st.plFvg.used := false
 
@@ -2143,7 +2218,7 @@ if confirmed
             // idea is stale (plan and shadow alike). A resting limit the bar traded through is filled first, its outcome is not skipped
             deeper = nz(st.rebaseBar, -1) == bar_index and (L.dir == st.swDir or (st.swDir == 0 and (L.dir == 1 ? close < st.swLevel : close > st.swLevel)))
             flip = st.swDir == -L.dir and st.reactOK
-            stale = L.state == 1 and (deeper or flip or (k == 0 and st.plModel == "OTE Retest" and not na(st.plLegExt) and st.plLegExt != st.legExt)) and (confirmFill or (L.dir == 1 ? low > L.entry : high < L.entry))
+            stale = L.state == 1 and (deeper or flip or (k == 0 and st.plModel == "OTE Retest" and not na(st.plLegExt) and st.plLegExt != st.legExt)) and (confirmFill or (L.dir == 1 ? loC > L.entry : hiC < L.entry))
             es = 0
             res = ""
             act = false
@@ -2341,12 +2416,12 @@ f_pct(float a, float n) =>
     n > 0 ? str.tostring(math.round(100.0 * a / n)) + "%" : "–"
 
 // The plan on the chart: a pending plan is a dotted outline of its zone; an active plan is the entry line with a risk box
-// (entry ↔ stop) and a reward box (entry ↔ TP1), TP2 / TP3 dotted. Every label comes from the right-edge registry.
+// (entry ↔ stop) and a reward box (entry ↔ TP1), every target dotted. Every label comes from the right-edge registry.
 f_planDraw() =>
     f_planClear()
     if usePlanDraw
         c = st.plDir == 1 ? bullCol : bearCol
-        grey = color.new(chart.fg_color, 45)
+        grey = color.new(chart.fg_color, 25)
         x1 = f_x(st.plBar)
         x2 = bar_index + 5
         if st.plState == 1
@@ -2359,9 +2434,8 @@ f_planDraw() =>
                 tp1 = array.get(st.plTps, 0)
                 st.bxRisk := box.new(x1, math.max(st.plEntry, st.plSl), x2, math.min(st.plEntry, st.plSl), bgcolor = color.new(bearCol, 85), border_color = color.new(bearCol, 100))
                 st.bxReward := box.new(x1, math.max(st.plEntry, tp1), x2, math.min(st.plEntry, tp1), bgcolor = color.new(bullCol, 88), border_color = color.new(bullCol, 100))
-            for [i, tp] in st.plTps
-                if i > 0 or showPlan == "Lines"
-                    array.push(st.lnTps, line.new(x1, tp, x2, tp, color = grey, style = line.style_dotted))
+            for tp in st.plTps
+                array.push(st.lnTps, line.new(x1, tp, x2, tp, color = grey, style = line.style_dotted))
     // plain final statement: the if / else above has branches of different types (box vs. loop), which Pine would otherwise try to unify (CE10235)
     usePlanDraw
 
@@ -2369,10 +2443,10 @@ f_planDraw() =>
 f_planLabels() =>
     if usePlanDraw and (st.plState == 1 or st.plState == 2 or (st.plState == 3 and bar_index - st.plEndBar <= resultBars))
         c = st.plDir == 1 ? bullCol : bearCol
-        grey = color.new(chart.fg_color, 45)
+        grey = color.new(chart.fg_color, 25)
         f_edgePush(st.plEntry, (st.plState == 1 ? "PENDING " : "") + st.plGrade + (st.plDir == 1 ? " LONG · " : " SHORT · ") + st.plModel, c, 1)
         if st.plState != 1
-            f_edgePush(st.plSl, st.plBe ? "BE" : "SL", color.new(chart.fg_color, 35), 1)
+            f_edgePush(st.plSl, st.plBe ? "BE" : "SL", color.new(chart.fg_color, 15), 1)
             for [i, tp] in st.plTps
                 f_edgePush(tp, "TP" + str.tostring(i + 1) + (i < st.plHit ? " ✓" : "") + " " + str.tostring(math.abs(tp - st.plEntry) / st.plR, "#.#") + "R", grey, 1)
 
@@ -2512,7 +2586,7 @@ if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
                 "ATR Stop"            => float(na)
                 => farEdge
             if (model != "IFVG Close" or ifvgPend) and not na(structStop)
-                structStop := d == 1 ? math.min(structStop, low) : math.max(structStop, high)
+                structStop := d == 1 ? math.min(structStop, loC) : math.max(structStop, hiC)
             family := model != "FVG Retest" or st.vpDir != d ? "Liquidity Inversion" : st.vpKind == "Rotation" ? "Value Rotation" : "Value Continuation"
     // VP-led models (Value Rotation)
     if model == "" and st.vpModel != "" and st.vpModelBar == bar_index and st.vpDir == d
@@ -2600,7 +2674,7 @@ if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
         // a tap of the zone on the arming bar counts (the fill is booked at a later close) when that candle opened on the trade side of the
         // zone and wicked into it. The candle that completes a gap has its low / high ON the gap's edge by construction, and a candle that
         // came through the zone (the break of a breaker, the inversion of an IFVG, a close out of a gap it opened inside) is not a retest
-        tapNow = confirmFill and not liveNow and model != "IFVG Close" and (d == 1 ? open >= nz(zTop, entry) and low < nz(zTop, entry) : open <= nz(zBot, entry) and high > nz(zBot, entry))
+        tapNow = confirmFill and not liveNow and model != "IFVG Close" and (d == 1 ? open >= nz(zTop, entry) and loC < nz(zTop, entry) : open <= nz(zBot, entry) and hiC > nz(zBot, entry))
         // the same unfilled plan armed again is not a new idea: no second alert (a resting limit was announced as cancelled, so there it is one)
         sameZone = st.plState == 5 and str.startswith(st.lastResult, "Expired") and st.plDir == d and (st.plModel == model or (st.plModel == "IFVG Close" and model == "IFVG Retest")) and nz(st.plZTop, st.plEntry) == nz(zTop, entry)
         rearm = confirmFill and not liveNow and sameZone
@@ -2652,6 +2726,7 @@ if confirmed and st.swDir != 2 and (dirNow == 1 or dirNow == -1)
             st.plTps := tps
             st.plHit := 0
             st.plBar := bar_index
+            st.plCat := sesB + (st.swDir == d and st.swExternal ? 10 : 0)
             st.ideaCount += 1
             st.plGrade := gradeNow
             st.plScore := scoreNow
@@ -2681,18 +2756,21 @@ trigShown = st.plDir == 1 ? math.floor(trig / tick + 0.000001) * tick : math.cei
 if drawPlanNow
     f_planDraw()
 
-if confirmed and (st.plState == 1 or st.plState == 2)
+// right-edge tag column: past the developing histogram when it is drawn on the right. Level and plan lines run up to their tags.
+labelX := useHist and not na(dev) and vpPlace == "Right" ? f_histW(dev.kind) + 7 : 6
+xLbl = bar_index + labelX - 1
+if (confirmed or barstate.islast) and (st.plState == 1 or st.plState == 2)
     x2 = bar_index + 5
     if not na(st.lnEntry)
-        line.set_x2(st.lnEntry, x2)
-        line.set_x2(st.lnSl, x2)
+        line.set_x2(st.lnEntry, xLbl)
+        line.set_x2(st.lnSl, xLbl)
         for ln in st.lnTps
-            line.set_x2(ln, x2)
+            line.set_x2(ln, xLbl)
     if not na(st.bxRisk)
         box.set_right(st.bxRisk, x2)
         box.set_right(st.bxReward, x2)
     if not na(st.bxZone)
-        box.set_right(st.bxZone, x2)
+        box.set_right(st.bxZone, xLbl)
 
 // ───────────────────────────── Drawing: VP levels, histograms, HTF placement ─────────────────────────────
 var array<line>  vpLines  = array.new<line>()
@@ -2711,17 +2789,17 @@ f_drawVpLevels() =>
         x1 = f_x(bar_index - 50)
         if not na(dev)
             x1 := f_x(math.max(dev.startBar, bar_index - levelLookback))
-        x2 = bar_index + 5
+        x2 = xLbl
         for role in vpRoles
             if f_roleShown(role) and not (isFocus and role != "DEV")
                 for lvl in vpLvls
                     L = f_levelVal(role, lvl, true)
                     if not na(L) and math.abs(L - close) <= 8 * atr and (f_roleDrawn(role) or (st.vpDir != 0 and role == st.vpRole and lvl == st.vpLevel))
                         isPoc = lvl == "POC"
-                        c = role == "DEV" ? (isPoc ? color.new(chart.fg_color, 20) : color.new(levelCol, aLive)) : color.new(isPoc ? pocCol : levelCol, aUntaken)
+                        c = role == "DEV" ? (isPoc ? color.new(chart.fg_color, 10) : color.new(lvlCol, aLive)) : color.new(isPoc ? pocCol : lvlCol, aUntaken)
                         array.push(vpLines, line.new(x1, L, x2, L, color = c, style = f_roleStyle(role), width = role == "DEV" and isPoc ? 2 : 1))
                         if useVpLabels and (role == "DEV" or math.abs(L - close) <= 1.5 * atr)
-                            f_edgePush(L, role + " " + lvl + (role == "DEV" and not devEligible ? " *" : "") + (vpPrices ? " " + f_price(L) : ""), c, role == "DEV" ? 4 : 6)
+                            f_edgePush(L, role + " " + lvl + (role == "DEV" and not devEligible ? " *" : "") + (vpPrices ? " " + f_price(L) : ""), color.new(isPoc ? (role == "DEV" ? chart.fg_color : pocCol) : lvlCol, role == "DEV" ? 10 : 30), role == "DEV" ? 4 : 6)
 
 f_placeRight(array<Fvg> arr) =>
     for f in arr
@@ -2759,7 +2837,7 @@ f_gapVis(array<Fvg> arr, array<Fvg> higher, bool on, bool ltf, float nearMult) =
     for f in arr
         if f.state != 2
             band = atr * nearMult
-            near = low <= f.top + band and high >= f.bottom - band
+            near = loC <= f.top + band and hiC >= f.bottom - band
             covered = f.state == 0 and on and f_coveredBy(f, higher)
             planGap = plLive and f_isPlanGap(f)
             inIdea = dirNow != 0 and ((f.state == 0 and f.dir == dirNow and f.barIdx >= ctxBar) or (f.state == 1 and f.dir == -dirNow and swLive and f.invBar >= st.swBar))
@@ -2830,33 +2908,31 @@ if heavyDraw
         o62h = st.swDir == 1 ? st.legExt - 0.62 * legH : st.legExt + 0.79 * legH
         o79h = st.swDir == 1 ? st.legExt - 0.79 * legH : st.legExt + 0.62 * legH
         oteBox := box.new(f_x(st.swBar), o62h, bar_index + 5, o79h, border_color = color.new(oteC, 50), border_width = 1, border_style = line.style_dotted, bgcolor = color.new(oteC, 100), text = "OTE", text_size = lblSz, text_color = color.new(oteC, 30), text_halign = text.align_left, text_valign = text.align_center)
-    labelX := 6
     if useHist and not na(dev)
         hw = f_histW(dev.kind)
         px1 = vpPlace == "Left" ? f_x(dev.startBar) : bar_index + 6
         px2 = vpPlace == "Left" ? math.max(f_x(dev.startBar) + 1, math.min(f_x(dev.startBar) + hw, bar_index)) : bar_index + 6 + hw
-        labelX := vpPlace == "Left" ? 6 : hw + 7
         f_drawProfile(dev, px1, px2, false)
     for s in sessions
-        sc = sesIndivCol ? s.col : levelCol
+        sc = sesIndivCol ? s.col : lvlCol
         farS = isFocus and math.abs(s.hi - close) > 3 * atr
         farL = isFocus and math.abs(s.lo - close) > 3 * atr
         if not s.hiTaken and not na(s.hiLn)
-            line.set_x2(s.hiLn, bar_index + 5)
+            line.set_x2(s.hiLn, xLbl)
             line.set_color(s.hiLn, color.new(sc, farS ? 100 : aUntaken))
         if not s.loTaken and not na(s.loLn)
-            line.set_x2(s.loLn, bar_index + 5)
+            line.set_x2(s.loLn, xLbl)
             line.set_color(s.loLn, color.new(sc, farL ? 100 : aUntaken))
         if s.active
             if not na(s.dHiLn)
-                line.set_x2(s.dHiLn, bar_index + 5)
+                line.set_x2(s.dHiLn, xLbl)
             if not na(s.dLoLn)
-                line.set_x2(s.dLoLn, bar_index + 5)
+                line.set_x2(s.dLoLn, xLbl)
         if useSesLabels and s.show and s.done
             if not s.hiTaken and not farS
-                f_edgePush(s.hi, s.isPd ? "PDH" : s.abbr + " H", color.new(sc, aUntaken), s.isPd ? 5 : 3)
+                f_edgePush(s.hi, s.isPd ? "PDH" : s.abbr + " H", color.new(sesIndivCol ? s.col : lvlCol, sesIndivCol ? 0 : 20), s.isPd ? 5 : 3)
             if not s.loTaken and not farL
-                f_edgePush(s.lo, s.isPd ? "PDL" : s.abbr + " L", color.new(sc, aUntaken), s.isPd ? 5 : 3)
+                f_edgePush(s.lo, s.isPd ? "PDL" : s.abbr + " L", color.new(sesIndivCol ? s.col : lvlCol, sesIndivCol ? 0 : 20), s.isPd ? 5 : 3)
     for k = 0 to 6
         if useHtf and isLtf and htfPlace == "Right Side" and k > 0
             f_placeRight(f_slotArr(k))
@@ -2878,17 +2954,17 @@ if heavyDraw
         for p in pivs
             if p.eq and p.eqN >= 2 and array.size(eqLines) < 6 and array.indexof(eqDrawn, p.eqLvl) < 0 and math.abs(p.eqLvl - close) <= 6 * atr
                 array.push(eqDrawn, p.eqLvl)
-                array.push(eqLines, line.new(f_x(p.bar), p.eqLvl, bar_index + 5, p.eqLvl, color = color.new(levelCol, 45), style = line.style_dotted))
-                f_edgePush(p.eqLvl, p.isHigh ? "EQH" : "EQL", color.new(levelCol, 45), 3)
+                array.push(eqLines, line.new(f_x(p.bar), p.eqLvl, xLbl, p.eqLvl, color = color.new(lvlCol, aUntaken), style = line.style_dotted))
+                f_edgePush(p.eqLvl, p.isHigh ? "EQH" : "EQL", color.new(lvlCol, 30), 3)
     if (st.swDir == 1 or st.swDir == -1) and not st.mssOK and not na(st.cisdLvl)
         cc = st.swDir == 1 ? bullCol : bearCol
-        cisdLn := line.new(f_x(st.cisdBar), st.cisdLvl, bar_index + 5, st.cisdLvl, color = color.new(cc, 40), style = line.style_dotted)
-        f_edgePush(st.cisdLvl, "CISD", color.new(cc, 40), 2)
+        cisdLn := line.new(f_x(st.cisdBar), st.cisdLvl, xLbl, st.cisdLvl, color = color.new(cc, 25), style = line.style_dotted)
+        f_edgePush(st.cisdLvl, "CISD", color.new(cc, 10), 2)
     // the last complete setup the gates refused, drawn where the original would show its live idea: dotted entry and stop, tab '<grade> · <model> · not saved'
     if usePlanDraw and not isLean and st.pvGrade != "" and st.pvBlock != "" and not st.pvSlot and st.pvDir == dirNow and bar_index - st.pvBar <= resultBars and st.plState != 1 and st.plState != 2
         pc = color.new(st.pvDir == 1 ? bullCol : bearCol, 50)
-        pvLn := line.new(f_x(st.pvBar), st.pvEntry, bar_index + 5, st.pvEntry, color = pc, style = line.style_dotted)
-        pvSlLn := line.new(f_x(st.pvBar), st.pvSl, bar_index + 5, st.pvSl, color = color.new(chart.fg_color, 70), style = line.style_dotted)
+        pvLn := line.new(f_x(st.pvBar), st.pvEntry, xLbl, st.pvEntry, color = pc, style = line.style_dotted)
+        pvSlLn := line.new(f_x(st.pvBar), st.pvSl, xLbl, st.pvSl, color = color.new(chart.fg_color, 60), style = line.style_dotted)
         f_edgePush(st.pvEntry, st.pvGrade + " · " + st.pvModel + " · not saved", pc, 2)
     f_planLabels()
     f_edgeFlush()
@@ -2921,6 +2997,7 @@ sweepLive   = st.swDir == 1 or st.swDir == -1
 
 // ───────────────────────────── Tables ─────────────────────────────
 var table cl  = table.new(clPos, 2, 28, bgcolor = color.new(chart.bg_color, 10), border_width = 0, frame_color = color.new(chart.fg_color, 80), frame_width = 1)
+var table egT = table.new(f_pos(edgePosIn), 6, 32, bgcolor = color.new(chart.bg_color, 10), border_width = 0, frame_color = color.new(chart.fg_color, 80), frame_width = 1)
 
 txtCol  = chart.fg_color
 dimCol  = color.new(chart.fg_color, 45)
@@ -2966,8 +3043,8 @@ if barstate.islast
         macroBg  = macroOn ? color.new(okCol, 85) : color.new(color.white, 100)
         decided = st.nWin + st.nLoss
         shDecided = sh.nWin + sh.nLoss
-        shadowTxt = "Filtered · " + str.tostring(sh.nPlans) + " · win " + f_pct(sh.nWin, shDecided) + " · base " + f_pct(nz(sh.geoSum), shDecided) + " · stops " + str.tostring(sh.nLoss) + " · flat " + str.tostring(sh.nExp)
-        statsTxt = (shadowMode != "Off" ? "Saved · " : "") + str.tostring(st.nPlans) + " ideas · win " + f_pct(st.nWin, decided) + " (TP1) · base " + f_pct(st.geoSum, decided) + " · full " + f_pct(st.nFull, decided) + " · stops " + str.tostring(st.nLoss) + " · flat " + str.tostring(st.nExp)
+        shadowTxt = "Filtered · " + str.tostring(sh.nPlans) + " · win " + f_pct(sh.nWin, shDecided) + " · base " + f_pct(nz(sh.geoSum), shDecided) + (array.get(egA, 11) > 0 ? " · net " + (array.get(egA, 9) >= 0 ? "+" : "") + str.tostring(array.get(egA, 9) / array.get(egA, 11), "#.##") + "R" : "") + " · stops " + str.tostring(sh.nLoss) + " · flat " + str.tostring(sh.nExp)
+        statsTxt = (shadowMode != "Off" ? "Saved · " : "") + str.tostring(st.nPlans) + " ideas · win " + f_pct(st.nWin, decided) + " (TP1) · base " + f_pct(st.geoSum, decided) + (array.get(egA, 5) > 0 ? " · net " + (array.get(egA, 3) >= 0 ? "+" : "") + str.tostring(array.get(egA, 3) / array.get(egA, 5), "#.##") + "R" : "") + " · full " + f_pct(st.nFull, decided) + " · stops " + str.tostring(st.nLoss) + " · flat " + str.tostring(st.nExp)
         // Decision aid: PENDING (what fills the plan) · GO (filled: enter) · LIVE (manage) · END (result) · NO (a complete setup was refused, with the gate) · WAIT (what is still missing)
         side = st.plDir == 1 ? "LONG" : "SHORT"
         livTxt = (bar_index - st.plBar <= 2 and st.plHit == 0 ? "GO · " : "LIVE · ") + side + " at " + f_price(st.plEntry) + " · SL " + f_price(st.plSl) + (st.plBe ? " BE" : "") + (st.plHit < array.size(st.plTps) ? " · next TP" + str.tostring(st.plHit + 1) + " " + f_price(array.get(st.plTps, st.plHit)) : "")
@@ -3031,6 +3108,29 @@ if barstate.islast
         if macroRow > 0
             table.cell_set_bgcolor(cl, 0, macroRow, macroBg)
             table.cell_set_bgcolor(cl, 1, macroRow, macroBg)
+    // Edge report: a header row, then every row with a filled idea. Edge = win − base in % points; a cell turns green / red only when
+    // it lies beyond two standard errors, the range luck alone gives with that many ideas, and its row holds 5 ideas or more
+    if useEdge
+        table.clear(egT, 0, 0, 5, 31)
+        er = 0
+        for i = -1 to 30
+            eb = math.max(i, 0) * 6
+            nD = array.get(egA, eb)
+            nF = array.get(egA, eb + 5)
+            if i < 0 or nF > 0
+                ew = array.get(egA, eb + 1) / math.max(nD, 1)
+                eg = array.get(egA, eb + 2) / math.max(nD, 1)
+                se = math.sqrt(math.max(eg * (1 - eg), 0.01) / math.max(nD, 1))
+                mR = array.get(egA, eb + 3) / math.max(nF, 1)
+                seR = math.sqrt(math.max((array.get(egA, eb + 4) - nF * mR * mR) / math.max(nF - 1, 1), 1.0) / math.max(nF, 1))
+                tc = i < 0 ? txtCol : dimCol
+                table.cell(egT, 0, er, i < 0 ? "Edge report · saved + filtered" : array.get(egN, i), text_color = tc, bgcolor = i < 0 ? headBg : color.new(color.white, 100), text_size = panelSize, text_halign = text.align_left, tooltip = i < 0 ? "Every followed idea, split by what refused it, time of day at the signal, model, side, sweep and grade" : "")
+                table.cell(egT, 1, er, i < 0 ? "n" : str.tostring(nF, "#"), text_color = tc, bgcolor = i < 0 ? headBg : color.new(color.white, 100), text_size = panelSize, tooltip = i < 0 ? "Filled ideas (decided + flat)" : "")
+                table.cell(egT, 2, er, i < 0 ? "win" : f_pct(array.get(egA, eb + 1), nD), text_color = tc, bgcolor = i < 0 ? headBg : color.new(color.white, 100), text_size = panelSize, tooltip = i < 0 ? "TP1 before the stop, of the decided ideas" : "")
+                table.cell(egT, 3, er, i < 0 ? "base" : f_pct(array.get(egA, eb + 2), nD), text_color = tc, bgcolor = i < 0 ? headBg : color.new(color.white, 100), text_size = panelSize, tooltip = i < 0 ? "The win rate random prices give with the same stop and TP1 distances" : "")
+                table.cell(egT, 4, er, i < 0 ? "edge" : nD > 0 ? (ew >= eg ? "+" : "") + str.tostring(math.round(100 * (ew - eg))) : "–", text_color = i < 0 ? txtCol : nD >= 5 and ew - eg > 2 * se ? okCol : nD >= 5 and ew - eg < -2 * se ? bearCol : dimCol, bgcolor = i < 0 ? headBg : color.new(color.white, 100), text_size = panelSize, tooltip = i < 0 ? "win − base in % points: what the setups add over chance" : "Luck alone moves this by about ±" + str.tostring(math.round(200 * se)) + " points over " + str.tostring(nD, "#") + " decided ideas")
+                table.cell(egT, 5, er, i < 0 ? "net R" : (mR >= 0 ? "+" : "") + str.tostring(mR, "#.##"), text_color = i < 0 ? txtCol : nF >= 5 and mR > 2 * seR ? okCol : nF >= 5 and mR < -2 * seR ? bearCol : dimCol, bgcolor = i < 0 ? headBg : color.new(color.white, 100), text_size = panelSize, tooltip = i < 0 ? "Average result per filled idea in R (risk to the stop) after costs of " + str.tostring(costPts) + " points" : "Luck alone moves this by about ±" + str.tostring(2 * seR, "#.##") + "R")
+                er += 1
 
 // ───────────────────────────── Alerts ─────────────────────────────
 // one alert() stream for the whole plan: NEW IDEA (armed) · ENTRY (filled at this close) · TPn ✓ · CLOSED
