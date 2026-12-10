@@ -960,6 +960,17 @@ def _clean_summary(raw: dict | None) -> dict | None:
 
 # --------------------------------------------------------------------------- 5. saving
 
+def _transcript_part(transcript: dict, segments: list[dict], duration: float | None) -> dict:
+    """What's said, as in a transcript result of the Transcripts tab: the timed lines, the clean text, its numbers
+    (words, words a minute) and its paragraphs with their times (only when there are timed lines)."""
+    text = captions.to_plain_text(segments)
+    part = {"source": transcript["source"], "language": transcript.get("language"), "segments": segments,
+            "text": text, "stats": captions.text_stats(text, duration)}
+    if segments:
+        part["paragraphs"] = captions.to_paragraphs(segments)
+    return part
+
+
 def _output_dir(title: str, ident: str | None) -> Path:
     base = settings.download_dir() / OUTPUT_FOLDER
     stem = uploads.safe_name(title or "Video", "Video")
@@ -1361,8 +1372,7 @@ def run(job) -> dict:
             "sounds": sound_cues,
             "on_screen_text": text_track,  # read by OCR: [{start, end, text}], or None when it wasn't read
             "moments": moments,
-            "transcript": ({"source": transcript["source"], "language": transcript.get("language"),
-                            "segments": segments} if transcript else None),
+            "transcript": _transcript_part(transcript, segments, duration) if transcript else None,
             "speech_status": speech_status,  # captions | transcribed | none_found | no_audio | failed
             "usage": ({**usage, "cost_usd": round(cost, 4) if cost is not None else None} if usage else None),
             "notes": notes,

@@ -185,28 +185,49 @@ def _ends_sentence(text: str) -> bool:
     return text.rstrip().endswith((".", "!", "?", "…", '."', '!"', '?"', ".”", "!”", "?”"))
 
 
-def to_plain_text(segments: list[Segment]) -> str:
-    """Join caption pieces into readable paragraphs (new paragraph on long pauses or every ~120 words)."""
-    paragraphs: list[str] = []
-    current: list[str] = []
+def _paragraph_groups(segments: list[Segment]) -> list[list[Segment]]:
+    """The caption pieces of each paragraph: a new paragraph on long pauses or every ~120 words."""
+    groups: list[list[Segment]] = []
+    current: list[Segment] = []
     length = 0
     prev_end = None
     for seg in segments:
         gap = (seg["start"] - prev_end) if prev_end is not None else 0
         if current and (
-            (gap >= 2.5 and _ends_sentence(current[-1]))
+            (gap >= 2.5 and _ends_sentence(current[-1]["text"]))
             or gap >= 6
-            or (length >= 550 and _ends_sentence(current[-1]))
+            or (length >= 550 and _ends_sentence(current[-1]["text"]))
             or length >= 1100
         ):
-            paragraphs.append(" ".join(current))
+            groups.append(current)
             current, length = [], 0
-        current.append(seg["text"])
+        current.append(seg)
         length += len(seg["text"]) + 1
         prev_end = seg["end"]
     if current:
-        paragraphs.append(" ".join(current))
-    return "\n\n".join(re.sub(r"\s+([,.!?;:])", r"\1", re.sub(r"\s+", " ", p)).strip() for p in paragraphs)
+        groups.append(current)
+    return groups
+
+
+def _paragraph_text(group: list[Segment]) -> str:
+    return re.sub(r"\s+([,.!?;:])", r"\1", re.sub(r"\s+", " ", " ".join(seg["text"] for seg in group))).strip()
+
+
+def to_paragraphs(segments: list[Segment]) -> list[dict]:
+    """The readable paragraphs of to_plain_text, each with the time it starts and ends: [{start, end, text}]."""
+    out = []
+    for group in _paragraph_groups(segments):
+        text = _paragraph_text(group)
+        if text:  # caption pieces that are only spaces (never after clean_segments)
+            out.append({"start": round(float(group[0]["start"]), 3),
+                        "end": round(max(float(seg["end"]) for seg in group), 3), "text": text})
+    return out
+
+
+def to_plain_text(segments: list[Segment]) -> str:
+    """Join caption pieces into readable paragraphs (new paragraph on long pauses or every ~120 words): the texts of
+    to_paragraphs, one blank line between them."""
+    return "\n\n".join(_paragraph_text(group) for group in _paragraph_groups(segments))
 
 
 def count_words(text: str) -> int:

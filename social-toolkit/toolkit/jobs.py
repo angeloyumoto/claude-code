@@ -40,6 +40,8 @@ class Job:
         self.created = time.time()
         self.finished: float | None = None
         self._cancel = threading.Event()
+        self._finishing = False  # finish_now() was called: Cancel is too late
+        self._lock = threading.Lock()
 
     def update(self, progress: float | None = ..., stage: str | None = None) -> None:
         if progress is not ...:
@@ -48,7 +50,10 @@ class Job:
             self.stage = stage
 
     def cancel(self) -> None:
-        self._cancel.set()
+        with self._lock:
+            if self._finishing:  # only the last quick step is left (finish_now): too late to cancel
+                return
+            self._cancel.set()
         if self.status == "queued":  # not started yet: show it as cancelled now, not when a worker frees up
             self.status, self.stage, self.finished = "cancelled", "Cancelled", time.time()
 
@@ -59,6 +64,14 @@ class Job:
     def check_cancel(self) -> None:
         if self._cancel.is_set():
             raise JobCancelled()
+
+    def finish_now(self) -> None:
+        """The work is done and only a last quick step is left (a transcript's copy being saved): Cancel pressed from
+        now on changes nothing, so a job shown as cancelled never leaves files behind. Raises JobCancelled when
+        Cancel was pressed before."""
+        with self._lock:
+            self.check_cancel()
+            self._finishing = True
 
     def to_dict(self) -> dict:
         return {

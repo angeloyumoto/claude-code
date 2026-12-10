@@ -40,6 +40,7 @@ from pydantic import Field  # noqa: E402
 import toolkit  # noqa: E402
 from toolkit import __version__  # noqa: E402
 from toolkit.applog import hide_keys  # noqa: E402
+from toolkit.errors import NOT_SAVED_MARK  # noqa: E402
 from toolkit.platforms import split_urls  # noqa: E402
 
 APP_NAME = "Social Toolkit"
@@ -452,6 +453,14 @@ def _keep(result: dict, keys: tuple[str, ...]) -> dict:
 
 def _transcript_done(result: dict) -> tuple[dict, str]:
     info = _keep(result, ("title", "author", "platform_name", "url", "language", "source", "views", "notes"))
+    # A note that the copy in the Transcripts folder couldn't be saved is for the page (it says to press .txt there):
+    # Claude isn't told about that folder at all
+    if isinstance(info.get("notes"), list):
+        notes = [n for n in info["notes"] if not (isinstance(n, str) and NOT_SAVED_MARK in n)]
+        if notes:
+            info["notes"] = notes
+        else:
+            del info["notes"]
     if _clock(result.get("duration")):
         info["length"] = _clock(result.get("duration"))
     return info, _transcript_text(result)

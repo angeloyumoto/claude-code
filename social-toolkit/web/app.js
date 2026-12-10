@@ -270,15 +270,103 @@
 
   const cancelJob = id => api.post(`/api/jobs/${id}/cancel`).catch(err => toast(err.message));
 
+  /* The results the page brings back when it's opened again (a reload, or a new tab: starting the app again opens
+     one): [{ id, kind, options, url, facts, saved, run }], in localStorage, which every tab of the app shares. Each
+     change reads the list as it is at that moment and writes it back at once, so two open tabs don't undo each other's
+     changes.
+     facts: what Analytics knew about a transcript's post (see factsLine), so a reload keeps it.
+     saved, run: a finished transcript or description, which the app saved (Earlier transcripts and descriptions), and
+     which start of the app made it (STATUS.run_id): see restore. */
   const STORE = 'social-toolkit-jobs';
-  const remembered = () => { try { return JSON.parse(sessionStorage.getItem(STORE) || '[]'); } catch { return []; } };
-  // facts: what Analytics knew about a transcript's post (see factsLine), so a reload keeps it.
-  function remember(id, kind, options, url, facts = null) {
-    const list = remembered().filter(x => kind !== 'analytics' || x.kind !== 'analytics');
-    list.push(facts ? { id, kind, options, url, facts } : { id, kind, options, url });
-    sessionStorage.setItem(STORE, JSON.stringify(list.slice(-80)));
+  const MAX_REMEMBERED = 200; // the app keeps its last 300 jobs, and says how 200 are doing in one answer
+  function readStore(store) {
+    try {
+      const list = JSON.parse(store.getItem(STORE) || '[]');
+      return Array.isArray(list) ? list.filter(x => x && typeof x.id === 'string') : [];
+    } catch { return []; }
   }
-  const forget = id => sessionStorage.setItem(STORE, JSON.stringify(remembered().filter(x => x.id !== id)));
+  const remembered = () => readStore(localStorage);
+  function keepList(list) {
+    try { localStorage.setItem(STORE, JSON.stringify(list.slice(-MAX_REMEMBERED))); } catch { /* full, or turned off */ }
+  }
+  /* Two tabs that change the list within a few milliseconds of each other (a browser opening both again at once) each
+     read it before the other's change reached them, and the second write would undo the first. So a tab keeps its own
+     changes for a few seconds, and when another tab writes the list meanwhile without one of them, it makes it again.
+     Once another tab's write has it, that tab has seen it: what it writes later is meant (a card it removed stays
+     removed). Two tabs that keep disagreeing about one result stop after a few tries. */
+  const CHANGES_KEPT_MS = 5000;
+  const myChanges = new Map(); // id -> { item: what the list holds for it (null: nothing), add, until, tries }
+  // add: the item goes back in the list when it's missing (else only its saved mark is put back)
+  function keepChanges(changes, add = true) {
+    const until = Date.now() + CHANGES_KEPT_MS;
+    for (const [id, item] of changes) myChanges.set(id, { item, add, until, tries: 0 });
+  }
+  function redoChanges() {
+    const now = Date.now();
+    const list = remembered();
+    let redone = false;
+    for (const [id, c] of myChanges) {
+      const at = list.findIndex(x => x.id === id);
+      const has = !c.item ? at < 0 : at >= 0 && (!c.item.saved || !!list[at].saved);
+      // seen by the tab that wrote, too late or tried enough; a saved mark on a result that's gone; one analysis at
+      // a time (the one there stays)
+      if (has || c.until < now || c.tries >= 3 || (c.item && at < 0 && (!c.add
+        || (c.item.kind === 'analytics' && list.some(x => x.kind === 'analytics'))))) {
+        myChanges.delete(id);
+        continue;
+      }
+      c.tries++;
+      redone = true;
+      if (!c.item) list.splice(at, 1);
+      else if (at >= 0) list[at] = { ...list[at], saved: true, run: c.item.run };
+      else list.push(c.item);
+    }
+    if (redone) keepList(list);
+  }
+  // Another tab wrote the list (or cleared what the site keeps)
+  function storageChanged(e) {
+    if ((e.key === STORE || e.key === null) && (!e.storageArea || e.storageArea === localStorage)) redoChanges();
+  }
+  window.addEventListener('storage', storageChanged);
+  // instead: the id of a result this one replaces where it stands (Redo with AI), so a reload keeps the order
+  function remember(id, kind, options, url, facts = null, instead = null) {
+    const item = facts ? { id, kind, options, url, facts } : { id, kind, options, url };
+    const before = remembered();
+    const list = before.filter(x => x.id !== id && (kind !== 'analytics' || x.kind !== 'analytics'));
+    const at = instead ? list.findIndex(x => x.id === instead) : -1;
+    if (at >= 0) list.splice(at, 1, item);
+    else list.push(item);
+    keepList(list);
+    const kept = new Set(list.map(x => x.id));
+    keepChanges([[id, item], ...before.filter(x => !kept.has(x.id)).map(x => [x.id, null])]);
+  }
+  function forget(id) {
+    keepList(remembered().filter(x => x.id !== id));
+    keepChanges([[id, null]]);
+  }
+  // A finished transcript or description, which the app saved: if it's gone the next time the page is opened, the
+  // note says where to find it (restore)
+  function markSaved(id) {
+    const list = remembered();
+    const at = list.findIndex(x => x.id === id);
+    if (at < 0 || list[at].saved) return;
+    list[at] = { ...list[at], saved: true, run: (STATUS && STATUS.run_id) || null };
+    keepList(list);
+    keepChanges([[id, list[at]]], false);
+  }
+  // The version before kept the list in each tab's sessionStorage: a page open while the app was updated moves its
+  // list over once, so it loses nothing.
+  (function moveOldList() {
+    let old;
+    try { old = readStore(sessionStorage); sessionStorage.removeItem(STORE); } catch { return; }
+    if (!old.length) return;
+    const list = remembered();
+    const ids = new Set(list.map(x => x.id));
+    const analysis = list.some(x => x.kind === 'analytics'); // one analysis at a time
+    const moved = old.filter(x => !ids.has(x.id) && !(analysis && x.kind === 'analytics'));
+    keepList([...list, ...moved]);
+    keepChanges(moved.map(x => [x.id, x]));
+  })();
 
   function updateProgress(container, job, onCancel) {
     let p = container.querySelector(':scope > .progress');
@@ -506,6 +594,7 @@
     if (name === 'analytics' && lastAnalytics) {
       requestAnimationFrame(() => { redrawChart(); $$('#a-results .table-wrap').forEach(tableEdge); drawNexlevNumbers(); });
     }
+    drawSelection(); // words selected in the tab that was shown: the pill goes with it
     return name === 'settings' ? loadSettings(keyFor) : Promise.resolve();
   }
   $$('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -743,13 +832,16 @@
     }
   });
 
-  function addTranscriptCard(job, options, atEnd = false, facts = null) {
+  /* saved: for a transcript opened from Earlier transcripts, { from: its JSON's link, at: when it was saved }; it has
+     no job in the app (and nothing to remember). */
+  function addTranscriptCard(job, options, atEnd = false, facts = null, saved = null) {
     const card = h('article', { class: 'card result' });
-    const entry = { card, job, options, facts, showTs: false, result: null };
+    const entry = { card, job, options, facts, saved, times: savedTimes(), expanded: false, result: null };
     tCards.set(job.id, entry);
     atEnd ? $('#t-results').append(card) : $('#t-results').prepend(card);
     $('#t-head').hidden = false;
     watch(job, j => { entry.job = j; renderTranscript(entry); });
+    return entry;
   }
 
   function removeTranscript(entry, keepUpload = false) {
@@ -760,15 +852,23 @@
     $('#t-head').hidden = tCards.size === 0;
   }
 
-  // The old card stays until the new job exists, so a failed retry doesn't lose the link.
-  async function retryTranscript(entry) {
+  /* The old card stays until the new job exists, so a failed retry doesn't lose the link. options: the new job's
+     (Redo with AI changes one of them). inPlace: the new card takes the old one's place, and the keyboard goes to it
+     (the button pressed goes away with the old card). */
+  async function retryTranscript(entry, options = entry.options, inPlace = false) {
     if (entry.retrying) return;
     entry.retrying = true;
     try {
       const target = entry.job.upload_id ? { uploads: [entry.job.upload_id] } : { urls: entry.job.url };
-      const { jobs } = await api.post('/api/jobs', { type: 'transcript', ...target, options: entry.options });
+      const { jobs } = await api.post('/api/jobs', { type: 'transcript', ...target, options });
+      const at = entry.card.nextSibling; // where the card was
+      // In place: the new one is remembered where the old one was (before the old one is forgotten)
+      for (const j of jobs) remember(j.id, 'transcript', options, j.url, entry.facts, inPlace ? entry.job.id : null);
       removeTranscript(entry, true);
-      jobs.forEach(j => { addTranscriptCard(j, entry.options, false, entry.facts); remember(j.id, 'transcript', entry.options, j.url, entry.facts); });
+      jobs.forEach(j => {
+        const added = addTranscriptCard(j, options, false, entry.facts);
+        if (inPlace) { $('#t-results').insertBefore(added.card, at && at.parentNode ? at : null); focusCard(added.card); }
+      });
     } catch (err) { toast(err.message); }
     finally { entry.retrying = false; }
   }
@@ -780,13 +880,17 @@
       updateProgress(card, job, () => cancelJob(job.id));
       return;
     }
+    const finished = card.dataset.state === 'running'; // just now, rather than before the page was opened
     card.dataset.state = job.status;
     if (job.status !== 'done') {
       card.replaceChildren(linkHeader(job.url, !!job.upload_id), errorBox(job, { onRetry: () => retryTranscript(entry), onRemove: () => removeTranscript(entry) }));
       return;
     }
-    entry.result = job.result;
+    entry.result = entry.saved ? savedTranscript(job.result) : job.result;
     drawTranscript(entry);
+    if (entry.saved || !(job.result && job.result.saved)) return; // opened from Earlier, or it couldn't be saved
+    markSaved(job.id);
+    if (finished) earlierChanged('transcripts'); // the app saved it: Earlier transcripts has one more
   }
 
   const tsLabel = sec => fmt.dur(sec);
@@ -803,6 +907,12 @@
     const thread = threadText(r);
     return thread ? `${thread}\n\n${VIDEO_DIVIDER}\n\n${lines}` : lines;
   }
+  // The clean paragraphs, each starting with its time: "[0:22] And here's the strange part…"
+  function paragraphText(r) {
+    const paras = (r.paragraphs || []).map(p => `[${tsLabel(p.start)}] ${p.text}`).join('\n\n');
+    const thread = threadText(r);
+    return thread ? `${thread}\n\n${VIDEO_DIVIDER}\n\n${paras}` : paras;
+  }
   function srtText(r) {
     const t = sec => {
       const ms = Math.round(sec * 1000);
@@ -811,6 +921,166 @@
     };
     return (r.segments || []).map((s, i) => `${i + 1}\n${t(s.start)} --> ${t(Math.max(s.end, s.start + 0.5))}\n${s.text}\n`).join('\n');
   }
+
+  /* "Times: None · Paragraphs · Every line" on each transcript card: what its box, Copy, .txt and "Copy all" show.
+     New cards start with the last choice made. A result without paragraphs (from an older version) shows every line
+     instead of paragraphs. */
+  const TIMES = [['none', 'None'], ['paragraphs', 'Paragraphs'], ['lines', 'Every line']];
+  const TIMES_KEY = 'social-toolkit-times';
+  function savedTimes() {
+    let times = null;
+    try { times = localStorage.getItem(TIMES_KEY); } catch { /* storage turned off */ }
+    return TIMES.some(([key]) => key === times) ? times : 'none';
+  }
+  function timesOf(entry) {
+    const r = entry.result;
+    if (!(r.segments || []).length) return 'none';
+    return entry.times === 'paragraphs' && !(r.paragraphs || []).length ? 'lines' : entry.times;
+  }
+  const transcriptText = (r, times) => (times === 'lines' ? timestampedText(r) : times === 'paragraphs' ? paragraphText(r) : r.text || '');
+
+  // Words counted the way the app counts them (captions.py _WORD_RE), so the page and the app give the same numbers.
+  const WORD_RE = /[\p{L}\p{N}_'’]+(?:[-–][\p{L}\p{N}_'’]+)*/gu;
+  const wordsIn = text => String(text || '').match(WORD_RE) || [];
+  const countWords = text => wordsIn(text).length;
+  // Caption lines joined the way the app joins them into a paragraph (captions.py to_plain_text)
+  const joinLines = lines => lines.join(' ').replace(/\s+/g, ' ').replace(/\s+([,.!?;:])/g, '$1').trim();
+  // How long a video is: its length, or else where its last line ends
+  const videoLength = r => (isNum(r.duration) && r.duration > 0 ? r.duration
+    : (r.segments || []).reduce((end, s) => Math.max(end, isNum(s.end) ? s.end : 0), 0));
+  // m:ss for a number of words read at a pace (words a minute)
+  const sayTime = (words, wpm) => fmt.dur(words / wpm * 60);
+
+  /* The hook: what's said in the first 15, 30 or 60 seconds (the choice is kept for every card). It's every timed line
+     that starts before then, finished to the end of its sentence when that comes within 8 seconds more, with the
+     paragraphs' clean-up. A video under 20 seconds is all hook: no strip; choices longer than the video aren't
+     offered. */
+  const HOOK_KEY = 'social-toolkit-hook';
+  const HOOK_CHOICES = [15, 30, 60];
+  const HOOK_MORE = 8;
+  const HOOK_MIN = 20;
+  const ENDS_SENTENCE = /(?:[.!?]["”]|[.!?…])$/; // captions.py _ends_sentence
+  const SENTENCE_END = /(?:[.!?]["”]|[.!?…])(?=\s|$)/;
+  const hookChoices = length => (length >= HOOK_MIN ? HOOK_CHOICES.filter(n => n < length) : []);
+  function hookSeconds(length) {
+    const choices = hookChoices(length);
+    let wanted = 30;
+    try { wanted = Number(localStorage.getItem(HOOK_KEY)) || 30; } catch { /* storage turned off */ }
+    return choices.includes(wanted) ? wanted : choices.filter(n => n <= wanted).pop() || choices[0] || null;
+  }
+  // { text, words, end: when it stops (seconds), sentence: it ends a sentence }; no text when nothing is said by then
+  function hookOf(segs, sec) {
+    let i = 0;
+    while (i < segs.length && segs[i].start < sec) i++;
+    const lines = segs.slice(0, i).map(s => s.text);
+    if (!lines.length) return { text: '', words: 0, end: 0, sentence: false };
+    let end = Math.max(...segs.slice(0, i).map(s => (isNum(s.end) ? s.end : s.start)));
+    let sentence = ENDS_SENTENCE.test(joinLines(lines));
+    if (!sentence) {
+      const more = [];
+      for (const s of segs.slice(i)) {
+        if (s.start >= sec + HOOK_MORE) break;
+        const m = s.text.match(SENTENCE_END);
+        more.push(m ? s.text.slice(0, m.index + m[0].length) : s.text);
+        if (m) { lines.push(...more); end = isNum(s.end) ? s.end : s.start; sentence = true; break; }
+      }
+    }
+    const text = joinLines(lines);
+    return { text, words: countWords(text), end, sentence };
+  }
+  // Every card's hook follows the choice: the transcript cards and the line in the descriptions' summaries
+  function setHook(sec, button) {
+    const card = button && button.closest('.card'); // the button pressed is drawn again: the keyboard stays on it
+    try { localStorage.setItem(HOOK_KEY, String(sec)); } catch { /* storage turned off */ }
+    for (const e of [...tCards.values(), ...vCards.values()]) if (e.redrawHook) e.redrawHook();
+    const again = card && $(`.hook-bar .seg button[data-sec="${sec}"]`, card);
+    if (again) again.focus();
+  }
+  function hookBar(r, onChange) {
+    const segs = r.segments || [];
+    const sec = segs.length ? hookSeconds(videoLength(r)) : null;
+    if (!sec) return null;
+    const hook = hookOf(segs, sec);
+    const words = `${fmt.int(hook.words)} ${hook.words === 1 ? 'word' : 'words'}`;
+    return h('div', { class: 'hook-bar' },
+      h('span', { class: 'hook-label', text: 'Hook' }),
+      h('span', { class: 'seg', role: 'group', 'aria-label': 'Hook length' },
+        hookChoices(videoLength(r)).map(n => h('button', {
+          type: 'button', 'aria-pressed': String(n === sec), 'data-sec': n, onclick: e => onChange(n, e.currentTarget),
+        }, `${n} s`))),
+      hook.words
+        ? h('span', { class: 'hook-count', title: `What's said in the first ${sec} seconds${hook.sentence ? ', to the end of that sentence' : ''} (up to ${fmt.dur(hook.end)}).` },
+          `First ${sec} s: `, h('b', { text: words }))
+        : h('span', { class: 'hook-count', text: `Nothing is said in the first ${sec} s.` }),
+      hook.words ? btn('Copy hook', () => copyText(hook.text, `Hook copied (${words})`), 'btn small', 'copy') : null);
+  }
+  /* Shades the hook in a transcript box, in whichever view it shows: from the video's first word to the hook's last
+     (and the punctuation after it), across the pieces of text between the time links. skip: the post and comments
+     above a Reddit video. Only when the box's first words are the hook's words, so a box that reads differently is
+     left as it is rather than shaded wrongly. */
+  function markHook(box, hook, skip = null) {
+    const want = wordsIn(hook && hook.text).map(w => w.toLowerCase());
+    if (!want.length) return;
+    const cut = []; // [text node, where the shading ends in it]
+    let n = 0;
+    for (const node of [...box.childNodes]) {
+      if (node.nodeType !== 3 || node === skip) continue;
+      const re = new RegExp(WORD_RE.source, 'gu');
+      let m, end = 0;
+      while ((m = re.exec(node.data)) && n < want.length) {
+        if (m[0].toLowerCase() !== want[n++]) return;
+        end = m.index + m[0].length;
+      }
+      if (n === want.length) {
+        cut.push([node, end + node.data.slice(end).match(/^[^\s\p{L}\p{N}_]*/u)[0].length]);
+        break;
+      }
+      if (end) cut.push([node, node.data.trimEnd().length]);
+    }
+    if (n < want.length) return;
+    for (const [node, end] of cut) {
+      if (end < node.data.length) node.splitText(end);
+      const mark = h('mark', { class: 'hook' });
+      node.replaceWith(mark);
+      mark.append(node);
+    }
+  }
+
+  // Captions with almost no full stops (YouTube's automatic ones often): AI transcription gives proper sentences.
+  // Taken from captions (not from AI), at least 150 words, and fewer than 1 sentence end in 50 words. Not for Thai,
+  // which isn't written with full stops.
+  function fewFullStops(r) {
+    const source = String(r.source || '');
+    if (!/captions/i.test(source) || /^AI transcription/i.test(source) || /^th\b/i.test(String(r.language || ''))) return false;
+    const said = (r.segments || []).map(s => s.text).join(' ');
+    const words = countWords(said);
+    return words >= 150 && (said.match(/[.!?…。]+/g) || []).length * 50 < words;
+  }
+  // The note's button: "Redo with AI" when AI transcription can run, else the way to set it up
+  function redoKids(entry) {
+    const st = transcriberState();
+    return ['These captions have almost no full stops. AI transcription gives proper sentences.',
+      !st || st.ok
+        ? btn('Redo with AI', () => redoWithAI(entry), 'btn small note-btn', 'retry',
+          { title: 'Transcribes the audio again with AI: about 1 to 5 minutes on this computer, a few seconds with Groq.' })
+        : btn('Set up AI transcription', () => setUpTranscription(st), 'btn small note-btn')];
+  }
+  // The AI transcription card in Settings, at the box that needs the user (round 1's ways there)
+  function setUpTranscription(st) {
+    if (st.why === 'too_new') return setUpGroq(); // the free transcriber can't run on this Python: Groq can
+    if (st.why === 'no_key' || st.why === 'refused') return goToSetting(ENGINE_KEY_SETTING[st.engine]);
+    return goToSetting({ card: '#s-transcribe', focus: 'input[name="engine"]:checked' });
+  }
+  // The same link again, transcribed with AI, with the card's other options; the new card takes this one's place.
+  function redoWithAI(entry) {
+    const options = entry.options && Object.keys(entry.options).length ? entry.options : transcriptOptions();
+    return retryTranscript(entry, { ...options, force_ai: true }, true);
+  }
+  // The notes follow the setup (a key saved in Settings, the free transcriber installed…)
+  function redoNotes() {
+    for (const e of tCards.values()) if (e.redoNote && e.redoNote.isConnected) replaceKids(e.redoNote, redoKids(e));
+  }
+
   /* What Analytics knew about a post sent from its table (or its single-post view): { metric, value, outlier,
      timestamp, approx, group }, where group says whose median it is ("channel", "profile", "subreddit"…). A snapshot
      from when Analytics ran. As one line for the .txt and "Copy all": "293,424 views · 7.7× the channel's median ·
@@ -823,8 +1093,8 @@
   }
   function transcriptHeader(r, facts = null) {
     const bits = [r.author, r.platform_name, r.duration ? fmt.dur(r.duration) : null,
-      `${fmt.int(r.stats.words)} words`, r.stats.wpm ? `${r.stats.wpm} wpm` : null].filter(Boolean);
-    return [r.title, r.url, bits.join(' · '), factsLine(facts), `Source: ${r.source}`].filter(Boolean).join('\n');
+      `${fmt.int(r.stats.words)} words`, r.stats.wpm ? `${r.stats.wpm} words a minute` : null].filter(Boolean);
+    return [r.title, r.url, bits.join(' · '), factsLine(facts), r.source ? `Source: ${r.source}` : null].filter(Boolean).join('\n');
   }
 
   /* The next steps on a result card made from a link (never from a file): the same video in another tab, or its
@@ -843,33 +1113,78 @@
     return out;
   }
 
+  // "Dec 3", or "Dec 3, 2025" when it isn't this year (or with the year asked for)
+  function savedDay(iso, withYear = false) {
+    const d = new Date(iso);
+    if (!iso || Number.isNaN(d.getTime())) return '';
+    const year = withYear || d.getFullYear() !== new Date().getFullYear();
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(year ? { year: 'numeric' } : {}) });
+  }
+
   function drawTranscript(entry) {
     const r = entry.result;
     const st = r.stats || {};
     const tall = r.platform === 'tiktok' || r.platform === 'instagram' || /\/shorts\//.test(r.url || '');
-    const body = h('div', { class: 'transcript', tabindex: '0' });
+    const body = h('div', { class: 'transcript' + (entry.expanded ? ' full' : ''), tabindex: '0', 'data-wpm': st.wpm || null });
+    const vid = r.platform === 'youtube' ? youtubeId(r.url) : null;
+    const timeAt = sec => (vid
+      ? h('a', { class: 'ts', href: `https://www.youtube.com/watch?v=${vid}&t=${Math.floor(sec)}s`, target: '_blank', rel: 'noopener noreferrer', text: `[${tsLabel(sec)}]` })
+      : h('span', { class: 'ts', text: `[${tsLabel(sec)}]` }));
+    let hook = null; // what the hook strip shows, shaded in the box
     const fillBody = () => {
       body.replaceChildren();
-      if (!entry.showTs || !(r.segments || []).length) { body.textContent = r.text || '(empty)'; return; }
+      const view = timesOf(entry);
       const thread = threadText(r);
-      if (thread) body.append(`${thread}\n\n${VIDEO_DIVIDER}\n\n`);
-      const vid = r.platform === 'youtube' ? youtubeId(r.url) : null;
-      for (const s of r.segments) {
-        const label = `[${tsLabel(s.start)}]`;
-        body.append(vid
-          ? h('a', { class: 'ts', href: `https://www.youtube.com/watch?v=${vid}&t=${Math.floor(s.start)}s`, target: '_blank', rel: 'noopener noreferrer', text: label })
-          : h('span', { class: 'ts', text: label }), s.text + '\n');
+      // The post and comments above a Reddit video, then the video's words
+      const above = thread ? document.createTextNode(`${thread}\n\n${VIDEO_DIVIDER}\n\n`) : null;
+      if (view === 'none') {
+        const at = above ? (r.text || '').lastIndexOf(VIDEO_DIVIDER) : -1;
+        if (at >= 0) body.append(above, r.text.slice(at + VIDEO_DIVIDER.length).trim());
+        else body.textContent = r.text || '(empty)';
+      } else {
+        if (above) body.append(above);
+        const parts = view === 'paragraphs' ? r.paragraphs : r.segments;
+        // A space after each time, so words selected and copied by hand read "[0:03] It turns out"
+        parts.forEach((p, i) => body.append(timeAt(p.start), ' ', p.text + (i === parts.length - 1 ? '' : view === 'paragraphs' ? '\n\n' : '\n')));
       }
+      if (hook) markHook(body, hook, above);
     };
-    fillBody();
-    const tsToggle = r.segments && r.segments.length
-      ? h('label', { class: 'check small' }, h('input', { type: 'checkbox', onchange: e => { entry.showTs = e.target.checked; fillBody(); } }), 'Timestamps')
-      : null;
+    // "Show all (2,314 words)" under a box that holds more than it shows; "Show less" puts the limit back
+    const more = h('button', { type: 'button', class: 'linkish show-all', hidden: true });
+    const fit = () => {
+      body.classList.toggle('full', entry.expanded);
+      more.textContent = entry.expanded ? 'Show less' : `Show all (${fmt.int(st.words)} ${st.words === 1 ? 'word' : 'words'})`;
+      more.setAttribute('aria-expanded', String(entry.expanded));
+      more.hidden = !entry.expanded && body.scrollHeight <= body.clientHeight + 2;
+    };
+    more.addEventListener('click', () => {
+      entry.expanded = !entry.expanded;
+      fit();
+      if (!entry.expanded && entry.card.getBoundingClientRect().top < 0) entry.card.scrollIntoView({ block: 'start' });
+    });
+    // The box is measured once it's on the page and shown, and again when its size changes (a narrower window)
+    if (window.ResizeObserver) new ResizeObserver(fit).observe(body);
+    const times = (r.segments || []).length ? h('span', { class: 'seg times', role: 'group', 'aria-label': 'Times' },
+      h('span', { class: 'seg-label', 'aria-hidden': 'true', text: 'Times:' }),
+      TIMES.filter(([key]) => key !== 'paragraphs' || (r.paragraphs || []).length).map(([key, label]) => h('button', {
+        type: 'button', 'aria-pressed': String(timesOf(entry) === key),
+        title: key === 'paragraphs' ? 'Clean paragraphs, each with the time it starts' : null,
+        onclick: e => {
+          entry.times = key;
+          try { localStorage.setItem(TIMES_KEY, key); } catch { /* storage turned off */ }
+          for (const b of e.currentTarget.parentNode.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b === e.currentTarget));
+          fillBody();
+          fit();
+        },
+      }, label))) : null;
     // Sent from Analytics: how it did there ("7.7× the median", with the blue dot of the outliers from 2×), and its
     // views and date when the result has none (YouTube's video details for captions don't give them)
     const f = entry.facts && typeof entry.facts === 'object' ? entry.facts : null;
     const views = isNum(r.views) ? r.views : f && f.metric === 'views' && isNum(f.value) ? f.value : null;
     const when = r.timestamp || (f && f.timestamp) || null;
+    // Kept in the Transcripts folder: its .txt (or, when that was deleted, its .json)
+    const savedFile = r.saved && typeof r.saved === 'object' ? [r.saved.txt, r.saved.json].find(fileEntry) : null;
+    const saved = savedFile ? r.saved : null;
     const chips = h('div', { class: 'chips' },
       f && isNum(f.outlier) && h('span', {
         class: 'chip out-chip',
@@ -877,20 +1192,31 @@
       }, f.outlier >= 2 && h('i'), h('b', { text: fmt.x(f.outlier) }), ' the median'),
       h('span', { class: 'chip' }, h('b', { text: fmt.int(st.words) }), ' words'),
       st.post_words != null && h('span', { class: 'chip' }, h('b', { text: fmt.int(st.post_words) }), ' in the post itself'),
-      st.wpm && h('span', { class: 'chip', title: 'Words per minute of video' }, h('b', { text: st.wpm }), ' wpm'),
-      st.read_minutes ? h('span', { class: 'chip', title: 'At 150 words per minute' }, '≈ ', h('b', { text: st.read_minutes }), ' min to read aloud') : null,
-      h('span', { class: 'chip', text: r.source }),
-      r.language && h('span', { class: 'chip', text: 'Language: ' + r.language }));
-    const notes = (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(noteItem)) : null;
+      st.wpm && h('span', { class: 'chip', title: `Words a minute in this video. At this speed, a 10-minute video is about ${fmt.int(st.wpm * 10)} words.` },
+        h('b', { text: st.wpm }), ' words a minute'),
+      st.words ? h('span', { class: 'chip', title: 'At 150 words a minute, a usual voice-over pace.' }, '≈ ', h('b', { text: sayTime(st.words, 150) }), ' read aloud') : null,
+      r.source && h('span', { class: 'chip', text: r.source }),
+      r.language && h('span', { class: 'chip', text: 'Language: ' + r.language }),
+      saved && h('span', { class: 'chip saved-chip', title: `Saved in your Social Toolkit folder, under Transcripts: ${savedFile.name}` },
+        icon('check'), 'Saved in Transcripts'));
+    // A card opened from Earlier transcripts says when it was saved
+    const savedOn = entry.saved && savedDay(entry.saved.at, true);
+    const redo = !entry.job.upload_id && r.url && fewFullStops(r) ? h('li', { class: 'redo' }) : null;
+    entry.redoNote = redo;
+    if (redo) replaceKids(redo, redoKids(entry));
+    const notes = savedOn || redo || (r.notes || []).length
+      ? h('ul', { class: 'notes' }, savedOn && h('li', { text: `Saved on ${savedOn}.` }), (r.notes || []).map(noteItem), redo) : null;
     // A Reddit post without a video has only text: nothing to describe or download
     const video = r.platform !== 'reddit' || (r.segments || []).length > 0;
     const toolbar = h('div', { class: 'toolbar' },
-      btn('Copy', () => copyText(entry.showTs ? timestampedText(r) : r.text), 'btn small', 'copy'),
-      tsToggle,
+      btn('Copy', () => copyText(transcriptText(r, timesOf(entry))), 'btn small', 'copy'),
+      times,
       h('span', { class: 'grow' }),
       !entry.job.upload_id && r.url ? nextSteps(r, video ? ['describe', 'download', 'channel'] : ['channel']) : null,
-      btn('.txt', () => saveFile(safeName(r.title) + '.txt', transcriptHeader(r, f) + '\n\n' + (entry.showTs ? timestampedText(r) : r.text)), 'btn small ghost', 'download'),
+      btn('.txt', () => saveFile(safeName(r.title) + '.txt', transcriptHeader(r, f) + '\n\n' + transcriptText(r, timesOf(entry))), 'btn small ghost', 'download'),
       r.segments && r.segments.length ? btn('.srt', () => saveFile(safeName(r.title) + '.srt', srtText(r)), 'btn small ghost', 'download') : null,
+      saved && btn('Show in folder', () => openFolder(saved.folder || savedFile.path), 'btn small ghost', 'folder',
+        { title: 'Show the saved transcript in your Social Toolkit folder' }),
       r.url && h('a', { class: 'btn small ghost', href: r.url, target: '_blank', rel: 'noopener noreferrer' }, icon('external'), 'Open'),
       btn('Remove', () => removeTranscript(entry), 'btn small ghost danger'));
     const meta = h('div', { class: 'meta' },
@@ -904,17 +1230,52 @@
       h('div', { class: 'result-title' }, meta,
         h('h3', null, r.url ? h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', text: r.title }) : r.title),
         chips));
-    entry.card.replaceChildren(...[top, notes, toolbar, body].filter(Boolean)); // a bare null would print "null"
+    // The hook strip, and its shading in the box, follow the hook length picked on any card
+    let strip = null;
+    entry.redrawHook = () => {
+      const sec = (r.segments || []).length ? hookSeconds(videoLength(r)) : null;
+      hook = sec ? hookOf(r.segments, sec) : null;
+      const next = hookBar(r, setHook);
+      if (strip && next) strip.replaceWith(next);
+      else if (strip) strip.remove();
+      else if (next && top.isConnected) top.after(next);
+      strip = next;
+      fillBody();
+    };
+    entry.redrawHook();
+    entry.card.replaceChildren(...[top, strip, notes, toolbar, body, more].filter(Boolean)); // a bare null would print "null"
+    fit();
   }
 
   function finishedTranscripts() {
     return [...$('#t-results').children].map(c => [...tCards.values()].find(e => e.card === c)).filter(e => e && e.result);
   }
   const allTranscriptsText = () => finishedTranscripts()
-    .map(e => transcriptHeader(e.result, e.facts) + '\n\n' + e.result.text).join('\n\n' + '='.repeat(64) + '\n\n');
+    .map(e => transcriptHeader(e.result, e.facts) + '\n\n' + transcriptText(e.result, timesOf(e))).join('\n\n' + '='.repeat(64) + '\n\n');
   $('#t-copy-all').addEventListener('click', () => {
     const text = allTranscriptsText();
     text ? copyText(text) : toast('No finished transcripts yet');
+  });
+  /* "Copy all hooks": for every finished card with timed lines, its title, views and what Analytics knew when known,
+     and link, then its hook (a video under 20 seconds is all hook), to compare how several videos open. */
+  function allHooksText() {
+    return finishedTranscripts().map(e => {
+      const r = e.result, segs = r.segments || [];
+      if (!segs.length) return null;
+      const sec = hookSeconds(videoLength(r));
+      const hook = sec ? hookOf(segs, sec).text : joinLines(segs.map(s => s.text));
+      if (!hook) return null;
+      const f = e.facts && typeof e.facts === 'object' ? e.facts : null;
+      // What Analytics knew (views, how far above the median, the date), as the .txt says it (transcriptHeader)
+      const views = isNum(r.views) && !(f && f.metric === 'views' && isNum(f.value)) ? `${fmt.int(r.views)} views` : null;
+      const numbers = [views, factsLine(f)].filter(Boolean).join(' · ');
+      return [r.title, numbers, r.url].filter(Boolean).join('\n') + '\n\n' + hook;
+    }).filter(Boolean);
+  }
+  $('#t-copy-hooks').addEventListener('click', () => {
+    const hooks = allHooksText();
+    if (!hooks.length) { toast(finishedTranscripts().length ? 'None of these has a video to take a hook from' : 'No finished transcripts yet'); return; }
+    copyText(hooks.join('\n\n' + '='.repeat(64) + '\n\n'), `Copied ${hooks.length} ${hooks.length === 1 ? 'hook' : 'hooks'}`);
   });
   $('#t-save-all').addEventListener('click', () => {
     const text = allTranscriptsText();
@@ -923,6 +1284,35 @@
   $('#t-clear').addEventListener('click', () => {
     for (const e of [...tCards.values()]) if (isFinal(e.job)) removeTranscript(e);
   });
+
+  // ---- how long the selected words take to say
+  /* While words in one transcript box are selected (on a transcript card, or in a description's Transcript part), a
+     pill at the bottom of the window says how many and how long they take to say: at the video's own speed, and at
+     150 words a minute. The times in the box ([0:03]) don't count. */
+  let selectionWait = 0;
+  document.addEventListener('selectionchange', () => { clearTimeout(selectionWait); selectionWait = setTimeout(drawSelection, 100); });
+  function selectedWords() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const boxOf = node => { const el = node && (node.nodeType === 1 ? node : node.parentElement); return el ? el.closest('.transcript') : null; };
+    const range = sel.getRangeAt(0);
+    const box = boxOf(range.commonAncestorContainer);
+    if (!box || boxOf(sel.anchorNode) !== box || boxOf(sel.focusNode) !== box) return null;
+    if (!box.getClientRects().length) return null; // in a tab that isn't shown (switching tabs keeps the selection)
+    const part = range.cloneContents();
+    for (const ts of part.querySelectorAll('.ts')) ts.remove();
+    const words = countWords(part.textContent);
+    return words ? { words, wpm: Number(box.dataset.wpm) || null } : null;
+  }
+  function drawSelection() {
+    const pill = $('#sel-pill');
+    const got = selectedWords();
+    pill.hidden = !got;
+    if (!got) return;
+    pill.textContent = [`${fmt.int(got.words)} ${got.words === 1 ? 'word' : 'words'} selected`,
+      got.wpm ? `${sayTime(got.words, got.wpm)} at this video's speed` : null,
+      `${sayTime(got.words, 150)} at 150 words a minute`].filter(Boolean).join(' · ');
+  }
 
   // ------------------------------------------------------------------ downloads
   const dCards = new Map();
@@ -1148,13 +1538,15 @@
     } catch (err) { toast(err.message); }
   });
 
-  function addDescribeCard(job, options, atEnd = false) {
+  // saved: for a description opened from Earlier descriptions, { from: its JSON's link, at: when it was saved }.
+  function addDescribeCard(job, options, atEnd = false, saved = null) {
     const card = h('article', { class: 'card result describe' });
-    const entry = { card, job, options, result: null };
+    const entry = { card, job, options, saved, result: null };
     vCards.set(job.id, entry);
     atEnd ? $('#v-results').append(card) : $('#v-results').prepend(card);
     $('#v-head').hidden = false;
     watch(job, j => { entry.job = j; renderDescribe(entry); });
+    return entry;
   }
 
   function removeDescribe(entry, keepUpload = false) {
@@ -1184,6 +1576,7 @@
       updateProgress(card, job, () => cancelJob(job.id));
       return;
     }
+    const finished = card.dataset.state === 'running'; // just now, rather than before the page was opened
     card.dataset.state = job.status;
     if (job.status !== 'done') {
       card.replaceChildren(linkHeader(job.url, !!job.upload_id), errorBox(job, { onRetry: () => retryDescribe(entry), onRemove: () => removeDescribe(entry) }));
@@ -1191,6 +1584,10 @@
     }
     entry.result = job.result;
     drawDescription(entry);
+    const files = (!entry.saved && job.result && job.result.files) || {};
+    if (!files.json) return; // opened from Earlier, or not saved
+    markSaved(job.id);
+    if (finished) earlierChanged('descriptions'); // saved: Earlier descriptions has one more
   }
 
   function momentText(m) {
@@ -1214,8 +1611,64 @@
     try { await copyText(await text); } catch { toast("Couldn't read the saved file. Was it moved or deleted?"); }
   }
 
+  /* "Copy A/V table": the A/V script's table (describe.py to_av_script, as Time | What's seen | What's heard) on the
+     clipboard twice over: as a table (HTML), which Google Docs and Word paste as a table, and as text with a tab
+     between the columns, which a spreadsheet pastes into columns. Every cell is written as text (textContent) and
+     the browser writes out the table (XMLSerializer), so nothing in a description can turn into markup. */
+  function avRows(r) {
+    // [time, what's seen, what's heard], each a list of lines: [label or null, text, in italics]
+    return (r.moments || []).filter(m => m && typeof m === 'object').map(m => {
+      const seen = [m.shot, m.action].filter(Boolean).map(x => [null, String(x)]);
+      for (const [key, label] of V_FIELDS) if (!['shot', 'action', 'sound'].includes(key) && m[key]) seen.push([label, String(m[key])]);
+      const heard = [m.speech ? [null, `“${m.speech}”`] : [null, '(no speech)', true]];
+      if (m.sound) heard.push(['Sound', String(m.sound)]);
+      return [`${vClock(m.start)}–${vClock(m.end)}`, seen, heard];
+    });
+  }
+  function avTable(r) {
+    const style = 'border:1px solid #999;padding:6px 8px;vertical-align:top;text-align:left';
+    const broken = text => String(text).split(/\r?\n/).flatMap((t, i) => (i ? [h('br'), t] : [t])); // a line break stays one
+    const cell = lines => h('td', { style }, lines.flatMap(([label, text, em], i) => [i ? h('br') : null,
+      ...(label ? [h('b', { text: label + ':' }), ' ', ...broken(text)] : em ? [h('i', null, broken(text))] : broken(text))]));
+    const head = ['Time', "What's seen", "What's heard"];
+    const rows = avRows(r);
+    const table = h('table', { style: 'border-collapse:collapse' },
+      h('thead', null, h('tr', null, head.map(t => h('th', { style: style + ';background:#eee', text: t })))),
+      h('tbody', null, rows.map(([time, seen, heard]) => h('tr', null, cell([[null, time]]), cell(seen), cell(heard)))));
+    const plain = lines => lines.map(([label, text]) => (label ? `${label}: ${text}` : text)).join('\n');
+    const tsvCell = text => { const t = text.replace(/\t/g, ' '); return /[\n"]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+    const tsv = [head, ...rows.map(([time, seen, heard]) => [time, plain(seen), plain(heard)])]
+      .map(row => row.map(tsvCell).join('\t')).join('\n');
+    return { html: new XMLSerializer().serializeToString(table), tsv };
+  }
+  async function copyAvTable(r) {
+    const { html, tsv } = avTable(r);
+    const done = 'Table copied. Paste it into Google Docs or Word.';
+    if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([tsv], { type: 'text/plain' }) })]);
+        toast(done);
+        return;
+      } catch { /* the older way below */ }
+    }
+    // Without ClipboardItem: copying something hands both versions to the clipboard on the way
+    const put = e => { e.clipboardData.setData('text/html', html); e.clipboardData.setData('text/plain', tsv); e.preventDefault(); };
+    const holder = h('textarea', { style: 'position:fixed;opacity:0', 'aria-hidden': 'true' });
+    holder.value = tsv;
+    document.body.append(holder);
+    holder.select();
+    document.addEventListener('copy', put);
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    document.removeEventListener('copy', put);
+    holder.remove();
+    toast(ok ? done : "Couldn't copy the table. Open the A/V script and copy it from there.");
+  }
+
   function drawDescription(entry) {
     const r = entry.result;
+    entry.redrawHook = null; // set with the summary's hook line
     const moments = r.moments || [];
     const vid = r.platform === 'youtube' ? youtubeId(r.url || '') : null;
     const tall = r.height > r.width;
@@ -1245,7 +1698,10 @@
       h('div', { class: 'result-title' }, meta,
         h('h3', null, r.url ? h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', text: r.title }) : r.title),
         chips));
-    const notes = (r.notes || []).length ? h('ul', { class: 'notes' }, r.notes.map(noteItem)) : null;
+    // A description opened from Earlier descriptions says when it was saved
+    const savedOn = entry.saved && savedDay(entry.saved.at, true);
+    const notes = savedOn || (r.notes || []).length
+      ? h('ul', { class: 'notes' }, savedOn && h('li', { text: `Saved on ${savedOn}.` }), (r.notes || []).map(noteItem)) : null;
     const dl = (f, label, title) => f && f.url && h('a', { class: 'btn small ghost', href: f.url + '?download=1', download: f.name, title }, icon('download'), label);
     const toolbar = h('div', { class: 'toolbar' },
       files.txt && btn('Copy all', () => copyFile(files.txt.url), 'btn small', 'copy'),
@@ -1253,8 +1709,10 @@
       !entry.job.upload_id && r.platform !== 'upload' && r.url ? nextSteps(r, ['download', 'channel']) : null,
       dl(files.csv, 'Shot list (spreadsheet)', 'One row per moment. Opens in Excel or Google Sheets.'),
       dl(files.av, 'A/V script', "What's seen beside what's heard, as a page to open, print, or copy into Google Docs or Word."),
+      moments.length ? btn('Copy A/V table', () => copyAvTable(r), 'btn small ghost', 'copy',
+        { title: "A table of what's seen and what's heard, ready to paste into Google Docs or Word." }) : null,
       dl(files.txt, '.txt'), dl(files.md, '.md'), dl(files.srt, '.srt'), dl(files.json, '.json'),
-      files.txt && btn('Show in folder', () => openFolder(files.txt.path), 'btn small ghost', 'folder'),
+      (files.txt || files.json) && btn('Show in folder', () => openFolder((files.txt || files.json).path), 'btn small ghost', 'folder'),
       btn('Remove', () => removeDescribe(entry), 'btn small ghost danger'));
 
     // ---- timeline
@@ -1328,11 +1786,32 @@
     const peopleList = people.length ? h('ul', null, people.map(p => h('li', null, h('b', { text: p.label }), p.description ? ' – ' + p.description : ''))) : null;
     if (s) {
       const block = (title, text) => text && h('div', { class: 'sum-block' }, h('h4', { text: title }), h('p', { text }));
+      // Under the AI's note on the hook: what's said in the first seconds (the hook length picked on transcript cards)
+      const saidHook = () => {
+        const sec = segs.length ? hookSeconds(videoLength({ duration: r.duration, segments: segs })) : null;
+        if (!sec) return null;
+        const hook = hookOf(segs, sec);
+        if (!hook.words) return h('p', { class: 'said-hook muted', text: `Nothing is said in the first ${sec} s.` });
+        const words = `${fmt.int(hook.words)} ${hook.words === 1 ? 'word' : 'words'}`;
+        return h('div', { class: 'said-hook' },
+          h('div', { class: 'said-head' }, h('span', { text: `Said in the first ${sec} s:` }),
+            btn('Copy', () => copyText(hook.text, `Hook copied (${words})`), 'btn small ghost', 'copy', { 'aria-label': `Copy what's said in the first ${sec} s` })),
+          h('p', { text: hook.text }));
+      };
+      let said = saidHook();
+      const hookBlock = (s.hook || said) && h('div', { class: 'sum-block' }, h('h4', { text: 'Hook (first seconds)' }), s.hook && h('p', { text: s.hook }), said);
+      entry.redrawHook = () => {
+        const next = saidHook();
+        if (said && next) said.replaceWith(next);
+        else if (said) said.remove();
+        else if (next && hookBlock) hookBlock.append(next);
+        said = next;
+      };
       summary = h('details', { class: 'section summary-box', open: true },
         h('summary', null, h('span', { text: 'Summary' })),
         s.overview && h('p', { class: 'overview', text: s.overview }),
         h('div', { class: 'sum-grid' },
-          block('Hook (first seconds)', s.hook),
+          hookBlock,
           block('Settings', s.settings),
           block('Visual style', s.visual_style),
           block('Sound', s.sound),
@@ -1389,15 +1868,387 @@
         btn('Copy', () => copyText(x.text), 'btn small ghost', 'copy', { 'aria-label': 'Copy the text: ' + x.text }))]),
     'On-screen text, word for word', textRows.length <= 12);
 
-    // ---- full transcript
-    const transcript = segs.length ? h('details', { class: 'section' },
-      h('summary', null, h('span', { text: `Transcript: ${segs.length} lines` })),
-      h('div', { class: 'transcript', tabindex: '0' }, segs.map(sg => [timeLink(sg.start, `[${vClock(sg.start)}]`), sg.text + '\n']).flat())) : null;
+    // ---- full transcript, with a transcript card's tools: its words and speed, Copy, Copy with times and .txt
+    let transcript = null;
+    if (segs.length) {
+      const tr = r.transcript || {};
+      // A description saved before it had the clean text: its lines, joined the same way
+      const said = typeof tr.text === 'string' && tr.text.trim() ? tr.text : joinLines(segs.map(sg => sg.text));
+      const trStats = tr.stats && typeof tr.stats === 'object' ? tr.stats : {};
+      const words = isNum(trStats.words) ? trStats.words : countWords(said);
+      const wpm = isNum(trStats.wpm) && trStats.wpm > 0 ? trStats.wpm
+        : isNum(r.duration) && r.duration >= 5 && words ? Math.round(words / (r.duration / 60)) : null;
+      const paras = (Array.isArray(tr.paragraphs) ? tr.paragraphs : []).filter(p => p && isNum(p.start) && typeof p.text === 'string');
+      /* The paragraphs each with the time it starts (or every line with its time, before there were paragraphs), in
+         whole seconds as on transcript cards (and in what Claude is given): "[0:22] And here's the strange part…" */
+      const withTimes = () => (paras.length ? paras.map(p => `[${tsLabel(p.start)}] ${p.text}`).join('\n\n')
+        : segs.map(sg => `[${tsLabel(sg.start)}] ${sg.text}`).join('\n'));
+      const header = () => transcriptHeader({ title: r.title, url: r.url, author: r.author, platform_name: r.platform_name,
+        duration: r.duration, stats: { words, wpm }, source: tr.source });
+      transcript = h('details', { class: 'section said' },
+        h('summary', null, h('span', { text: `Transcript: ${segs.length} lines` })),
+        h('div', { class: 'said-tools' },
+          h('div', { class: 'chips' },
+            h('span', { class: 'chip' }, h('b', { text: fmt.int(words) }), words === 1 ? ' word' : ' words'),
+            wpm && h('span', { class: 'chip', title: `Words a minute in this video. At this speed, a 10-minute video is about ${fmt.int(wpm * 10)} words.` },
+              h('b', { text: wpm }), ' words a minute')),
+          h('span', { class: 'grow' }),
+          btn('Copy', () => copyText(said), 'btn small', 'copy', { 'aria-label': "Copy what's said" }),
+          btn('Copy with times', () => copyText(withTimes()), 'btn small ghost', 'copy',
+            { title: paras.length ? 'Clean paragraphs, each with the time it starts' : 'Every line, with the time it starts' }),
+          btn('.txt', () => saveFile(`${safeName(r.title)} - transcript.txt`, header() + '\n\n' + said), 'btn small ghost', 'download',
+            { title: "What's said, as a text file" })),
+        h('div', { class: 'transcript', tabindex: '0', 'data-wpm': wpm || null },
+          segs.map(sg => [timeLink(sg.start, `[${vClock(sg.start)}]`), ' ', sg.text + '\n']).flat()));
+    }
 
     entry.card.replaceChildren(...[top, notes, toolbar, summary, pacing, bRoll, items, sounds, onScreen, timeline, transcript].filter(Boolean));
   }
 
   $('#v-clear').addEventListener('click', () => { for (const e of [...vCards.values()]) if (isFinal(e.job)) removeDescribe(e); });
+
+  /* "Copy all" and "Download all (.txt)" over the descriptions: each finished card's description.txt, in the order
+     shown, with the separator line the transcripts use. One that can't be read (its folder moved or deleted) is left
+     out, and the message says so. */
+  function finishedDescriptions() {
+    return [...$('#v-results').children].map(c => [...vCards.values()].find(e => e.card === c))
+      .filter(e => e && e.result && e.result.files && e.result.files.txt && e.result.files.txt.url);
+  }
+  async function readDescriptions(list) {
+    const texts = await Promise.all(list.map(e => fetch(e.result.files.txt.url)
+      .then(res => (res.ok ? res.text() : null)).catch(() => null)));
+    const read = texts.filter(t => t != null);
+    return { text: read.join('\n\n' + '='.repeat(64) + '\n\n'), read: read.length, missed: texts.length - read.length };
+  }
+  const unread = n => (n === 1 ? "1 description couldn't be read. Was its folder moved or deleted?"
+    : `${n} descriptions couldn't be read. Were their folders moved or deleted?`);
+  const copiedDescriptions = n => `Copied ${n} ${n === 1 ? 'description' : 'descriptions'}`;
+  $('#v-copy-all').addEventListener('click', async () => {
+    const list = finishedDescriptions();
+    if (!list.length) { toast('No finished descriptions yet'); return; }
+    const all = readDescriptions(list);
+    // Handing the clipboard a promise keeps the click's permission while the files load (as copyFile does)
+    let copied = false;
+    if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'text/plain': all.then(a => {
+          if (!a.read) throw new Error('nothing read');
+          return new Blob([a.text], { type: 'text/plain' });
+        }) })]);
+        copied = true;
+      } catch { /* below */ }
+    }
+    const a = await all;
+    if (!a.read) { toast(unread(a.missed), 6000); return; }
+    const said = a.missed ? `${copiedDescriptions(a.read)}. ${unread(a.missed)}` : copiedDescriptions(a.read);
+    if (copied) toast(said, a.missed ? 6000 : 2400);
+    else await copyText(a.text, said);
+  });
+  $('#v-save-all').addEventListener('click', async () => {
+    const list = finishedDescriptions();
+    if (!list.length) { toast('No finished descriptions yet'); return; }
+    const a = await readDescriptions(list);
+    if (!a.read) { toast(unread(a.missed), 6000); return; }
+    saveFile(`descriptions-${new Date().toISOString().slice(0, 10)}.txt`, a.text);
+    if (a.missed) toast(unread(a.missed), 6000);
+  });
+
+  // ------------------------------------------------------------------ earlier transcripts and descriptions
+  /* "Earlier transcripts" and "Earlier descriptions", under each tab's results: what the app saved before (GET
+     /api/history), newest first, 20 at a time, from the download folder and the ones used before it. Closed until
+     opened; the title says how many there are. "Open" draws a saved one as a card at the top of the results, the way
+     it looked when it was made. */
+  const EARLIER = {
+    transcripts: { prefix: 't', noun: 'transcripts', title: 'Earlier transcripts',
+      empty: 'Nothing saved yet. Every transcript you get is kept here and in your Social Toolkit folder, under Transcripts.' },
+    descriptions: { prefix: 'v', noun: 'descriptions', title: 'Earlier descriptions',
+      empty: 'Nothing saved yet. Every description you make is kept here and in your Social Toolkit folder, under Video descriptions.' },
+  };
+  const EARLIER_PAGE = 20;
+  /* kind -> { q, items, all (how many there are), total (how many match q), more, offset (where the next page starts
+     in the app's list), asked } */
+  const earlier = {};
+  for (const [kind, e] of Object.entries(EARLIER)) {
+    const state = earlier[kind] = { q: '', items: [], all: 0, total: null, more: false, offset: 0, asked: 0 };
+    const box = $(`#${e.prefix}-earlier`);
+    box.addEventListener('toggle', () => { if (box.open) loadEarlier(kind, { keep: true }); });
+    let wait = 0; // the list is asked for 300 ms after the typing stops
+    $(`#${e.prefix}-earlier-q`).addEventListener('input', ev => {
+      clearTimeout(wait);
+      wait = setTimeout(() => { state.q = ev.target.value.trim(); loadEarlier(kind); }, 300);
+    });
+    $(`#${e.prefix}-earlier-more`).addEventListener('click', () => loadEarlier(kind, { more: true }));
+  }
+
+  /* Asks for a list: the first page (a new search), the next page (more), or the rows shown again (keep: when the list
+     is opened, or after a transcript or description was saved). A list made longer with Show more doesn't get shorter:
+     its rows stay, with the ones saved since then on top. The first page stays the newest 20. The app answers 100 at
+     most at a time. Only the answer to the latest question is drawn. */
+  async function loadEarlier(kind, { more = false, keep = false } = {}) {
+    const e = EARLIER[kind], state = earlier[kind];
+    const ask = ++state.asked;
+    const q = state.q;
+    const before = state.items.length;
+    const items = more ? [...state.items] : [];
+    const seen = new Set(items.map(x => x.json_url));
+    let want = more ? before + EARLIER_PAGE : keep ? Math.max(EARLIER_PAGE, before) : EARLIER_PAGE;
+    let offset = more ? state.offset : 0, total = null, hasMore = false, first = true;
+    while (items.length < want) {
+      let page;
+      try {
+        page = await api.get(`/api/history?kind=${kind}&q=${encodeURIComponent(q)}&offset=${offset}&limit=${Math.min(100, want - items.length)}`);
+      } catch (err) {
+        // Said only when asked for (an app too old for the lists just doesn't show them)
+        if (ask === state.asked && (more || $(`#${e.prefix}-earlier`).open)) toast(err.message);
+        return;
+      }
+      if (ask !== state.asked || !page || !Array.isArray(page.items)) return; // a newer question was asked meanwhile
+      if (isNum(page.total)) {
+        // Saved since a longer list was drawn (the same search): shown as well
+        if (first && keep && before > EARLIER_PAGE && isNum(state.total)) want += Math.max(0, page.total - state.total);
+        total = page.total;
+      }
+      first = false;
+      offset += page.items.length;
+      hasMore = !!page.has_more;
+      for (const item of page.items) {
+        if (item && !seen.has(item.json_url)) { seen.add(item.json_url); items.push(item); }
+      }
+      if (!page.items.length || !hasMore) break;
+    }
+    state.items = items;
+    state.more = hasMore;
+    state.offset = offset;
+    state.total = total;
+    if (!q && isNum(total)) state.all = total;
+    drawEarlier(kind);
+    // "Show more" may have gone: the keyboard goes to the first new row
+    if (more) { const row = $(`#${e.prefix}-earlier-list`).children[before]; if (row) $('button', row).focus(); }
+  }
+  // A transcript or description was just saved: the list and its count are asked for again (once for several)
+  const earlierWaits = {};
+  function earlierChanged(kind) {
+    clearTimeout(earlierWaits[kind]);
+    earlierWaits[kind] = setTimeout(() => loadEarlier(kind, { keep: true }), 600);
+  }
+
+  function drawEarlier(kind) {
+    const e = EARLIER[kind], state = earlier[kind];
+    $(`#${e.prefix}-earlier`).hidden = false;
+    $(`#${e.prefix}-earlier-title`).textContent = state.all ? `${e.title} (${fmt.int(state.all)})` : e.title;
+    $(`#${e.prefix}-earlier-q`).closest('.earlier-find').hidden = !state.all && !state.q; // nothing to look through
+    const rows = state.items.map(item => earlierRow(kind, item));
+    if (!rows.length) rows.push(h('p', { class: 'earlier-empty', text: state.q ? `No earlier ${e.noun} match “${state.q}”.` : e.empty }));
+    placeRows($(`#${e.prefix}-earlier-list`), rows);
+    $(`#${e.prefix}-earlier-more`).hidden = !state.more;
+  }
+  /* Puts a list's rows in place. A row whose item is the same as before (row.key: its saved file; row.sig: what it
+     shows and opens) stays as it is, so the keyboard focus stays on it; a changed or new one comes in. When the row
+     with the focus had to go, the focus moves to the same button of its new row, or else of the row now in its place. */
+  function placeRows(list, rows) {
+    const active = document.activeElement;
+    const had = active && active !== list && list.contains(active) ? active : null;
+    const hadRow = had && had.closest('.earlier-row');
+    const hadAt = hadRow ? [...list.children].indexOf(hadRow) : -1;
+    const hadButton = hadRow ? $$('button', hadRow).indexOf(had) : -1;
+    const old = new Map([...list.children].filter(el => el.key).map(el => [el.key, el]));
+    const next = rows.map(row => {
+      const was = row.key && old.get(row.key);
+      if (!was || was.sig !== row.sig) return row;
+      was.item = row.item; // the same files: the row's buttons read it when pressed
+      return was;
+    });
+    const keep = new Set(next);
+    for (const el of [...list.children]) if (!keep.has(el)) el.remove();
+    let at = list.firstElementChild;
+    for (const row of next) {
+      if (row === at) at = at.nextElementSibling;
+      else list.insertBefore(row, at);
+    }
+    if (!had || (document.activeElement === had && list.contains(had))) return;
+    const again = (hadRow && hadRow.key && next.find(r => r.key === hadRow.key)) || next[Math.min(Math.max(hadAt, 0), next.length - 1)];
+    const buttons = again ? $$('button', again) : [];
+    const to = buttons[Math.min(Math.max(hadButton, 0), buttons.length - 1)];
+    if (to) to.focus();
+  }
+
+  /* Title, then "Curious Nature · 10:12 · 1,690 words · Dec 3" (a description: the AI that wrote it and what it cost
+     instead of words, "Curious Nature · 10:12 · By Gemini · $0.06 · Dec 3") */
+  function earlierRow(kind, item) {
+    const ai = kind !== 'descriptions' ? null : item.provider === 'none' ? 'No AI'
+      : typeof item.described_by === 'string' && item.described_by ? 'By ' + item.described_by
+        : AI_NAMES[item.provider] ? 'By ' + AI_NAMES[item.provider] : null;
+    const facts = [item.channel, isNum(item.duration) && item.duration > 0 ? fmt.dur(item.duration) : null,
+      kind === 'transcripts' ? (isNum(item.words) ? `${fmt.int(item.words)} ${item.words === 1 ? 'word' : 'words'}` : null) : ai,
+      kind === 'descriptions' && isNum(item.cost) ? money(item.cost) : null,
+      savedDay(item.saved_at)].filter(Boolean).join(' · ');
+    const snippet = typeof item.snippet === 'string' && item.snippet ? item.snippet : '';
+    const q = earlier[kind].q;
+    const row = h('div', { class: 'earlier-row' },
+      (item.thumbnail && img(item.thumbnail, 'earlier-thumb')) || h('div', { class: 'earlier-thumb' }),
+      h('div', { class: 'earlier-text' },
+        h('div', { class: 'earlier-name', text: item.title || 'Untitled' }),
+        facts && h('div', { class: 'earlier-facts', text: facts }),
+        snippet && h('div', { class: 'snippet' }, markWords(snippet, q))),
+      h('div', { class: 'earlier-actions' },
+        btn('Open', ev => busyButton(ev.currentTarget, () => openEarlier(kind, row.item)), 'btn small'),
+        item.folder && btn('Show in folder', () => openFolder(row.item.folder), 'btn small ghost', 'folder')));
+    // Its files may have been renamed, moved or deleted since the list was drawn: then the row is drawn again (placeRows)
+    row.key = typeof item.json_url === 'string' ? item.json_url : null;
+    row.sig = JSON.stringify([item.title, facts, snippet, q, item.thumbnail, item.folder, item.json_url,
+      fileEntry(item.txt) ? item.txt.path : null, fileEntry(item.json) ? item.json.path : null]);
+    row.item = item;
+    return row;
+  }
+  /* The words looked for, each shaded where the snippet has it, as the app finds them (server.py _search_patterns): in
+     any case and order, where a word starts (or anywhere in a script written without spaces), without the marks
+     around a word, and with or without its apostrophes ("youre" finds "you’re"). As text: nothing in a snippet can
+     become markup. */
+  const APOSTROPHES = "'’‘ʼ";
+  const NO_SPACES = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u;
+  function markWords(text, q) {
+    const esc = c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const found = []; // [start, end] of each word found
+    for (const word of q.split(/\s+/).filter(Boolean)) {
+      const bare = word.replace(/^[^\p{L}\p{N}_]+|[^\p{L}\p{N}_]+$/gu, '') || word;
+      const letters = [...bare].filter(c => !APOSTROPHES.includes(c));
+      const chars = letters.length ? letters : [...bare];
+      const anywhere = !/[\p{L}\p{N}_]/u.test(chars[0]) || NO_SPACES.test(chars[0]);
+      // where a word starts: after the text's start or a character that can't be part of a word (no lookbehind,
+      // which older Safari can't read)
+      const re = new RegExp(`(${anywhere ? '' : '^|[^\\p{L}\\p{N}_]'})(${chars.map(esc).join(`[${APOSTROPHES}]?`)})`, 'giu');
+      for (const m of text.matchAll(re)) found.push([m.index + m[1].length, m.index + m[0].length]);
+    }
+    found.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    const out = [];
+    let at = 0;
+    for (const [start, end] of found) {
+      if (start < at) continue; // inside one already shaded
+      out.push(text.slice(at, start), h('mark', { text: text.slice(start, end) }));
+      at = end;
+    }
+    out.push(text.slice(at));
+    return out;
+  }
+
+  /* "Open": the saved result (its JSON, through /api/files) as a card at the top of the results. It has no job in
+     the app: nothing runs, and nothing is remembered for the next time the page is opened. When a card of it is there
+     already (opened before, or the one that made it), that card is shown instead. */
+  let savedCards = 0;
+  async function openEarlier(kind, item) {
+    const transcript = kind === 'transcripts';
+    const savedAs = c => { // the saved file of a card's result
+      const r = c.result, f = r && typeof r === 'object' ? (transcript ? r.saved && r.saved.json : r.files && r.files.json) : null;
+      return f && typeof f === 'object' ? f.url : null;
+    };
+    const have = [...(transcript ? tCards : vCards).values()].find(c => (c.saved && c.saved.from === item.json_url)
+      || (typeof item.json_url === 'string' && savedAs(c) === item.json_url));
+    if (have) { showCard(have.card); return; }
+    let r = null;
+    try {
+      const res = await fetch(item.json_url);
+      if (res.ok) r = await res.json();
+    } catch { r = null; }
+    if (!r || typeof r !== 'object' || (transcript ? typeof r.text !== 'string' : !Array.isArray(r.moments))) {
+      toast("Couldn't open it. Was the file moved or deleted?", 5000);
+      return;
+    }
+    // Its files are where the list found them: the file itself says where they were when it was saved
+    r = transcript ? { ...r, saved: savedWhere(item) } : savedDescription(listedFiles(movedDescription(r, item), item));
+    const job = { id: `saved-${++savedCards}`, kind: transcript ? 'transcript' : 'describe', status: 'done', progress: 1,
+      url: (transcript ? safeLink(r.url) : r.url) || '', result: r };
+    const saved = { from: item.json_url, at: item.saved_at };
+    const entry = transcript ? addTranscriptCard(job, {}, false, null, saved) : addDescribeCard(job, {}, false, saved);
+    showCard(entry.card);
+  }
+  function showCard(card) {
+    card.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    focusCard(card);
+    flash(card);
+  }
+
+  // Links from a saved file are only used when they're web links (the video's), or the app's own files (a description's)
+  const safeLink = u => (typeof u === 'string' && /^https?:\/\//i.test(u) ? u : null);
+  // (where the link really leads: "/api/files/../settings" is the app's settings, not a file)
+  function appFile(u) {
+    if (typeof u !== 'string' || !u.startsWith('/api/files/')) return false;
+    try { return new URL(u, 'http://app.invalid').pathname.startsWith('/api/files/'); } catch { return false; }
+  }
+  // A file of the app's ({ name, path, url... }, as the app describes its files)
+  const fileEntry = f => !!f && typeof f === 'object' && typeof f.name === 'string' && typeof f.path === 'string';
+  /* Where a saved transcript's files are now, as the list found them: { folder (the file Show in folder selects),
+     txt, json, saved_at }, or null. (The .txt may have been deleted: then the .json is shown in its folder.) */
+  function savedWhere(item) {
+    const txt = fileEntry(item.txt) ? item.txt : null, json = fileEntry(item.json) ? item.json : null;
+    if (!txt && !json) return null;
+    return { folder: typeof item.folder === 'string' && item.folder ? item.folder : (txt || json).path, txt, json,
+      saved_at: item.saved_at };
+  }
+  /* A description whose folder was moved or renamed after it was saved: its links (files, frames, picture) lead to
+     where the folder is now, which the list says (where its description.json is). */
+  function movedDescription(r, item) {
+    const was = r.files && typeof r.files === 'object' ? r.files.json : null, now = item.json;
+    if (!fileEntry(was) || !fileEntry(now) || !appFile(was.url) || !appFile(now.url)) return r;
+    const dir = s => s.slice(0, s.lastIndexOf('/') + 1);
+    const [fromUrl, toUrl, fromPath, toPath] = [dir(was.url), dir(now.url), dir(was.path), dir(now.path)];
+    if (fromUrl === toUrl) return r;
+    const url = u => (typeof u === 'string' && u.startsWith(fromUrl) ? toUrl + u.slice(fromUrl.length) : u);
+    const path = p => (typeof p === 'string' && fromPath && p.startsWith(fromPath) ? toPath + p.slice(fromPath.length) : p);
+    const files = {};
+    for (const [key, f] of Object.entries(r.files)) files[key] = f && typeof f === 'object' ? { ...f, url: url(f.url), path: path(f.path) } : f;
+    const moments = r.moments.map(m => (m && typeof m === 'object' && Array.isArray(m.frames)
+      ? { ...m, frames: m.frames.map(f => (f && typeof f === 'object' ? { ...f, url: url(f.url) } : f)) } : m));
+    return { ...r, files, moments, thumbnail: url(r.thumbnail) };
+  }
+  /* A description's .txt and .json where the list found them: its description.txt may have been deleted (txt: null),
+     and then Copy all and the .txt button go, and Show in folder shows the .json. */
+  function listedFiles(r, item) {
+    const files = { ...(r.files && typeof r.files === 'object' ? r.files : {}) };
+    if (item.txt === null) delete files.txt;
+    else if (fileEntry(item.txt)) files.txt = item.txt;
+    if (fileEntry(item.json)) files.json = item.json;
+    return { ...r, files };
+  }
+  /* A transcript saved by an older version may lack newer fields (or have odd ones): what the card needs is made
+     from what's there. */
+  function savedTranscript(r) {
+    const segments = (Array.isArray(r.segments) ? r.segments : [])
+      .filter(sg => sg && isNum(sg.start) && typeof sg.text === 'string').map(sg => ({ ...sg, end: isNum(sg.end) ? sg.end : sg.start }));
+    const text = typeof r.text === 'string' ? r.text : joinLines(segments.map(sg => sg.text));
+    const stats = { ...(r.stats && typeof r.stats === 'object' ? r.stats : {}) };
+    if (!isNum(stats.words)) stats.words = countWords(text);
+    const out = { ...r, url: safeLink(r.url), author_url: safeLink(r.author_url), segments, text, stats,
+      title: typeof r.title === 'string' && r.title ? r.title : 'Untitled', source: typeof r.source === 'string' ? r.source : '',
+      notes: (Array.isArray(r.notes) ? r.notes : []).filter(n => typeof n === 'string'),
+      platform_name: typeof r.platform_name === 'string' && r.platform_name ? r.platform_name : platformOf(r.url || '').name };
+    if (Array.isArray(r.paragraphs)) out.paragraphs = r.paragraphs.filter(pa => pa && isNum(pa.start) && typeof pa.text === 'string');
+    else delete out.paragraphs;
+    const saved = out.saved && typeof out.saved === 'object' ? out.saved : {};
+    const txt = fileEntry(saved.txt) ? saved.txt : null, json = fileEntry(saved.json) ? saved.json : null;
+    if (txt || json) out.saved = { ...saved, txt, json, folder: typeof saved.folder === 'string' && saved.folder ? saved.folder : (txt || json).path };
+    else delete out.saved;
+    return out;
+  }
+  // The same for a saved description (drawDescription copes with missing parts; its links must be the app's own)
+  function savedDescription(r) {
+    const files = {};
+    for (const [key, f] of Object.entries(r.files && typeof r.files === 'object' ? r.files : {})) {
+      if (f && typeof f === 'object' && appFile(f.url)) files[key] = f;
+    }
+    const moments = r.moments.filter(m => m && typeof m === 'object' && isNum(m.start)).map(m => ({ ...m,
+      end: isNum(m.end) ? m.end : m.start, frames: (Array.isArray(m.frames) ? m.frames : []).filter(f => f && appFile(f.url)) }));
+    const list = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : []);
+    // What's said: its timed lines as a transcript card takes them (its clean text, numbers and paragraphs are newer)
+    const tr = r.transcript && typeof r.transcript === 'object' ? r.transcript : null;
+    const transcript = tr && { ...tr, segments: list(tr.segments).filter(sg => isNum(sg.start) && typeof sg.text === 'string')
+      .map(sg => ({ ...sg, end: isNum(sg.end) ? sg.end : sg.start })) };
+    const summary = r.summary && typeof r.summary === 'object'
+      ? { ...r.summary, people: list(r.summary.people), key_moments: list(r.summary.key_moments) } : null;
+    const pacing = r.pacing && typeof r.pacing === 'object' ? { ...r.pacing, longest: list(r.pacing.longest) } : null;
+    return { ...r, url: safeLink(r.url), author_url: safeLink(r.author_url), files, moments, transcript, summary, pacing,
+      people: list(r.people), title: typeof r.title === 'string' && r.title ? r.title : 'Untitled',
+      notes: (Array.isArray(r.notes) ? r.notes : []).filter(n => typeof n === 'string') };
+  }
 
   // ------------------------------------------------------------------ analytics
   let lastAnalytics = null; // { result, state, id, url: the job's, nex: the NexLev part, nexBusy, nexError }
@@ -3164,6 +4015,7 @@
     providerLabels();
     claudeNexlevViews();
     drawNexlevNumbers(); // Analytics' NexLev button: NexLev may have been connected or disconnected
+    redoNotes(); // "Redo with AI" or "Set up AI transcription", as the setup is now
   }
   /* The Claude and NexLev cards follow the status, and ask again when it changed what they show: the app was started
      again with the Claude part installed, or NexLev was connected or disconnected in another window. */
@@ -3433,23 +4285,56 @@
   });
 
   // ------------------------------------------------------------------ start up
+  /* Brings back the remembered results the app still has. Those it doesn't have any more (made before it was started
+     again, or older than the last 300 jobs it keeps) leave the list, and when transcripts or descriptions the app saved
+     were among them, one note says where to find them. */
   async function restore() {
     const list = remembered();
     if (!list.length) return;
-    let jobs = [];
-    try { ({ jobs } = await api.get('/api/jobs?ids=' + list.map(x => x.id).join(','))); } catch { return; }
-    const byId = new Map(jobs.map(j => [j.id, j]));
-    const kept = [];
+    const byId = new Map();
+    try {
+      for (let i = 0; i < list.length; i += POLL_CHUNK) {
+        const { jobs } = await api.get('/api/jobs?ids=' + list.slice(i, i + POLL_CHUNK).map(x => x.id).join(','));
+        for (const j of jobs) byId.set(j.id, j);
+      }
+    } catch { return; }
+    const gone = [];
     for (const item of list) {
       const job = byId.get(item.id);
-      if (!job) continue;
-      kept.push(item);
+      if (!job) { gone.push(item); continue; }
       if (item.kind === 'transcript') addTranscriptCard(job, item.options, false, item.facts || null);
       else if (item.kind === 'download') addDownloadCard(job, item.options);
       else if (item.kind === 'describe') addDescribeCard(job, item.options);
       else if (item.kind === 'analytics') { fillAnalyticsForm(job.url, item.options); startAnalytics(job, item.options); }
     }
-    sessionStorage.setItem(STORE, JSON.stringify(kept));
+    if (!gone.length) return;
+    const ids = new Set(gone.map(x => x.id));
+    keepList(remembered().filter(x => !ids.has(x.id))); // as it is now: another tab may have added to it meanwhile
+    keepChanges(gone.map(x => [x.id, null]));
+    // Not one that failed, was stopped, or was made by a version that didn't save it: those aren't under Earlier
+    const saved = gone.filter(x => x.saved && (x.kind === 'transcript' || x.kind === 'describe'));
+    if (!saved.length) return;
+    const lost = new Set(saved.map(x => x.kind));
+    const shown = localStorage.getItem('social-toolkit-tab');
+    // Made before the app was started again, or else only dropped by it (it keeps its last 300 jobs)
+    const restarted = !!(STATUS && STATUS.run_id) && saved.some(x => x.run && x.run !== STATUS.run_id);
+    restartNote(lost.has('describe') && (!lost.has('transcript') || shown === 'describe') ? 'describe' : 'transcripts', restarted);
+  }
+
+  // Said once, at the top of the results of the tab whose results were lost: where they are now.
+  function restartNote(tab, restarted = true) {
+    if ($('#restart-note')) return;
+    const note = h('div', { class: 'restart-note', id: 'restart-note', role: 'status' },
+      icon('info'),
+      h('p', { text: (restarted ? "Results from before the app was restarted aren't shown here any more."
+        : "Older results aren't shown here any more.")
+        + ' Transcripts and descriptions are saved: find them under Earlier transcripts and Earlier descriptions.' }),
+      btn('OK', () => {
+        const had = note.contains(document.activeElement);
+        note.remove();
+        if (had) $(tab === 'describe' ? '#v-urls' : '#t-urls').focus({ preventScroll: true }); // not lost on the page
+      }, 'btn small'));
+    $(tab === 'describe' ? '#v-head' : '#t-head').before(note);
   }
 
   (async function init() {
@@ -3464,5 +4349,6 @@
     }
     statusViews();
     restore();
+    for (const kind of Object.keys(EARLIER)) loadEarlier(kind); // the count in each list's title
   })();
 })();

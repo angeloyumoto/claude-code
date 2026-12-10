@@ -10,6 +10,7 @@ one runs free on your own computer).
 | Transcript of a YouTube, TikTok, Instagram, Facebook or X video | **Transcripts** tab |
 | A Reddit post as text, with its top comments (or the transcript, if it's a video) | **Transcripts** tab |
 | Transcript of a video or audio file on your computer | **Transcripts** tab |
+| Every transcript and description you made before, searchable | **Earlier transcripts** and **Earlier descriptions**, under the results |
 | Everything in a video written out with timestamps: each shot, the people, items, on-screen text, editing and what's said | **Describe video** tab |
 | Download videos (or just the audio) from YouTube, TikTok, Instagram, Reddit, Facebook, X and 1,000+ other sites | **Download** tab |
 | Numbers for one video or post: views, likes, comments, shares, saves | **Analytics** tab |
@@ -78,8 +79,19 @@ Jobs run in the background, so you can switch tabs while they work.
 - **Reddit** gives you the post's title, text and its top comments (choose how many). Video posts are transcribed.
   Reddit now only answers apps it recognises: if it refuses, open Reddit in Firefox (logging in helps most),
   then pick Firefox under *Use my browser login* in Settings.
-- Each result shows the word count, length and speaking speed (words per minute).
-- **Copy**, save as **.txt** or **.srt** (subtitles), or tick **Timestamps** to see when each line is said.
+- Each result shows the word count, length and speaking speed (words per minute), and about how long it takes
+  to read aloud at a usual voice-over pace.
+- **Copy**, or save as **.txt** or **.srt** (subtitles).
+- **Times** sets what the text shows, and what **Copy**, **.txt** and **Copy all** give you: *None* (just the
+  words), *Paragraphs* (each paragraph with the time it starts, like *[1:05]*) or *Every line* (each caption line
+  with its time). A long transcript shows its start first: **Show all** shows the rest.
+- **Hook**: the words said in the first 15, 30 or 60 seconds (pick one) are shaded, with how many words they
+  are. **Copy hook** copies them. **Copy all hooks**, above the results, copies the hook of every finished
+  transcript, each under its title and link, ready to compare.
+- **Select some words** in a transcript to see, at the bottom of the window, how many words they are and how
+  long they take to say.
+- **Redo with AI**: YouTube's automatic captions often have almost no full stops. Those transcripts get a note
+  with a button that transcribes the audio again with AI, which writes proper sentences.
 - **Translate if it's in another language**: YouTube captions can be translated to the language you pick.
   AI transcripts can only be translated to English.
 - **Always use AI** ignores the platform's captions (useful when auto-captions are poor).
@@ -92,6 +104,19 @@ Jobs run in the background, so you can switch tabs while they work.
   and the .txt file has a line like *293,424 views · 7.7× the channel's median · Sep 7, 2026* near the top,
   under the title, the link and the video's details.
 - Pasted a channel or profile link by mistake? Its card offers **Open in Analytics**.
+- **Every transcript is kept.** Each finished transcript is saved in `Downloads/Social Toolkit/Transcripts` (in
+  your own download folder, if you changed it in Settings) as two files named after the channel, the title and
+  the video's id, for example `Curious Nature - Why bees build hexagons [dQw4w9WgXcQ].txt`: the **.txt** has the
+  title, the link, the video's details and the transcript in paragraphs (without times, and without how the video
+  did in Analytics), and the **.json** has everything the app needs to show it again, times included. Files from
+  your computer are saved under their own name, and the same video again gets *(2)* after its name. The card says
+  **Saved in Transcripts** and has **Show in folder**. If the copy can't be saved (a full disk, say), the card says
+  so, and you can still copy the transcript or press .txt.
+- **Earlier transcripts**, under the results, lists every saved transcript, newest first, also after the app was
+  closed. Type in its search box to find a title, a channel or anything that was said: it lists the transcripts
+  that have every word you type, in any order (*bees hexagons* finds *Why bees build hexagons*). **Open** shows the
+  transcript again as a card, and **Show in folder** shows its file. Transcripts saved in a download folder you
+  used before are listed too.
 
 ### Describe video
 
@@ -123,7 +148,14 @@ Everything is also saved in `Downloads/Social Toolkit/Video descriptions/<video 
 `description.md`, `description.srt` (the descriptions as subtitles, handy in an editor), `shot list.csv`
 (one row per moment, opens in Excel or Google Sheets), `A-V script.html` (a two-column script: what's seen
 next to what's heard), `description.json` and a `frames` folder with every frame, named by its time. The
-shot list and the A/V script also have download buttons on the result.
+shot list and the A/V script also have download buttons on the result, and **Copy A/V table** copies the A/V
+script as a table you can paste into Google Docs or Word. The **Transcript** part of a description has its word
+count and copies what's said, with or without times. **Copy all** and **Download all (.txt)**, above the results,
+copy or save every finished description at once.
+
+**Earlier descriptions**, under the results, lists the descriptions saved there, newest first, with the AI that
+wrote each one and what it cost. Search it by title, channel, what's said or the summary, with words in any
+order. **Open** shows the description again, and **Show in folder** shows its files.
 
 - **Detail**: *Standard* looks at a frame every 2 seconds plus every cut (up to 150 frames, so long videos are
   spread out). *High* is every second (up to 300), *Maximum* every half second (up to 600). More detail means
@@ -303,8 +335,9 @@ If Claude's install window never opens, open **Other ways** in the same card:
 
 Keep Social Toolkit open while you ask (the black window too): when it's closed, Claude says so and asks you to
 start it. Long jobs keep working in the app while Claude checks on them. Downloads go to the same folder as
-yours (`Downloads/Social Toolkit` unless you changed it). Claude gets the transcripts, numbers and file names it
-asked for, never your keys or your browser login.
+yours (`Downloads/Social Toolkit` unless you changed it), and the transcripts Claude gets are saved in its
+`Transcripts` folder too, so they show under **Earlier transcripts**. Claude gets the transcripts, numbers and file
+names it asked for, never your keys or your browser login.
 
 **What Claude may spend.** Transcripts from captions, downloads and channel numbers are free. (With NexLev
 connected, a YouTube video's captions may come through NexLev, which uses one lookup from your NexLev allowance:
@@ -397,6 +430,7 @@ button at the top right says what and **How to fix**. Common problems:
 | "Your Anthropic account is out of credit" | Add credit at platform.claude.com (Billing), or use Gemini's free tier. |
 | Gemini says you've hit your limit | Wait a minute, or use *Standard* detail (fewer frames, fewer requests). |
 | Ollama isn't found | Start the Ollama app, and check the address in Settings (normally `http://127.0.0.1:11434`). |
+| A transcript says it "wasn't saved in your Transcripts folder" | The note says why. Free some space on the disk, or choose another download folder in Settings. The transcript itself is fine: press **.txt** to keep a copy. |
 | A description has parts marked "Not described" | The AI declined or garbled that part; the notes on the card say which. Try again, or try another AI. |
 | The app won't start after updating Python | If you added Social Toolkit to Claude, quit Claude first (on Windows, right-click Claude's icon near the clock and choose **Quit**): it keeps files in that folder in use. Then delete the `.venv` folder inside `social-toolkit` and start again. |
 | The black window says "Unzip the whole folder first" | Right-click the zip file, choose **Extract All**, then open `Start-Windows.bat` inside the extracted folder. |
@@ -449,6 +483,15 @@ NexLev connection).
   for the newest stable release.
 - When something fails, the technical details go to `data/logs/app.log` (keys and passwords left out, and
   your home folder written as `~`, since its name is often yours).
+- Saved transcripts: `<download folder>/Transcripts/<Channel> - <Title> [<video id>].txt` and `.json` (the whole
+  result: the text, the timed lines and the paragraphs with their times). Names are made safe for Windows, Mac and
+  Linux, and kept short enough that the whole path stays under 240 characters as Windows counts them (an emoji or
+  a fancy letter counts as two). The copy is made in the job itself, for every transcript job, including the ones
+  Claude starts; once it's being saved, Cancel is too late and the transcript is kept. The Earlier lists
+  (`GET /api/history`) find each word typed where a word starts, in any order, and read only
+  those `.json` files and the descriptions' `description.json` files, in the current and earlier download
+  folders, never through a link out of them; what they need from each file is kept in memory until the file
+  changes, and a broken or unknown file is skipped.
 - Describe video: ffmpeg picks frames in one pass (a fixed interval plus measured scene cuts, within the
   detail's frame limit), they're sent to the AI in batches of up to 20 with the matching transcript lines, the
   measured sounds, the on-screen text read by [RapidOCR](https://github.com/RapidAI/RapidOCR), a running

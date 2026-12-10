@@ -429,7 +429,7 @@ def test_the_transcript_says_how_the_post_did():
     ])
     assert got[0]["line"] == "293,424 views · 7.7× the channel's median · Sep 7, 2026"
     assert got[0]["header"].split("\n") == [
-        r["title"], r["url"], "Curious Nature · YouTube · 17:13 · 2,410 words · 150 wpm",
+        r["title"], r["url"], "Curious Nature · YouTube · 17:13 · 2,410 words · 150 words a minute",
         "293,424 views · 7.7× the channel's median · Sep 7, 2026", "Source: YouTube captions (added by the creator)"]
     assert got[1]["line"] == "1,200 upvotes · 3.0× the subreddit's median · ≈ Sep 7, 2026"
     assert got[2]["line"] == "3,400,000 views · Sep 7, 2026"  # a single post: no median

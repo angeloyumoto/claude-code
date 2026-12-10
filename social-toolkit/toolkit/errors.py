@@ -42,6 +42,10 @@ MAC_FOLDER_HINT = (
     "picked (Downloads Folder, Desktop Folder or Documents Folder), or choose another download folder in "
     "Settings."
 )
+# Said by every note on a transcript whose copy couldn't be saved in the Transcripts folder (transcripts.py). The
+# Claude app connection leaves those notes out: they are about the page (its .txt button), and Claude isn't told
+# about that folder at all.
+NOT_SAVED_MARK = "wasn't saved in your Transcripts folder"
 BOT_CHECK_HINT = "YouTube wants a login check. " + COOKIE_HINT
 CAPTCHA_HINT = (
     "YouTube wants a robot check from this network. Wait a while or try another network; setting your "

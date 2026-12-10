@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import errno
 import hashlib
+import json
+import math
 import mimetypes
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -25,11 +29,11 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import ClientDisconnect
 
-from . import APP_NAME, __version__, analytics, applog, claude_setup, describe, downloader, ocr, python_rule, \
-    settings, sounds, transcripts, uploads, vision, whisper_engine, youtube_api, ytdlp_utils
+from . import APP_NAME, __version__, analytics, applog, captions, claude_setup, describe, downloader, ocr, \
+    python_rule, settings, sounds, transcripts, uploads, vision, whisper_engine, youtube_api, ytdlp_utils
 from .errors import ToolkitError
 from .jobs import JobManager
-from .platforms import BROWSER_UA, split_urls
+from .platforms import BROWSER_UA, PLATFORM_NAMES, split_urls
 from .ytdlp_utils import ffmpeg_path, ytdlp_version
 
 # Connecting NexLev has its own files. The app must start without them, whatever goes wrong in them: everything
@@ -51,6 +55,9 @@ RUNNERS = {"transcript": transcripts.run, "download": downloader.run, "analytics
 MAX_URLS = 50
 MAX_DESCRIBE = 10  # each one downloads a video and makes many AI requests
 MAX_POLL_IDS = 200  # the page asks about its jobs in groups of this many (web/app.js poll)
+# A new one each time the app starts (in /api/status): the page tells results lost to a restart from results the app
+# let go of (it keeps its last 300 jobs)
+RUN_ID = os.urandom(6).hex()
 
 
 
@@ -136,10 +143,32 @@ def create_jobs(req: JobRequest):
     if req.type == "describe" and req.options.get("from_claude"):
         _allow_claude_describes(req.options.get("provider"), len(urls) + len(files))
     options = {k: v for k, v in req.options.items() if k != "upload_id"}
-    created = [jobs.submit(req.type, url, dict(options), RUNNERS[req.type]) for url in urls]
-    created += [jobs.submit(req.type, name, {**options, "upload_id": upload_id}, RUNNERS[req.type])
-                for upload_id, name in files]
+    run = _runner(req.type)
+    created = [jobs.submit(req.type, url, dict(options), run) for url in urls]
+    created += [jobs.submit(req.type, name, {**options, "upload_id": upload_id}, run) for upload_id, name in files]
     return {"jobs": [j.to_dict() for j in created]}
+
+
+def _runner(kind: str):
+    """What runs a job of this kind. Every place a job is made takes it from here: a transcript job also keeps a copy
+    of the finished transcript in the Transcripts folder, whoever started it (the page, or Claude through
+    toolkit_mcp.py) and whatever runner RUNNERS holds (the tests and the test servers put stand-ins there)."""
+    run = RUNNERS[kind]
+    return _and_save(run) if kind == "transcript" else run
+
+
+def _and_save(run):
+    """run, then transcripts.save_result on its result, in the job itself (after the transcript is made, never in
+    the request that asks for it). Saving never fails the job: a disk problem only adds a note to the result."""
+    def run_and_save(job):
+        result = run(job)
+        # Cancelled while it finished: nothing is saved. From here on Cancel is too late: the transcript is done, and
+        # a job shown as cancelled must not leave its files in the Transcripts folder.
+        job.finish_now()
+        return transcripts.save_result(result, job)
+
+    run_and_save.__wrapped__ = run
+    return run_and_save
 
 
 def _allow_claude_describes(provider, count: int) -> None:
@@ -338,6 +367,7 @@ def status():
         "mcp": bool(_quietly(claude_setup.mcp_installed, False)),
         "nexlev": _quietly(_nexlev_brief, {"connected": False, "account": None, "needs_sign_in": False,
                                            "captions": "blocked"}),
+        "run_id": RUN_ID,
     }
 
 
@@ -702,6 +732,345 @@ def thumbnail(url: str):
     return Response(data, media_type=ctype, headers={"Cache-Control": "private, max-age=86400",
                                                      "Content-Security-Policy": "default-src 'none'; sandbox",
                                                      **SAFE_HEADERS})
+
+
+# --------------------------------------------------------------------------- Earlier transcripts and descriptions
+# What was saved: transcripts in "<download folder>/Transcripts" (transcripts.save_result), descriptions in
+# "<download folder>/Video descriptions/<video>/description.json" (describe.run), in the current and earlier download
+# folders. Only those files are read, never through a link (symlink) out of their download folder, and their links
+# go through /api/files, so its checks apply.
+
+HISTORY_FOLDERS = {"transcripts": transcripts.TRANSCRIPTS_FOLDER, "descriptions": describe.OUTPUT_FOLDER}
+HISTORY_PAGE = 100  # the most items one answer lists
+MAX_HISTORY_JSON = 32 * 1024 * 1024  # a bigger file isn't one the app saved: it's skipped, never read
+SEARCH_CHARS = 2_000_000  # how much of each item's text search looks through
+SNIPPET = 160  # characters of text around what was found
+_history_cache: dict[str, dict[str, tuple]] = {kind: {} for kind in HISTORY_FOLDERS}
+_history_lock = threading.Lock()
+
+
+@app.get("/api/history")
+def history(kind: str = "transcripts", q: str = "", offset: int = 0, limit: int = 20):
+    """The Earlier transcripts and Earlier descriptions lists, newest first: {items, total, has_more}.
+
+    Each item: kind ("transcript" or "description"), title, channel, platform, platform_name, url (the video's link),
+    duration (seconds or null), words, saved_at (ISO time), thumbnail (a link the page can show, or null), json_url
+    (/api/files link to the saved JSON), folder (the path POST /api/open-folder takes for Show in folder: the .txt,
+    or the JSON when there's none, in its download folder), txt and json (file entries, as downloader.file_entry
+    makes them; txt is null when there's none). Transcripts also have source; descriptions provider, described_by
+    and cost (US dollars) when known. With q: only items that have every word of it (in any order and any case,
+    each in the title, the channel or the saved text; _search_patterns), each with snippet, about 160 characters of
+    the text around the first place one of them is said (else the text's start).
+
+    The short fields are kept in memory by each file's modified time and size, so hundreds of items answer fast. A
+    broken, odd or very big JSON file is skipped, never an error."""
+    if kind not in HISTORY_FOLDERS:
+        raise HTTPException(400, "Unknown list: ask for transcripts or descriptions.")
+    offset, limit = max(0, offset), min(max(1, limit), HISTORY_PAGE)
+    with _history_lock:
+        found = _saved_items(kind)
+    patterns = _search_patterns(q)
+    if patterns:
+        hits = []
+        for saved in found:
+            entry, first = saved[0], None  # first: where the text first says one of the words
+            for pattern in patterns:
+                said = pattern.search(entry["text"])
+                if said is None and not pattern.search(entry["fields"]["title"]) \
+                        and not pattern.search(entry["fields"]["channel"] or ""):
+                    break  # a word it doesn't have
+                if said is not None and (first is None or said.start() < first.start()):
+                    first = said
+            else:
+                hits.append((*saved, _snippet(entry["text"], first)))
+        found = hits
+    shown = found[offset:offset + limit]
+    page = []
+    for saved in shown:
+        try:
+            page.append(_history_item(kind, *saved))
+        except (OSError, ValueError, RuntimeError):  # moved or deleted while the list was made: left out
+            continue
+    return {"items": page, "total": len(found), "has_more": offset + len(shown) < len(found)}
+
+
+APOSTROPHES = "'’‘ʼ"  # typed straight, often written curly in titles and captions (you’re)
+# Scripts written without spaces between words (Chinese, Japanese, Thai, Lao, Myanmar, Khmer)
+NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+def _search_patterns(q: str) -> list[re.Pattern]:
+    """One pattern for each word typed (in the first 200 characters), in any case, found where a word starts ("hex"
+    finds "hexagons", and "4" finds "Video 40" but not "Video 04"), or anywhere in a script written without spaces.
+    The quotes, commas and other marks around a word don't count, and apostrophes are optional: "youre", "you're"
+    and "you’re" find each other. The page shades the words the same way (app.js markWords)."""
+    patterns = []
+    for word in q[:200].split():
+        bare = re.sub(r"^\W+|\W+$", "", word) or word
+        letters = [c for c in bare if c not in APOSTROPHES] or list(bare)
+        start = r"(?<!\w)" if re.match(r"\w", letters[0]) and not NO_SPACES.match(letters[0]) else ""
+        patterns.append(re.compile(start + f"[{APOSTROPHES}]?".join(map(re.escape, letters)), re.IGNORECASE))
+    return patterns
+
+
+def _saved_items(kind: str) -> list[tuple[dict, Path, Path, list[Path]]]:
+    """(entry, path, its download folder, the folders listed before it) of every saved item of this kind, newest
+    first. entry: what _read_saved made, from the cache when the file's modified time and size haven't changed. Hold
+    _history_lock."""
+    cache, out, seen = _history_cache[kind], [], set()
+    for path, base, before in _history_files(kind):
+        key = str(path)
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        seen.add(key)
+        stamp = (st.st_mtime_ns, st.st_size)
+        hit = cache.get(key)
+        if hit is None or hit[0] != stamp:
+            try:
+                hit = cache[key] = (stamp, _read_saved(kind, path, st))
+            except OSError:  # can't be read right now (a cloud file while offline, a file in use): not kept, so
+                continue     # the next list tries it again
+        if hit[1] is not None:
+            out.append((hit[1], path, base, before))
+    for key in [key for key in cache if key not in seen]:  # files that are gone
+        del cache[key]
+    out.sort(key=lambda saved: (-saved[0]["ts"], str(saved[1])))
+    return out
+
+
+def _history_files(kind: str) -> list[tuple[Path, Path, list[Path]]]:
+    """(the saved JSON file, its download folder, the download folders listed before that one), all resolved, for
+    every file of this kind inside a download folder. A file /api/files would find in an earlier listed folder
+    instead (one with the same name there) is left out: its links would open the other one."""
+    try:
+        folders = settings.download_folders()
+    except Exception:  # noqa: BLE001 - settings that can't be read: nothing to list
+        return []
+    out, bases, seen = [], [], set()
+    for folder in folders:
+        try:
+            base = folder.resolve()
+            where = (base / HISTORY_FOLDERS[kind]).resolve()
+        except (OSError, ValueError, RuntimeError):
+            continue
+        before, bases = list(bases), [*bases, base]
+        if where in seen or base not in where.parents:  # listed already, or a link out of the folder
+            continue
+        seen.add(where)
+        try:
+            with os.scandir(where) as listing:
+                names = [entry.name for entry in listing]
+        except OSError:
+            continue
+        for name in names:
+            if not _sendable(name):  # a name that isn't proper text (made by another program): no link can lead to it
+                continue
+            if kind == "transcripts":
+                if not name.lower().endswith(".json"):
+                    continue
+                candidate = where / name
+            else:
+                candidate = where / name / "description.json"  # each description has its own folder
+            try:
+                real = candidate.resolve()
+                if real in seen or base not in real.parents or not real.is_file():
+                    continue
+                if _found_before(real.relative_to(base).as_posix(), before):
+                    continue
+            except (OSError, ValueError, RuntimeError):
+                continue
+            seen.add(real)
+            out.append((real, base, before))
+    return out
+
+
+def _found_before(rel: str, bases: list[Path]) -> bool:
+    """Would _safe_file find this path in one of these (earlier listed) download folders?"""
+    for base in bases:
+        try:
+            target = (base / rel).resolve()
+            if target != base and base in target.parents and target.is_file():
+                return True
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return False
+
+
+def _read_saved(kind: str, path: Path, st: os.stat_result) -> dict | None:
+    """What the lists need from one saved file: {ts (when it was saved), fields (the item's short fields), text (what
+    search looks through, on one line), thumbnail}; None when it isn't a transcript or description the app saved.
+    OSError when the file can't be read at the moment (_saved_items doesn't keep that answer)."""
+    if st.st_size > MAX_HISTORY_JSON:
+        return None
+    raw = path.read_bytes()
+    try:
+        data = json.loads(raw.decode("utf-8-sig", "replace"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        return _transcript_entry(data, st) if kind == "transcripts" else _description_entry(data, st)
+    except Exception:  # noqa: BLE001 - an odd file is skipped, never an error
+        return None
+
+
+def _number(value) -> float | None:
+    """A count, a length or a cost from a saved file: a number, not below zero (else None)."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        return value if math.isfinite(value) and value >= 0 else None
+    except OverflowError:  # a whole number too big for the rest of the app
+        return None
+
+
+def _sendable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _clean(text: str) -> str:
+    """Text the page can be sent: half an emoji (written as \\ud83d in a file edited by hand) becomes "?"."""
+    return text if _sendable(text) else text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _short(value, chars: int) -> str | None:
+    return (_clean(" ".join(value.split())[:chars]) or None) if isinstance(value, str) else None
+
+
+def _common_fields(d: dict) -> dict:
+    platform = _short(d.get("platform"), 40) or "other"
+    platform_name = _short(d.get("platform_name"), 40) or PLATFORM_NAMES.get(platform, "Web")
+    url = d.get("url")
+    return {"title": _short(d.get("title"), 300) or "Untitled", "channel": _short(d.get("author"), 200),
+            "platform": platform, "platform_name": platform_name,
+            "url": _clean(url) if isinstance(url, str) and re.match(r"https?://", url, re.IGNORECASE) else None,
+            "duration": _number(d.get("duration"))}
+
+
+def _search_text(*parts) -> str:
+    return _clean(" ".join(" ".join(part for part in parts if isinstance(part, str)).split())[:SEARCH_CHARS])
+
+
+def _transcript_entry(d: dict, st: os.stat_result) -> dict | None:
+    text = d.get("text")
+    if not isinstance(text, str):
+        return None  # not a transcript
+    stats = d.get("stats") if isinstance(d.get("stats"), dict) else {}
+    words = _number(stats.get("words"))
+    saved = d.get("saved") if isinstance(d.get("saved"), dict) else {}
+    return {"ts": _iso_seconds(saved.get("saved_at")) or st.st_mtime,
+            "fields": {"kind": "transcript", **_common_fields(d),
+                       "words": int(words) if words is not None else captions.count_words(text),
+                       "source": _short(d.get("source"), 200)},
+            "text": _search_text(text), "thumbnail": d.get("thumbnail")}
+
+
+def _description_entry(d: dict, st: os.stat_result) -> dict | None:
+    if not isinstance(d.get("moments"), list):
+        return None  # not a description
+    said, words = "", None
+    transcript = d.get("transcript") if isinstance(d.get("transcript"), dict) else None
+    if transcript is not None:
+        said = transcript.get("text")
+        if not isinstance(said, str):  # saved before descriptions had the transcript's text
+            segments = transcript.get("segments") if isinstance(transcript.get("segments"), list) else []
+            lines = [s for s in segments if isinstance(s, dict) and isinstance(s.get("text"), str)]
+            try:
+                said = captions.to_plain_text(lines)
+            except (KeyError, TypeError, ValueError):
+                said = " ".join(s["text"] for s in lines)
+        stats = transcript.get("stats") if isinstance(transcript.get("stats"), dict) else {}
+        words = int(stats["words"]) if _number(stats.get("words")) is not None else captions.count_words(said)
+    usage = d.get("usage") if isinstance(d.get("usage"), dict) else {}
+    summary = d.get("summary") if isinstance(d.get("summary"), dict) else {}
+    return {"ts": st.st_mtime,
+            "fields": {"kind": "description", **_common_fields(d), "words": words,
+                       "provider": _short(d.get("provider"), 40), "described_by": _short(d.get("described_by"), 100),
+                       "cost": _number(usage.get("cost_usd"))},
+            "text": _search_text(said, summary.get("overview")), "thumbnail": d.get("thumbnail")}
+
+
+def _iso_seconds(value) -> float | None:
+    """A time saved as ISO text, as a timestamp; None when it isn't one this computer can show."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = dt.datetime.fromisoformat(value).timestamp()
+        _local_iso(when)
+        return when
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _local_iso(timestamp: float) -> str:
+    return dt.datetime.fromtimestamp(timestamp).astimezone().isoformat("T", "seconds")
+
+
+def _snippet(text: str, found: re.Match | None) -> str:
+    """About SNIPPET characters of text around what was found (or its start), cut at whole words."""
+    if found is None:
+        lo, hi = 0, min(len(text), SNIPPET)
+    else:
+        middle = (found.start() + found.end()) // 2
+        lo = min(max(0, middle - SNIPPET // 2), found.start(), max(0, len(text) - SNIPPET))
+        hi = min(len(text), max(lo + SNIPPET, found.end()))
+    if lo > 0 and text[lo - 1] != " ":
+        space = text.rfind(" ", max(0, lo - 20), lo)
+        lo = space + 1 if space != -1 else lo
+    if hi < len(text) and text[hi] != " ":
+        space = text.find(" ", hi, hi + 20)
+        hi = space if space != -1 else hi
+    return ("…" if lo > 0 else "") + text[lo:hi].strip() + ("…" if hi < len(text) else "")
+
+
+def _history_item(kind: str, entry: dict, path: Path, base: Path, before: list[Path],
+                  snippet: str | None = None) -> dict:
+    """One item of /api/history: the cached short fields, with where the files are now."""
+    item = dict(entry["fields"])
+    try:
+        item["saved_at"] = _local_iso(entry["ts"])
+    except (ValueError, OverflowError, OSError):  # a file dated before year 1 or after 9999
+        item["saved_at"] = None
+    json_entry = downloader.file_entry(str(path), base)
+    companion = path.with_suffix(".txt") if kind == "transcripts" else path.parent / "description.txt"
+    txt_entry = None
+    try:
+        real = companion.resolve()
+        if base in real.parents and real.is_file() and not _found_before(real.relative_to(base).as_posix(), before):
+            txt_entry = downloader.file_entry(str(real), base)
+    except (OSError, ValueError, RuntimeError):
+        pass
+    item.update(thumbnail=_thumbnail(entry.get("thumbnail"), path, base), json_url=json_entry["url"],
+                folder=(txt_entry or json_entry)["path"], txt=txt_entry, json=json_entry)
+    if snippet is not None:
+        item["snippet"] = snippet
+    return item
+
+
+def _thumbnail(value, path: Path, base: Path) -> str | None:
+    """A picture the page can show: a web link, a small picture written into the page (the test servers' samples), or
+    a description's first frame, found where its folder is now (it may be in an earlier download folder)."""
+    if not isinstance(value, str):
+        return None
+    if value.startswith("/api/files/"):
+        frame = path.parent / "frames" / unquote(value).rsplit("/", 1)[-1]
+        try:
+            real = frame.resolve()
+            if base in real.parents and real.is_file():
+                return downloader.file_entry(str(real), base)["url"]
+        except (OSError, ValueError, RuntimeError):
+            pass
+        return None
+    if re.match(r"https?://", value, re.IGNORECASE) or (value.startswith("data:image/") and len(value) <= 10_000):
+        return _clean(value)
+    return None
 
 
 class OpenRequest(BaseModel):

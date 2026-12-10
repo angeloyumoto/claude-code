@@ -206,8 +206,33 @@ button.btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
   max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   font-size: 15px; line-height: 1.65; margin: 0;
 }
-.transcript .ts { color: var(--text-2); font-variant-numeric: tabular-nums; margin-right: 6px; }
+.transcript .ts { color: var(--text-2); font-variant-numeric: tabular-nums; margin-right: 2px; }
 .transcript a.ts:hover { color: var(--accent); }
+/* "Show all (2,314 words)": the whole transcript, without its own scrollbar */
+.transcript.full { max-height: none; }
+button.show-all { justify-self: start; }
+/* The hook: what's said in the first seconds, shaded in the transcript, with its own strip above the buttons */
+mark.hook { background: color-mix(in srgb, var(--accent) 18%, transparent); color: inherit; border-radius: 3px; }
+@media (prefers-color-scheme: dark) { mark.hook { background: color-mix(in srgb, var(--accent) 30%, transparent); } }
+.hook-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 7px 8px 7px 12px; border-radius: 8px; background: var(--accent-wash); }
+.hook-label { font-weight: 650; font-size: 14px; }
+.hook-count { font-size: 13px; color: var(--text-2); }
+.hook-count b { color: var(--text); font-weight: 600; }
+.hook-bar > .btn { margin-left: auto; }
+/* A choice of a few buttons (the hook's length, the times in a transcript): the one picked stands out */
+.seg { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; background: var(--surface-2); }
+.seg button { font: inherit; font-size: 13px; line-height: 1.5; padding: 2px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer; }
+.seg button:hover { color: var(--text); }
+.seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); font-weight: 550; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16); }
+@media (prefers-color-scheme: dark) { .seg button[aria-pressed="true"] { background: rgba(255, 255, 255, 0.16); box-shadow: none; } }
+.hook-bar .seg { background: var(--surface); }
+.hook-bar .seg button[aria-pressed="true"] { background: var(--accent-strong); color: #fff; box-shadow: none; }
+.seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.seg-label { font-size: 13px; color: var(--text-2); padding: 0 3px 0 6px; }
+/* "Saved in Transcripts", with a tick */
+.saved-chip svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; color: var(--good); }
+/* "These captions have almost no full stops…" with its button */
+.notes li.redo { color: var(--text); }
 
 /* progress */
 .progress { display: grid; gap: 6px; }
@@ -591,6 +616,49 @@ input[type="number"] {
 .btn.danger-text { color: var(--critical-text); border-color: color-mix(in srgb, var(--critical) 55%, transparent); }
 
 .empty { text-align: center; color: var(--text-2); padding: 28px 12px; font-size: 14px; }
+
+/* After the app was started again: where the results from before are */
+.restart-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--radius); background: var(--accent-wash); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+.restart-note > svg { width: 18px; height: 18px; flex: none; margin-top: 2px; color: var(--accent-strong); }
+@media (prefers-color-scheme: dark) { .restart-note > svg { color: var(--accent); } }
+.restart-note p { margin: 0; flex: 1; min-width: 0; }
+
+/* ---------- earlier transcripts and descriptions */
+details.earlier { padding: 0; }
+details.earlier > summary { cursor: pointer; padding: 14px 20px; font-weight: 650; font-size: 15px; list-style-position: inside; }
+details.earlier > summary::marker { color: var(--text-2); }
+details.earlier[open] > summary { border-bottom: 1px solid var(--border); }
+.earlier-body { display: grid; gap: 12px; padding: 14px 20px 18px; }
+.earlier-find input { width: 100%; max-width: 440px; }
+.earlier-list { display: grid; }
+.earlier-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 6px 14px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
+.earlier-row:first-child { border-top: 0; padding-top: 0; }
+.earlier-thumb { width: 96px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: var(--surface-2); display: block; }
+.earlier-text { min-width: 0; display: grid; gap: 2px; }
+.earlier-name { font-weight: 600; overflow-wrap: anywhere; }
+.earlier-facts, .snippet { font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
+.snippet mark { background: color-mix(in srgb, var(--warning) 45%, transparent); color: var(--text); border-radius: 2px; }
+.earlier-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.earlier-empty { margin: 0; color: var(--text-2); font-size: 14px; }
+.earlier-body > .btn { justify-self: start; }
+
+/* The words selected in a transcript, and how long they take to say: at the bottom of the window, like the messages
+   (a message hides it while it shows) */
+.sel-pill {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 55;
+  width: max-content; max-width: calc(100vw - 32px); padding: 7px 14px; border-radius: 8px;
+  background: var(--text); color: var(--surface); font-size: 13px; text-align: center; font-variant-numeric: tabular-nums;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18); pointer-events: none;
+  transition: visibility 0s linear 0.2s; /* back once the message has faded out */
+}
+#toast.show + .sel-pill { visibility: hidden; transition: none; }
+
+/* A description's "Said in the first 30 s", and the tools over its transcript */
+.said-hook { margin-top: 8px; }
+.said-head { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.said-hook p { margin-top: 2px; }
+.said-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+.said-tools .grow { flex: 1; }
 .platform-row { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--text-2); font-size: 13px; margin-top: 10px; }
 .platform-row span { display: inline-flex; align-items: center; gap: 6px; }
 
@@ -635,6 +703,12 @@ input[type="number"] {
   dl.fields { grid-template-columns: 1fr; gap: 0 0; }
   dl.fields dd { margin-bottom: 6px; }
   .toolbar.slim input[type="search"] { flex: 1 1 100%; width: auto; }
+  /* An earlier transcript: a smaller picture, the buttons under the title */
+  .earlier-row { grid-template-columns: 72px minmax(0, 1fr); align-items: start; }
+  .earlier-thumb { width: 72px; }
+  .earlier-actions { grid-column: 2; }
+  details.earlier > summary { padding: 14px 16px; }
+  .earlier-body { padding: 12px 16px 16px; }
   /* The AI choices: the description goes under the name; a row's button goes under its text. */
   .radio-cards.list > label { grid-template-columns: minmax(0, 1fr); }
   .choice-settings { padding-left: 16px; }

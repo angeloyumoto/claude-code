@@ -13,7 +13,10 @@ from . import settings
 MAX_BYTES = 20 * 1024 ** 3  # 20 GB
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+# Names Windows keeps for devices (Microsoft's "Naming Files, Paths, and Namespaces", and Python's ntpath.isreserved):
+# also with the superscript digits ¹ ² ³, and the console's CONIN$ and CONOUT$
+_RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$",
+             *(f"{port}{n}" for port in ("com", "lpt") for n in "0123456789¹²³")}
 
 
 def upload_root() -> Path:

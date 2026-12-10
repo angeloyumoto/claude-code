@@ -28,7 +28,7 @@
   <section class="panel" id="tab-transcripts" role="tabpanel" aria-labelledby="tabbtn-transcripts">
     <div class="intro">
       <h1>Transcripts</h1>
-      <p>Paste one or more links, one per line. Captions are used when they exist; otherwise the audio is transcribed with AI.</p>
+      <p>Paste one or more links, one per line. Captions are used when they exist; otherwise the audio is transcribed with AI. Each transcript is also saved as a .txt file in your Social Toolkit folder, under Transcripts.</p>
     </div>
     <form class="card" id="transcript-form">
       <label for="t-urls" class="muted small">Links</label>
@@ -72,11 +72,20 @@
       <h2>Results</h2>
       <div class="btn-row">
         <button class="btn small" id="t-copy-all" type="button">Copy all</button>
+        <button class="btn small" id="t-copy-hooks" type="button" title="The first seconds of every video: its title, views and link, then what's said">Copy all hooks</button>
         <button class="btn small" id="t-save-all" type="button">Download all (.txt)</button>
         <button class="btn small ghost" id="t-clear" type="button">Clear</button>
       </div>
     </div>
     <div class="results" id="t-results"></div>
+    <details class="card earlier" id="t-earlier" hidden>
+      <summary><span id="t-earlier-title">Earlier transcripts</span></summary>
+      <div class="earlier-body">
+        <div class="earlier-find"><input type="search" id="t-earlier-q" placeholder="Find by title, channel or words said…" aria-label="Find earlier transcripts by title, channel or words said" spellcheck="false"></div>
+        <div class="earlier-list" id="t-earlier-list"></div>
+        <button class="btn small" id="t-earlier-more" type="button" hidden>Show more</button>
+      </div>
+    </details>
   </section>
 
   <!-- ======================= DESCRIBE VIDEO ======================= -->
@@ -120,9 +129,21 @@
     </form>
     <div class="results-head" id="v-head" hidden>
       <h2>Descriptions</h2>
-      <div class="btn-row"><button class="btn small ghost" id="v-clear" type="button">Clear finished</button></div>
+      <div class="btn-row">
+        <button class="btn small" id="v-copy-all" type="button">Copy all</button>
+        <button class="btn small" id="v-save-all" type="button">Download all (.txt)</button>
+        <button class="btn small ghost" id="v-clear" type="button">Clear finished</button>
+      </div>
     </div>
     <div class="results" id="v-results"></div>
+    <details class="card earlier" id="v-earlier" hidden>
+      <summary><span id="v-earlier-title">Earlier descriptions</span></summary>
+      <div class="earlier-body">
+        <div class="earlier-find"><input type="search" id="v-earlier-q" placeholder="Find by title, channel or words said…" aria-label="Find earlier descriptions by title, channel or words said" spellcheck="false"></div>
+        <div class="earlier-list" id="v-earlier-list"></div>
+        <button class="btn small" id="v-earlier-more" type="button" hidden>Show more</button>
+      </div>
+    </details>
   </section>
 
   <!-- ======================= DOWNLOAD ======================= -->
@@ -534,6 +555,7 @@
 
 <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
+<div id="sel-pill" class="sel-pill" aria-live="polite" hidden></div>
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -833,8 +833,9 @@ def test_youtube_blocked_gets_the_captions_through_nexlev(monkeypatch, fake_job,
     assert result["sound_tags"] == [{"start": 5.3, "end": 6.0, "label": "Music"}]
     assert (result["url"], result["platform"], result["language"]) == (YT, "youtube", "en")
     assert result["title"] == "100 pilots fight for a private jet" and video_details == [VIDEO]
-    # the same shape as a transcript from YouTube's own captions
-    assert set(result) == set(transcripts.build_result(YT, "youtube", {}, [], "", "en")) | {"sound_tags"}
+    # the same shape as a transcript from YouTube's own captions (which always has timed lines, so paragraphs too)
+    timed = [{"start": 0.0, "end": 1.0, "text": "A line."}]
+    assert set(result) == set(transcripts.build_result(YT, "youtube", {}, timed, "", "en")) | {"sound_tags"}
     assert "Asking NexLev for the captions…" in job.stages
 
 

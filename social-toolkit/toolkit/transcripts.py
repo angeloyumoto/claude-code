@@ -10,16 +10,24 @@ Order of attempts:
 
 from __future__ import annotations
 
+import datetime as dt
+import errno
+import json
+import math
 import os
+import re
 import shutil
 import tempfile
+import threading
+from pathlib import Path
 
 import requests
 import yt_dlp
 from yt_dlp.networking import Request
 
 from . import applog, captions, reddit, settings, uploads, whisper_engine
-from .errors import ToolkitError, friendly
+from .downloader import file_entry
+from .errors import MAC_FOLDER_HINT, NOT_SAVED_MARK, ToolkitError, friendly
 from .jobs import JobCancelled
 from .platforms import BROWSER_UA, PLATFORM_NAMES, classify, ytdlp_url
 from .ytdlp_utils import first_media_entry, meta_from_info, open_link, platform_from_info, site_options
@@ -233,9 +241,11 @@ def _nexlev_captions(job, url: str, video_id: str, lang: str) -> tuple[dict | No
 
 
 def build_result(url, platform, meta, segments, source, language, notes=None, extra=None, text=None) -> dict:
+    """A transcript result. paragraphs: the clean paragraphs of the timed lines, each with the time it starts
+    ({start, end, text}); only when there are timed lines (a Reddit post's are its video's)."""
     text = text if text is not None else captions.to_plain_text(segments)
     duration = meta.get("duration") or (segments[-1]["end"] if segments else None)
-    return {
+    result = {
         "url": url,
         "platform": platform,
         "platform_name": PLATFORM_NAMES.get(platform, "Web"),
@@ -252,10 +262,179 @@ def build_result(url, platform, meta, segments, source, language, notes=None, ex
         "source": source,
         "segments": segments,
         "text": text,
-        "stats": captions.text_stats(text, duration),
-        "notes": notes or [],
-        "extra": extra or {},
     }
+    if segments:
+        result["paragraphs"] = captions.to_paragraphs(segments)
+    result.update({"stats": captions.text_stats(text, duration), "notes": notes or [], "extra": extra or {}})
+    return result
+
+
+# --------------------------------------------------------------------------- a copy in the Transcripts folder
+
+TRANSCRIPTS_FOLDER = "Transcripts"  # in the download folder, next to describe.py's "Video descriptions"
+# Windows refuses a whole path of 260 characters or more (as it counts them: _units): with " (2)" and ".json" added,
+# names stay under this
+MAX_PATH = 239
+NAME_BYTES = 200  # most disks allow 255 bytes for a name, and an emoji takes 4
+MIN_NAME = 12  # in a download folder too deep for the rule above, the shortest name that still says what it is
+_save_lock = threading.Lock()  # jobs run side by side: two copies of one video mustn't pick the same name
+NOT_SAVED = f"this transcript {NOT_SAVED_MARK}"  # the Claude app connection leaves these notes out
+KEEP_IT = "Press .txt to keep a copy."
+
+
+def _clock(seconds) -> str:
+    """1:05 or 1:02:03, rounded like the page's own (web/app.js fmt.dur)."""
+    total = math.floor(float(seconds) + 0.5)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def _number(value) -> bool:
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:  # a whole number too big to be a count of words or seconds
+        return False
+
+
+def file_text(result: dict) -> str:
+    """The transcript as the card's .txt button saves it: the title, the link, the details, where the words came
+    from, then the text (the page's transcriptHeader, without what only the page knows: Analytics' numbers)."""
+    text = result.get("text") if isinstance(result.get("text"), str) else ""
+    stats = result.get("stats") if isinstance(result.get("stats"), dict) else {}
+    words = stats.get("words") if _number(stats.get("words")) else captions.count_words(text)
+    duration = result.get("duration")
+    bits = [result.get("author"), result.get("platform_name"),
+            _clock(duration) if _number(duration) and duration > 0 else None,
+            f"{round(words):,} words", f"{stats['wpm']} words a minute" if stats.get("wpm") else None]
+    lines = [result.get("title") or "Untitled", result.get("url"),
+             " · ".join(str(b) for b in bits if b), f"Source: {result['source']}" if result.get("source") else None]
+    return "\n".join(str(line) for line in lines if line) + "\n\n" + text
+
+
+def _units(text: str) -> int:
+    """How long Windows counts a text to be (UTF-16): an emoji or a "fancy letter" (𝐁𝐞𝐞𝐬, common in TikTok and
+    Instagram captions) is one character here but two there."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _cut(text: str, chars: int) -> str:
+    """At most `chars` characters as Windows counts them (_units) and NAME_BYTES bytes, without a space or a dot at
+    the end (Windows drops those)."""
+    text = text[:max(chars, 1)]
+    while text and (_units(text) > max(chars, 1) or len(text.encode("utf-8", "surrogatepass")) > NAME_BYTES):
+        text = text[:-1]
+    return text.rstrip(" .")
+
+
+def file_stem(result: dict, folder: Path) -> str:
+    """The saved files' name without ".txt": "<Channel> - <Title> [<video id>]", or a file's own name for a file from
+    the computer. Safe on Windows, Mac and Linux (uploads.safe_name), and cut so that the whole path stays under 240
+    characters as Windows counts them (_units), with " (2)" and ".json" added (in a download folder too deep for that,
+    the title alone, cut short)."""
+    def plain(value) -> str:
+        # Slashes would cut the name short in safe_name (it keeps the last part of a path): "AC/DC", "u/someone"
+        value = str(value or "").encode("utf-8", "replace").decode("utf-8")  # no half emoji a disk would refuse
+        return " ".join(value.replace("/", "_").replace("\\", "_").split())
+
+    title, channel = plain(result.get("title")) or "Untitled", plain(result.get("author"))
+    url, ident = result.get("url"), ""
+    if isinstance(url, str) and url:
+        try:
+            ident = re.sub(r"[^\w-]", "", classify(url).id or "")[:24]
+        except Exception:  # noqa: BLE001 - a name without the id is fine
+            ident = ""
+    tail = f" [{ident}]" if ident else ""
+    base = uploads.safe_name(f"{_cut(channel, 50)} - {title}" if channel else title, "Transcript")
+    room = MAX_PATH - _units(os.path.abspath(folder)) - len(os.sep) - len(" (99).json")
+    if room - len(tail) < MIN_NAME:  # a download folder so deep there's no room for both: the title without the id
+        tail = ""
+    # safe_name again after the cut: it can end in a name Windows keeps for itself ("CON . . ." cut to "CON")
+    return uploads.safe_name(_cut(base, max(room - len(tail), MIN_NAME)), "Transcript") + tail
+
+
+def save_result(result, job=None):
+    """Keep a copy of a finished transcript in <download folder>/Transcripts: "<name>.txt" (file_text) and
+    "<name>.json" (the whole result), with " (2)" on a name clash. The result gains saved: {folder: the .txt's path
+    in its download folder (what POST /api/open-folder takes for Show in folder), folder_path: the folder in full,
+    txt and json: file entries (downloader.file_entry), saved_at: ISO time}. Saving never fails the transcript: when
+    it can't be done, the result gets a note instead. Anything that isn't a transcript (no text) is left as it is."""
+    if not isinstance(result, dict) or not isinstance(result.get("text"), str):
+        return result
+    if job is not None:
+        job.update(stage="Saving the transcript…")
+    made: list[Path] = []
+    try:
+        base = settings.download_dir()
+        folder = base / TRANSCRIPTS_FOLDER
+        folder.mkdir(parents=True, exist_ok=True)
+        if base.resolve() not in folder.resolve().parents:  # nothing is written outside the download folder
+            raise LinkedAway(folder)
+        stem = file_stem(result, folder)
+        result.pop("saved", None)  # a stand-in result made from a saved one: these files are new
+        text = file_text(result)
+        with _save_lock:
+            for n in range(1, 1000):
+                name = stem if n == 1 else f"{stem} ({n})"
+                txt, js = folder / f"{name}.txt", folder / f"{name}.json"
+                if js.exists():
+                    continue
+                try:
+                    with open(txt, "x", encoding="utf-8", errors="replace", newline="") as fh:  # "x": no overwriting
+                        made.append(txt)
+                        fh.write(text)
+                    with open(js, "x", encoding="utf-8") as fh:
+                        made.append(js)
+                except FileExistsError:
+                    for path in made:
+                        path.unlink(missing_ok=True)
+                    made.clear()
+                    continue
+                break
+            else:
+                raise FileExistsError(errno.EEXIST, "Too many transcripts with this name")
+        saved = {"folder": None, "folder_path": str(folder.resolve()), "txt": file_entry(str(txt), base),
+                 "json": file_entry(str(js), base),
+                 "saved_at": dt.datetime.now().astimezone().isoformat("T", "seconds")}
+        saved["folder"] = saved["txt"]["path"]
+        saved["json"]["size"] = None  # its own size is only known once it's written
+        result["saved"] = saved
+        js.write_text(json.dumps(result, ensure_ascii=False, indent=2, default=str), encoding="utf-8", errors="replace")
+        saved["json"]["size"] = js.stat().st_size
+    except Exception as exc:  # noqa: BLE001 - the transcript itself is done: a disk problem only adds a note
+        result.pop("saved", None)
+        for path in made:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        applog.exception(f"The transcript of {result.get('url') or result.get('title')} couldn't be saved")
+        notes = result.get("notes")
+        if not isinstance(notes, list):
+            notes = result["notes"] = []
+        notes.append(_not_saved_note(exc))
+    return result
+
+
+class LinkedAway(Exception):
+    """The Transcripts folder is a link (symlink) to a folder outside the download folder."""
+
+
+def _not_saved_note(exc: Exception) -> str:
+    """Why the copy couldn't be saved, and what to do, in plain words (the card shows it as a note)."""
+    if isinstance(exc, LinkedAway):
+        return f"Your Transcripts folder is a link to another folder, so {NOT_SAVED}. {KEEP_IT}"
+    code = getattr(exc, "errno", None)
+    if code in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+        return f"Your disk is full, so {NOT_SAVED}. Free some space, or press .txt to keep a copy."
+    if settings.is_mac_privacy_block(exc):
+        return f"{NOT_SAVED[0].upper()}{NOT_SAVED[1:]}: {MAC_FOLDER_HINT} {KEEP_IT}"
+    if isinstance(exc, PermissionError) or code in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return (f"Social Toolkit isn't allowed to save in your download folder, so {NOT_SAVED}. Choose another "
+                f"download folder in Settings, or press .txt to keep a copy.")
+    if isinstance(exc, FileNotFoundError) or code == errno.ENOENT:
+        return f"Your download folder can't be used right now (is its drive connected?), so {NOT_SAVED}. {KEEP_IT}"
+    return f"Something went wrong on this computer, so {NOT_SAVED}. {KEEP_IT}"
 
 
 # --------------------------------------------------------------------------- YouTube captions
