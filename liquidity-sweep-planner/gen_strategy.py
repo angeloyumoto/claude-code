@@ -1,5 +1,8 @@
 # Builds the Strategy Tester variant from the indicator so both stay in sync.
 # Round 11: the 2nd plan trades as its own entry id "LSP2" (pyramiding 2, close rule ANY, per-id position reads).
+# The checklist panel, the Edge report table and the alert() messages are left out of the strategy build: they are display only
+# (no order reads them, and the indicator shows them), and without them the build stays under TradingView's compiled-size limit
+# (CE10117: the round-11 strategy build with them counted 103,006 tokens against 100,256).
 import re, sys
 SRC = sys.argv[1] if len(sys.argv) > 1 else "/home/user/claude-code/liquidity-sweep-planner/Liquidity_Sweep_Planner.pine"
 DST = sys.argv[2] if len(sys.argv) > 2 else "/home/user/claude-code/liquidity-sweep-planner/Liquidity_Sweep_Planner_Strategy.pine"
@@ -17,6 +20,9 @@ out = src.replace(old, new, 1)
 out = out.replace("//  Liquidity Sweep Planner\n", "//  Liquidity Sweep Planner — STRATEGY BUILD for the Strategy Tester (same engine as the indicator)\n", 1)
 assert "STRATEGY BUILD" in out
 out = re.sub(r"^alertcondition\(.*\n", "", out, flags=re.M)
+CUT = "// ───────────────────────────── Checklist text (last bar only)"
+assert out.count(CUT) == 1
+out = out[:out.index(CUT)] + "// (The checklist panel, the Edge report table and the alerts are left out of the strategy build: the indicator shows them.)\n"
 
 # ⑩ Backtest inputs right after markDays (the last indicator input when the backtest inputs were first added): TradingView
 # matches saved inputs by their order, so inputs the indicator adds later come after these and never move them
@@ -34,7 +40,7 @@ out += '''
 // close), scales out at the targets with the plan's own stop (the Breakeven setting of the plan moves it to
 // the entry after TP1), and flattens when the plan ends or another plan takes its place (a runner handed
 // over to a setup that is live at once re-enters on the next bar's close). 'All at TP1' exits everything at TP1,
-// so the tester's win rate comes close to the TP1 hit rate the panel shows (the tester also counts a plan closed
+// so the tester's win rate comes close to the TP1 hit rate the indicator's panel shows (the tester also counts a plan closed
 // at its time-out, and fills on the raw high / low); 'All at the last target' is one exit at the farthest one.
 // The 2nd plan (same side as the plan) trades the same way as its own entry id "LSP2", with its own stop, targets and
 // 'Contracts per trade', and is flattened when it ends; "LSP" reads only its own open size, so an open "LSP2" never changes
