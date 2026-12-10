@@ -1101,7 +1101,7 @@ def test_errors_are_error_toasts_and_confirmations_stay_as_they_were():
     assert calls_of("toast", js) == [
         "msg, ms = 2400, error = false", "msg, ms, true", "message, error ? 7000 : 2400, error", "'Copied to clipboard'",
         "done", "done", "said", "[added, 'Check the AI and detail, then press Describe.', left].filter(Boolean).join(' '), 7000",
-        "'cookies.txt saved'", "'cookies.txt removed'",
+        # (Round 5: the cookies.txt upload and Remove all answer in their card, see tests/test_web_round5_logins.py)
         "'Copied. It includes the links of videos that failed, but not your keys, passwords or the name of your user "
         "folder.', 7000"]
     assert "if (copied) { if (a.missed) toastError(said); else toast(said); }" in js

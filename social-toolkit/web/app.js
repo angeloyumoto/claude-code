@@ -3835,14 +3835,63 @@
   $('#s-open-folder').addEventListener('click', () => openFolder());
 
   // ---- browser login
+  /* "Instagram", "Instagram and Facebook", "Instagram, Facebook and Reddit". Past `most` names, the first ones and how
+     many others (most 3 of 12): "Instagram, Facebook, Reddit and 9 more". */
+  const andList = (names, most = Infinity) => (names.length > most
+    ? names.slice(0, most).join(', ') + ` and ${nf.format(names.length - most)} more`
+    : names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]);
+  const siteNames = list => (Array.isArray(list) ? list.filter(x => typeof x === 'string' && x) : []);
+  /* The sites the saved cookies.txt file has logins for, as the server names them (the known ones first, at most
+     12): "Instagram, Facebook and 3 more". '' when an older app version doesn't say. */
+  function savedSites(s) {
+    const names = siteNames(s && s.cookies_sites);
+    const more = (isNum(s && s.cookies_site_count) ? s.cookies_site_count : names.length) - names.length;
+    return !names.length ? '' : names.join(', ') + (more > 0 ? ` and ${nf.format(more)} more` : '');
+  }
+  // The same list in a sentence: "Instagram and Facebook", "Instagram, Facebook and 3 more"
+  function savedList(s) {
+    const names = siteNames(s && s.cookies_sites);
+    const more = (isNum(s && s.cookies_site_count) ? s.cookies_site_count : names.length) - names.length;
+    return more > 0 ? names.join(', ') + ` and ${nf.format(more)} more` : andList(names);
+  }
+  // The app's own sites saved from a file exported while logged out (or from another browser profile)
+  const loggedOut = s => (s && s.cookies_file ? siteNames(s.cookies_logged_out) : []);
+  /* "Reddit: not logged in. Log in to Reddit in your browser, then export its file again and upload it." */
+  function notLoggedIn(names) {
+    const one = names.length === 1;
+    return `${andList(names)}: not logged in. Log in to ${one ? names[0] : 'them'} in your browser, then export `
+      + (one ? 'its file again and upload it.' : 'their files again and upload them.');
+  }
+  // A file an older version saved (it kept any file with a line like a cookie's): none of its lines can be used
+  const UNREADABLE = 'Your saved cookies.txt file has no logins the app can read.';
   function fillCookies(s) {
     if (!s) return;
-    $('#s-cookie-state').textContent = s.cookies_file ? 'A cookies.txt file is saved (it is used instead of the browser setting).' : 'No cookies.txt file saved.';
-    $('#s-cookie-remove').hidden = !s.cookies_file;
+    const sites = s.cookies_file ? savedSites(s) : '', out = loggedOut(s);
+    $('#s-cookie-state').textContent = !s.cookies_file ? 'No cookies.txt file saved.'
+      : s.cookies_unreadable ? UNREADABLE + ' Upload a new one, or remove it.'
+        : sites ? `Saved logins: ${sites} (used instead of a browser).` + (out.length ? ` Not logged in: ${andList(out)}.` : '')
+          : 'A cookies.txt file is saved (it is used instead of the browser setting).';
+    const remove = $('#s-cookie-remove');
+    if (!s.cookies_file) closeCookieConfirm(false);
+    remove.hidden = !s.cookies_file || !$('#s-cookie-confirm').hidden; // while its question shows, it waits
+    remove.textContent = s.cookies_site_count > 1 ? 'Remove all' : 'Remove file'; // either way the whole file goes
+    browserNotes(); // the notes under the menu depend on whether logins are saved
+  }
+  /* What an upload did, in a few words: "Added Instagram.", "Replaced Instagram's login." or both. A file of every
+     site in the browser (the add-on can export that too) has hundreds: the message names the first few (the app's own
+     sites come first) and counts the others. */
+  const NOTE_NAMES = 6;
+  function cookieNote(added, replaced) {
+    const notes = [];
+    if (added.length) notes.push(`Added ${andList(added, NOTE_NAMES)}.`);
+    if (replaced.length === 1) notes.push(`Replaced ${replaced[0]}'s login.`);
+    else if (replaced.length) notes.push(`Replaced the logins for ${andList(replaced, NOTE_NAMES)}.`);
+    return notes.join(' ');
   }
 
   // Windows locks away Chrome's, Edge's and Brave's logins (since 2024), so there they are shown but can't be
-  // picked, and Firefox moves up. Safari only exists on a Mac. An older app version doesn't say its system.
+  // picked (their name points to the steps that work instead), and Firefox moves up. Safari only exists on a Mac.
+  // An older app version doesn't say its system.
   const lockedOnWindows = browser => !!(STATUS && STATUS.platform === 'win32') && ['chrome', 'edge', 'brave'].includes(browser);
   function browserOptions() {
     const select = $('#s-browser');
@@ -3851,7 +3900,7 @@
       if (o.dataset.label == null) o.dataset.label = o.text;
       const locked = lockedOnWindows(o.value);
       o.disabled = locked;
-      o.text = o.dataset.label + (locked ? ' (not on Windows)' : '');
+      o.text = o.dataset.label + (locked ? ' (use the steps below)' : '');
     }
     const safari = $('option[value="safari"]', select);
     if (safari) {
@@ -3862,19 +3911,38 @@
     if (platform === 'win32' && firefox && select.options[1] !== firefox) select.insertBefore(firefox, select.options[1]);
     browserNotes();
   }
-  // The notes under the menu follow the browser picked there.
-  function browserNotes() {
-    const value = $('#s-browser').value, platform = STATUS && STATUS.platform;
-    // The Windows note is only for Windows (an older app version doesn't say its system, so there it stays).
-    $('#s-windows-note').hidden = !!platform && platform !== 'win32';
-    $('#s-windows-note').classList.toggle('bad-note', lockedOnWindows(value));
-    $('#s-safari-note').hidden = !(platform === 'darwin' && value === 'safari');
-  }
-  $('#s-browser').addEventListener('change', () => { browserNotes(); showLogin(null); });
   const browserName = value => {
     const o = [...$('#s-browser').options].find(x => x.value === value);
     return o ? o.dataset.label || o.text : value;
   };
+  // The notes under the menu follow the browser picked there.
+  function browserNotes() {
+    const value = $('#s-browser').value, platform = STATUS && STATUS.platform;
+    // The Chrome steps are only for Windows (an older app version doesn't say its system, so there they stay).
+    // Elsewhere the menu reads Chrome's login, and a short note tells of cookies.txt files instead.
+    const steps = $('#s-windows-note');
+    steps.hidden = !!platform && platform !== 'win32';
+    $('#s-cookies-txt-note').hidden = !steps.hidden;
+    // A browser saved before it was locked away (an older version allowed it): it can't work, so say what does.
+    // Once logins are saved from files (the steps), they are used instead and nothing is left to do.
+    const files = !!(SETTINGS && SETTINGS.cookies_file);
+    const locked = lockedOnWindows(value) && !files;
+    $('#s-locked-note').textContent = locked ? `${browserName(value)}'s login can't be read on Windows. Save it to a file `
+      + 'with the steps below, or pick Firefox above.' : '';
+    $('#s-locked-note').hidden = !locked;
+    // Saved logins from files are used for every site, so a browser picked meanwhile isn't read at all (nor when the
+    // saved file has nothing the app can use: it's still the file that is read)
+    const unused = files && !!value && !lockedOnWindows(value);
+    const name = browserName(value), remove = $('#s-cookie-remove').textContent || 'Remove file';
+    $('#s-browser-unused').textContent = !unused ? ''
+      : SETTINGS.cookies_unreadable ? `${name} isn't used while your cookies.txt file (below) is saved. To use ${name}, `
+        + `press ${remove} below.`
+      : `Your saved logins (below) are used for every site, so ${name} isn't used. To use ${name} instead, press `
+        + `${remove} below.`;
+    $('#s-browser-unused').hidden = !unused;
+    $('#s-safari-note').hidden = !(platform === 'darwin' && value === 'safari');
+  }
+  $('#s-browser').addEventListener('change', () => { browserNotes(); showLogin(null); });
 
   // What "Check login" found: one sentence, then (in red) what's wrong and what to do. null hides it.
   function showLogin(report, error = '') {
@@ -3906,31 +3974,103 @@
     } finally { checkingLogin = false; button.removeAttribute('aria-disabled'); }
   });
   $('#s-cookie-upload').addEventListener('click', () => $('#s-cookie-file').click());
+  /* What the last upload or Remove did, under the buttons until Settings opens again: what worked with a tick, then
+     what didn't (or needs doing) in red with an alert sign. Nothing: it goes. */
+  function cookieResult(done = '', trouble = []) {
+    const part = (kind, lines) => {
+      const el = h('div');
+      cardResult(el, kind, lines);
+      return el;
+    };
+    replaceKids($('#s-cookie-note'), [done && part('ok', [done]), trouble.length && part('bad', trouble)].filter(Boolean));
+  }
+  /* Each file adds its sites to the saved logins (a site saved before is replaced, unless only the saved one is
+     logged in), so several files picked at once go one after the other. Then the card says what changed, and what
+     didn't work. */
   $('#s-cookie-file').addEventListener('change', async e => {
-    const file = e.target.files[0];
+    const files = [...e.target.files];
     e.target.value = '';
-    if (!file) return;
-    const form = new FormData();
-    form.append('file', file);
-    try {
-      const { login, ...saved } = await api.upload('/api/cookies', form);
+    if (!files.length) return;
+    closeCookieConfirm(false);
+    cookieResult(); // what the last one did goes (and the new answer is read out, even when it's the same)
+    const added = [], replaced = [], kept = [], failed = [], skipped = [];
+    let saved = null, login = null;
+    for (const [i, file] of files.entries()) {
+      const form = new FormData();
+      form.append('file', file);
+      try {
+        // (no_login: the sites without a login are read from the saved logins after the last file, see `out` below:
+        // a later file of these may be the login)
+        const { login: report, added: newSites, replaced: oldSites, kept: keptSites, no_login: _, skipped: left,
+          ...rest } = await api.upload('/api/cookies', form);
+        saved = rest;
+        login = report || null; // what the saved file is logged in to now (older versions don't say)
+        for (const name of siteNames(newSites)) if (!added.includes(name)) added.push(name);
+        // A site added by an earlier file of these and sent again is still just added
+        for (const name of siteNames(oldSites)) if (!added.includes(name) && !replaced.includes(name)) replaced.push(name);
+        for (const name of siteNames(keptSites)) if (!kept.includes(name)) kept.push(name);
+        if (isNum(left) && left > 0) skipped.push(`Some lines of ${file.name} couldn't be read, so they were left out.`);
+      } catch (err) {
+        failed.push(files.length > 1 ? `${file.name} wasn't saved. ${err.message}` : err.message);
+        if (err.offline) { // the app has stopped, so the other files can't go either
+          setOnline(false);
+          const rest = files.slice(i + 1).map(f => f.name);
+          if (rest.length) failed.push(`${andList(rest)} ${rest.length > 1 ? "weren't" : "wasn't"} tried either.`);
+          break;
+        }
+      }
+    }
+    if (saved) {
       SETTINGS = saved;
       settingsChanged();
-      showLogin(login || null); // what the file is logged in to (older versions don't say)
-      toast('cookies.txt saved');
+      showLogin(login);
     }
-    catch (err) { toastError(err.message); }
+    // Kept: a file without a login for a site whose saved login it would have replaced (a later file of these may
+    // have replaced it after all). Not logged in: what these files saved for the app's sites, as the app has it now.
+    const keptNow = kept.filter(name => !added.includes(name) && !replaced.includes(name));
+    const out = loggedOut(saved).filter(name => added.includes(name) || replaced.includes(name));
+    const one = keptNow.length === 1;
+    const trouble = [
+      keptNow.length && `${andList(keptNow)}: kept your saved ${one ? 'login' : 'logins'}. The `
+        + `${files.length > 1 ? "files you picked aren't" : "file you picked isn't"} logged in to ${one ? keptNow[0] : 'them'}.`,
+      out.length && notLoggedIn(out),
+      ...skipped, ...failed].filter(Boolean);
+    cookieResult(saved ? cookieNote(added, replaced) || (keptNow.length ? '' : 'cookies.txt saved.') : '', trouble);
   });
-  $('#s-cookie-remove').addEventListener('click', async () => {
+  // Remove all asks first, in the card: each site's file took a few steps to make.
+  function closeCookieConfirm(refocus) {
+    const box = $('#s-cookie-confirm');
+    if (box.hidden) return;
+    const had = box.contains(document.activeElement);
+    box.hidden = true;
+    $('#s-cookie-remove').hidden = !(SETTINGS && SETTINGS.cookies_file);
+    if (refocus && had) $('#s-cookie-remove').focus();
+  }
+  $('#s-cookie-remove').addEventListener('click', () => {
+    const s = SETTINGS || {}, list = s.cookies_file ? savedList(s) : '', several = s.cookies_site_count > 1;
+    $('#s-cookie-confirm-text').textContent = !list ? 'Remove the saved cookies.txt file?'
+      : `Remove your saved ${several ? 'logins' : 'login'} for ${list}? To use ${several ? 'them' : 'it'} again, you'd `
+        + `export and upload ${several ? 'their files' : 'its file'} again.`;
+    cookieResult();
+    $('#s-cookie-confirm').hidden = false;
+    $('#s-cookie-remove').hidden = true;
+    $('#s-cookie-confirm-no').focus(); // the safe choice first
+  });
+  $('#s-cookie-confirm-no').addEventListener('click', () => closeCookieConfirm(true));
+  $('#s-cookie-confirm').addEventListener('keydown', e => { if (e.key === 'Escape') closeCookieConfirm(true); });
+  $('#s-cookie-confirm-yes').addEventListener('click', e => busyButton(e.currentTarget, async () => {
+    const several = !!(SETTINGS && SETTINGS.cookies_site_count > 1);
     try {
       SETTINGS = await api.del('/api/cookies');
-      settingsChanged();
+      settingsChanged(); // the question goes with the file
       showLogin(null);
-      toast('cookies.txt removed');
+      cookieResult(several ? 'All saved logins removed.' : 'cookies.txt removed.');
       $('#s-cookie-upload').focus(); // the Remove button is gone now
+    } catch (err) {
+      cookieResult('', [err.message]);
+      if (err.offline) setOnline(false);
     }
-    catch (err) { toastError(err.message); }
-  });
+  }));
 
   // ---- results in a card
   /* What a button in a card did, right under it: a tick, an alert sign or nothing (while it works), then the lines
@@ -4348,6 +4488,7 @@
   async function loadSettings(keyFor = null) {
     keyRowFor = keyFor;
     nexlevNote = null; // what a NexLev button did last time
+    cookieResult(); // and what the last upload or Remove did
     try { fillSettings(await fetchSettings()); } catch (err) { toastError(err.message); }
     loadStatus();
     loadClaudeSetup();
@@ -4482,10 +4623,25 @@
       await goToSetting({ card: '#s-login', focus: '#s-cookie-check' });
       $('#s-cookie-check').click();
     }, 'btn small');
-    if (s.cookies_file) rows.push(row('ok', LOGIN, 'Using your cookies.txt file.', checkLogin()));
+    const sites = s.cookies_file ? savedSites(s) : '', out = s.cookies_file ? loggedOut(s) : [];
+    // A browser picked in the menu isn't read while a cookies.txt file is saved: the file is used for every site
+    const other = s.cookies_file && s.cookies_browser && !lockedOnWindows(s.cookies_browser)
+      ? browserName(s.cookies_browser) : '';
+    const unused = saved => (other ? ` ${other} isn't used while ${saved} saved.` : '');
+    if (s.cookies_file && s.cookies_unreadable) {
+      const or = other ? `, or remove it to use ${other}` : '';
+      rows.push(row('warn', LOGIN, `${UNREADABLE} Export the file again and upload it${or}.`,
+        go('Upload a new file', { card: '#s-login', focus: '#s-cookie-upload' })));
+    } else if (sites && out.length) {
+      // A file exported while logged out (or from another browser profile): those sites still want a login
+      rows.push(row('warn', LOGIN, `Using your saved logins: ${sites}.${unused("they're")}`,
+        go('Upload a new file', { card: '#s-login', focus: '#s-cookie-upload' }), [notLoggedIn(out)]));
+    } else if (sites) rows.push(row('ok', LOGIN, `Using your saved logins: ${sites}.${unused("they're")}`, checkLogin()));
+    else if (s.cookies_file) rows.push(row('ok', LOGIN, `Using your cookies.txt file.${unused("it's")}`, checkLogin()));
     else if (lockedOnWindows(s.cookies_browser)) {
-      rows.push(row('warn', LOGIN, `${browserName(s.cookies_browser)}'s login can't be read on Windows. Pick Firefox instead (log in to the `
-        + 'sites there once), or upload a cookies.txt file.', go('Change browser', { card: '#s-login', focus: '#s-browser' })));
+      // Saved by an older version: on Windows, the Chrome steps in the card (or Firefox) work instead
+      rows.push(row('warn', LOGIN, `${browserName(s.cookies_browser)}'s login can't be read on Windows. Save it to a file instead, or pick `
+        + 'Firefox (log in to the sites there once).', go('Show the steps', { card: '#s-login', focus: ['#s-windows-note', '#s-browser'] })));
     } else if (s.cookies_browser) rows.push(row('ok', LOGIN, `Using your ${browserName(s.cookies_browser)} login.`, checkLogin()));
     else rows.push(row('opt', LOGIN, 'Not set up. Only needed for these sites: they want you logged in.', go('Set up login', { card: '#s-login', focus: '#s-browser' })));
 
@@ -4595,6 +4751,8 @@
     if (/proxy/i.test(t)) return { card: '#s-advanced', focus: '#s-proxy' };
     if (/download folder|another one in Settings/i.test(t)) return { card: '#s-folder', focus: '#s-download-dir' };
     if (/YouTube API key|YouTube key/i.test(t)) return { card: '#s-youtube', focus: '#s-youtube-key' };
+    // Chrome, Edge or Brave on Windows: the steps that save the login to a file (elsewhere: the browser menu)
+    if (/save your Chrome login to a file/.test(t)) return { card: '#s-login', focus: ['#s-windows-note', '#s-browser'] };
     if (/browser login|browser where|pick the browser|cookies\.txt|Check login|logged in|Firefox|Safari/i.test(t)) {
       return { card: '#s-login', focus: /Check login/.test(t) ? '#s-cookie-check' : '#s-browser' };
     }

@@ -126,7 +126,8 @@ async def nexlev_channel(request: Request):
 
     Otherwise a plain message ({"detail"}), with 400: not a finished analysis of this channel (NexLev isn't asked);
     409: NexLev isn't connected, or wants a new sign-in; 429: the allowance is used up; 403: the user's plan doesn't
-    include it; 502: NexLev had trouble or didn't answer; 503: the part that connects to NexLev isn't installed."""
+    include it; 502: NexLev had trouble or didn't answer; 503: the part that connects to NexLev isn't installed, or
+    is installed but didn't start."""
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001 - not JSON at all
@@ -240,7 +241,8 @@ def _status_of(exc: Any) -> int:
         return 429
     if isinstance(exc, nexlev.NotInPlan):
         return 403
-    if exc.message == nexlev.NOT_INSTALLED:  # with the same hint as the NexLev card's Connect button
+    # Not installed, or installed but it didn't start: with the same hint as the NexLev card's Connect button
+    if exc.message == nexlev.NOT_INSTALLED or isinstance(exc, nexlev.NotStarted):
         return 503
     return 502
 

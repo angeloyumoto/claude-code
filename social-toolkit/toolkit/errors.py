@@ -21,9 +21,8 @@ COOKIE_HINT = (
 # yt-dlp can't read them (yt-dlp issues 10927 and 7271), and closing the browser doesn't help.
 WINDOWS_BROWSER_HINT = (
     "On Windows, Chrome, Edge and Brave lock away their logins so no other app can read them, even when "
-    "they're closed (a security feature added in 2024). Use Firefox instead: install it, log in to Instagram, "
-    "YouTube or the site you need there once, then pick Firefox under \"Use my browser login\" in Settings. "
-    "You can keep using Chrome for everything else. Or upload a cookies.txt file."
+    "they're closed (a security feature added in 2024). Settings > Use my browser login shows how to save your "
+    "Chrome login to a file and upload it, or how to use Firefox instead."
 )
 COOKIE_READ_HINT = (
     "The app couldn't read your browser's login. In Settings, check that the browser picked under "

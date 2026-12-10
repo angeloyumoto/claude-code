@@ -170,11 +170,14 @@ def test_settings_login_card_texts():
 
 def test_settings_browser_menu_follows_the_system():
     js = page("app.js")
-    assert "' (not on Windows)'" in js
+    # Round 5: Chrome, Edge and Brave can't be picked on Windows; their name points to the Chrome steps
+    assert "' (use the steps below)'" in js and "' (not on Windows)'" not in js
     assert "'Safari (needs Mac permission)'" in js
     assert "platform === 'win32'" in js and "platform === 'darwin'" in js
     assert "api.post('/api/cookies/check')" in js
-    assert "const { login, ...saved } = await api.upload('/api/cookies', form);" in js
+    # Round 5: each upload also says which sites it added, replaced or kept (see tests/test_web_round5_logins.py)
+    assert ("const { login: report, added: newSites, replaced: oldSites, kept: keptSites, no_login: _, skipped: left,\n"
+            "          ...rest } = await api.upload('/api/cookies', form);") in js
 
 
 def test_setup_list_texts():
@@ -224,8 +227,10 @@ def test_final_small_page_fixes():
     # Download results show their notes (skipped videos, photo slideshows, login notes).
     download = js.split("function renderDownload", 1)[1].split("\n  }\n", 1)[0]
     assert "(r.notes || []).length ? h('ul', { class: 'notes' }" in download
-    # The Windows note shows only on Windows (or an older server); the cookies.txt tip shows everywhere.
-    assert "$('#s-windows-note').hidden = !!platform && platform !== 'win32';" in js
+    # The Windows note (round 5: the Chrome steps) shows only on Windows (or an older server); the cookies.txt tip
+    # shows everywhere else (the steps include it).
+    assert "steps.hidden = !!platform && platform !== 'win32';" in js
+    assert "$('#s-cookies-txt-note').hidden = !steps.hidden;" in js
     assert 'id="s-cookies-txt-note"' in html
     # Check login keeps the keyboard focus while it runs.
     check = js.split("$('#s-cookie-check')", 1)[1].split("function fillSettings", 1)[0]

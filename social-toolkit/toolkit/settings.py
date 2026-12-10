@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import errno
+import ipaddress
 import json
+import math
 import os
 import re
 import sys
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 from .errors import MAC_FOLDER_HINT, WINDOWS_BROWSER_HINT
@@ -263,6 +267,9 @@ def public_view(data: dict | None = None) -> dict:
         data[key + "_set"] = bool(value)
         data[key + "_hint"] = ("…" + value[-4:]) if len(value) >= 8 else ("saved" if value else "")
     data["cookies_file"] = COOKIES_FILE.exists()
+    # The saved logins: the names of their sites only, never anything else from the file
+    (data["cookies_sites"], data["cookies_site_count"], data["cookies_logged_out"],
+     data["cookies_unreadable"]) = cookie_sites()
     data.pop("past_download_dirs", None)
     return data
 
@@ -282,3 +289,269 @@ def download_folders() -> list[Path]:
     """The current download folder, then earlier ones. Nothing is created here."""
     data = load()
     return [Path(_folder_text(d)) for d in [data["download_dir"], *_past_dirs(data)]]
+
+
+# --------------------------------------------------------------------------- the saved logins (cookies.txt)
+# Each cookies.txt file uploaded in Settings adds its sites to data/cookies.txt, and one uploaded again for a site
+# replaces that site's cookies: on Windows the way to use a Chrome login is a file per site (Chrome locks its own away).
+# The file works like a password: nothing from it is logged or sent to the page, except the names of its sites.
+
+COOKIES_HEADER = "# Netscape HTTP Cookie File"  # yt-dlp reads no cookies file without a first line like this
+MAX_COOKIES_BYTES = 5 * 1024 * 1024  # an upload bigger than this isn't a cookies.txt file
+HTTPONLY = "#HttpOnly_"  # browsers and curl write the cookies a page's scripts can't read like this
+# After these, a site's name has three parts when the ending is a country's (bbc.co.uk, abc.net.au)
+_SECOND_LEVEL = frozenset("co com net org gov edu ac or ne go gob nic mil ltd plc sch nom".split())
+# The sites whose login the app can tell apart (Check login, the saved logins), in the order the page lists them:
+# site -> (cookie domains, cookies that must all be there, cookies of which one must be there). Sites rename cookies
+# now and then, so this says "looks logged in", never more.
+LOGIN_COOKIES = {
+    "youtube": (("youtube.com",), ("LOGIN_INFO",), ("SAPISID", "__Secure-3PAPISID")),
+    "instagram": (("instagram.com",), ("sessionid",), ()),
+    "tiktok": (("tiktok.com",), ("sessionid",), ()),
+    "facebook": (("facebook.com",), ("c_user",), ()),
+    "x": (("x.com", "twitter.com"), ("auth_token",), ()),
+    "reddit": (("reddit.com",), ("reddit_session",), ()),
+}
+_LOGIN_NAMES = {"youtube": "YouTube", "instagram": "Instagram", "tiktok": "TikTok", "facebook": "Facebook", "x": "X",
+                "reddit": "Reddit"}
+# Their domains, by the names the page uses (x.com and twitter.com are both X), in the same order
+KNOWN_SITES = {domain: _LOGIN_NAMES[site] for site, (domains, _, _) in LOGIN_COOKIES.items() for domain in domains}
+SITES_SHOWN = 12
+# What yt-dlp's reader and Python's (yt_dlp/cookies.py YoutubeDLCookieJar.load, http.cookiejar.MozillaCookieJar) take
+# from a cookie's line. yt-dlp leaves out a line of another length or with another expiry, and writes it, cookie and
+# all, to the black window each time it reads the file; Python refuses the whole file over one it can't read.
+_EXPIRES = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_DOMAIN = re.compile(r"[\w.:\[\]-]+")  # a site's name or address (a table copied from Chrome has a cookie's name here)
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")  # a file of another encoding, read as UTF-8, is full of these
+# The cookies.txt file, from reading it to writing it back: two uploads at once must each keep the other's sites
+_cookies_lock = threading.Lock()
+# (which file, as it was then), (its sites' names, the ones without a login, whether none of its lines is a cookie)
+_SITES_UNKNOWN = ([], [], False)
+_sites_seen: tuple = (None, _SITES_UNKNOWN)
+
+
+def cookie_text(raw: bytes) -> str:
+    """A cookies.txt file as text, each line ending in \\n: UTF-8 without a BOM (a bad byte doesn't stop it), or UTF-16
+    when it starts with that BOM (Notepad's "Unicode" and Windows PowerShell 5's ">" save files so)."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16", "replace")
+    else:
+        text = raw.decode("utf-8-sig", "replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def cookie_row(line: str) -> str | None:
+    """The line as a cookie the app can use, or None. A cookie is 7 fields split by tabs: a site's name or address,
+    TRUE when it is for the site's subdomains too, path, https only, expiry (empty or a number), name, value; one that
+    starts with #HttpOnly_ is a cookie too. The second field is set to match the dot before the site's name (TRUE with
+    one), as some tools get it wrong; spaces around the name and the expiry go."""
+    prefix = HTTPONLY if line.startswith(HTTPONLY) else ""
+    fields = line[len(prefix):].split("\t")
+    if len(fields) != 7 or _CONTROL.search(line):
+        return None
+    domain, subdomains, path, secure, expires, name, value = fields
+    domain, expires = domain.strip(), expires.strip()
+    if not _DOMAIN.fullmatch(domain) or not domain.strip("."):
+        return None
+    if expires and not (_EXPIRES.fullmatch(expires) and math.isfinite(float(expires))):  # Python can't read 1e400
+        return None
+    if domain.startswith("."):
+        subdomains = "TRUE"
+    elif subdomains.strip().upper() == "TRUE":  # meant for its subdomains too: that is what the dot says
+        domain, subdomains = "." + domain, "TRUE"
+    else:
+        subdomains = "FALSE"
+    return prefix + "\t".join((domain, subdomains, path, secure, expires, name, value))
+
+
+def read_cookies(text: str) -> tuple[list[str], int]:
+    """The cookies in a cookies.txt file (see cookie_row), and how many of its other lines aren't blank or comments:
+    lines the app can't use, which are left out."""
+    rows: list[str] = []
+    other = 0
+    for line in text.split("\n"):
+        if not line.strip() or (line.lstrip().startswith("#") and not line.startswith(HTTPONLY)):
+            continue
+        row = cookie_row(line)
+        if row is None:
+            other += 1
+        else:
+            rows.append(row)
+    return rows, other
+
+
+def cookie_rows(text: str) -> list[str]:
+    """The cookies in a cookies.txt file, each as cookie_row gives it."""
+    return read_cookies(text)[0]
+
+
+def saved_cookies() -> tuple[list[str], int]:
+    """The cookies of the saved cookies.txt and how many of its other lines aren't blank or comments (see
+    read_cookies). Only the cookies reach yt-dlp, so a line in it that yt-dlp couldn't read (saved by an older version,
+    or changed by hand) never does. Raises OSError, FileNotFoundError when there is none."""
+    return read_cookies(cookie_text(_patiently(COOKIES_FILE.read_bytes)))
+
+
+def saved_cookie_rows() -> list[str]:
+    """The cookies of the saved cookies.txt (see saved_cookies)."""
+    return saved_cookies()[0]
+
+
+def cookie_site(row: str) -> str:
+    """The site a cookie belongs to, from its domain: "instagram.com" for .www.instagram.com, "bbc.co.uk" for
+    .news.bbc.co.uk; an address like 192.168.1.20, or a name without dots, as it is. A guess, but close enough to
+    tell a file's sites apart."""
+    domain = row.split("\t", 1)[0]
+    if domain.startswith(HTTPONLY):
+        domain = domain[len(HTTPONLY):]
+    domain = domain.strip().lstrip(".").lower()
+    try:
+        ipaddress.ip_address(domain.strip("[]"))
+        return domain
+    except ValueError:
+        pass
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return domain
+    country = len(labels[-1]) == 2 and labels[-1].isalpha()
+    return ".".join(labels[-3:] if country and labels[-2] in _SECOND_LEVEL else labels[-2:])
+
+
+def logged_in(rows) -> set[str]:
+    """The sites of LOGIN_COOKIES these cookies (see cookie_row) look logged in to, as cookie_site names them
+    ("instagram.com"). A cookie without a value counts for nothing, as when yt-dlp reads it."""
+    names: dict[str, set] = {}
+    for row in rows:
+        fields = row.split("\t")
+        if len(fields) == 7 and fields[5] and fields[6]:
+            names.setdefault(cookie_site(row), set()).add(fields[5])
+    return {domain for domains, need, one_of in LOGIN_COOKIES.values() for domain in domains
+            if all(n in names.get(domain, ()) for n in need)
+            and (not one_of or any(n in names.get(domain, ()) for n in one_of))}
+
+
+def site_names(sites) -> list[str]:
+    """The sites as the page names them, each name once: the ones the app knows first (YouTube, Instagram...), then
+    the others (as "patreon.com") from A to Z."""
+    order = list(dict.fromkeys(KNOWN_SITES.values()))
+    names = {KNOWN_SITES.get(site, site) for site in sites if site}
+    return sorted(names, key=lambda name: (order.index(name), "") if name in order else (len(order), name))
+
+
+def _no_login(sites, logins) -> list[str]:
+    """The names of the app's own sites among `sites` that none of `logins` (see logged_in) is a login for."""
+    known = {KNOWN_SITES[site] for site in logins if site in KNOWN_SITES}
+    return [name for name in site_names(site for site in sites if site in KNOWN_SITES) if name not in known]
+
+
+def cookie_sites() -> tuple[list[str], int, list[str], bool]:
+    """The names of the sites in the saved cookies.txt (at most SITES_SHOWN, see site_names), how many there are, the
+    names of the app's own sites in it without a login (a file exported while logged out), and whether none of its
+    lines is a cookie the app can use (a file an older version saved). The page asks often: the file is read again
+    only when it changed."""
+    global _sites_seen
+    try:
+        st = COOKIES_FILE.stat()
+    except OSError:
+        return [], 0, [], False
+    key = (str(COOKIES_FILE), st.st_size, st.st_mtime_ns, st.st_ino)
+    seen, (names, logged_out, unreadable) = _sites_seen
+    if seen != key:
+        try:
+            rows, other = saved_cookies()
+        except OSError:  # gone meanwhile, or Windows still won't let it be read: the next look reads it again
+            return [], 0, [], False
+        sites = {cookie_site(row) for row in rows}
+        names, logged_out, unreadable = site_names(sites), _no_login(sites, logged_in(rows)), bool(other and not rows)
+        _sites_seen = (key, (names, logged_out, unreadable))
+    return names[:SITES_SHOWN], len(names), list(logged_out), unreadable
+
+
+def add_cookies(rows: list[str]) -> dict:
+    """Add an uploaded file's cookies (see cookie_row) to the saved ones. The saved cookies of the sites in the upload
+    are replaced and the other sites' stay; but a site whose saved cookies are a login keeps them when the upload's
+    aren't one (a file exported while logged out, or from another browser profile).
+
+    Returns the names of the upload's sites (see site_names): {"added": not saved before, "replaced": saved before,
+    "kept": saved before and kept as they were, "no_login": the app's own sites saved now without a login}. Raises
+    OSError when the file can't be written; it is then left as it was."""
+    global _sites_seen
+    sites, logins = {cookie_site(row) for row in rows}, logged_in(rows)
+    with _cookies_lock:
+        try:
+            saved = saved_cookie_rows()
+        except FileNotFoundError:
+            saved = []
+        before = {cookie_site(row) for row in saved}
+        kept = {site for site in sites & logged_in(saved) if site not in logins}
+        gone = sites - kept
+        _write_cookies([COOKIES_HEADER, *(row for row in saved if cookie_site(row) not in gone),
+                        *(row for row in rows if cookie_site(row) in gone)])
+        _sites_seen = (None, _SITES_UNKNOWN)
+    replaced = site_names(gone & before)
+    kept_names = [name for name in site_names(kept) if name not in replaced]
+    # x.com and twitter.com are both X: a name already counted isn't counted again
+    added = [name for name in site_names(gone - before) if name not in replaced and name not in kept_names]
+    no_login = [name for name in _no_login(gone, logins) if name not in kept_names]
+    return {"added": added, "replaced": replaced, "kept": kept_names, "no_login": no_login}
+
+
+def remove_cookies() -> None:
+    """Forget every saved login: Remove all in Settings. A copy left by a save cut short goes too."""
+    global _sites_seen
+    with _cookies_lock:
+        try:
+            _patiently(COOKIES_FILE.unlink)
+        except FileNotFoundError:
+            pass
+        _sites_seen = (None, _SITES_UNKNOWN)
+        _remove_cookie_copies()
+
+
+def remove_cookie_copies() -> None:
+    """When the app starts: delete the copies a save of cookies.txt cut short by the app closing left behind."""
+    with _cookies_lock:
+        _remove_cookie_copies()
+
+
+def _remove_cookie_copies() -> None:
+    try:
+        copies = list(COOKIES_FILE.parent.glob(".cookies-*.tmp"))
+    except OSError:
+        return
+    for copy in copies:
+        try:
+            copy.unlink()
+        except OSError:  # Windows may hold it a moment: the next start tries again
+            pass
+
+
+def _write_cookies(lines: list[str]) -> None:
+    """Replace cookies.txt in one step, never half written: a new file next to it (readable by this computer's user
+    only, like a password), which then takes its place."""
+    COOKIES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".cookies-", suffix=".tmp", dir=str(COOKIES_FILE.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        _patiently(lambda: os.replace(tmp, COOKIES_FILE))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _patiently(step, tries: int = 5):
+    """Windows refuses to replace, remove or open a file for a moment while another thread (or a virus scanner) has
+    it open: try again a few times."""
+    for attempt in range(tries):
+        try:
+            return step()
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(0.1)

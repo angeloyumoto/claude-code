@@ -488,10 +488,32 @@ def test_503_when_nexlevs_part_isnt_installed(client, analyses, monkeypatch):
 
     monkeypatch.setattr(nexlev, "_SDK", None)
     monkeypatch.setattr(nexlev, "_load_sdk", missing)
+    monkeypatch.setattr(nexlev, "_mcp_found", lambda: False)  # round 5: not there at all (find_spec("mcp") is None)
     r = ask(client, analyses())
     assert (r.status_code, r.json()) == (503, {"detail": f"{nexlev.NOT_INSTALLED} {nexlev.not_installed_hint()}"})
     card = client.post("/api/nexlev/connect", headers=H)  # the NexLev card's Connect NexLev says the same
     assert card.json()["detail"] == r.json()["detail"]
+    assert not nexlev.check_part_file().exists()  # nothing for the Start file to check: it installs the part
+
+
+def test_503_when_nexlevs_part_is_installed_but_didnt_start(client, analyses, monkeypatch):
+    """Round 5: on Windows, the first start after the part was installed can't load pywin32 yet (see run.py's
+    read_new_pth_files). The page says so, with the reason, and the Start file checks the part at the next start."""
+    made_up_connection()
+
+    def broken():
+        raise ModuleNotFoundError("No module named 'pywintypes'")
+
+    monkeypatch.setattr(nexlev, "_SDK", None)
+    monkeypatch.setattr(nexlev, "_load_sdk", broken)
+    monkeypatch.setattr(nexlev, "_mcp_found", lambda: True)
+    r = ask(client, analyses())
+    reason = "ModuleNotFoundError: No module named 'pywintypes'"
+    assert (r.status_code, r.json()) == (
+        503, {"detail": f"{nexlev.NOT_STARTED} ({reason}). {nexlev.not_started_hint()}"})
+    card = client.post("/api/nexlev/connect", headers=H)  # the NexLev card's Connect NexLev says the same
+    assert card.json()["detail"] == r.json()["detail"]
+    assert json.loads(nexlev.check_part_file().read_text(encoding="utf-8"))["reason"] == reason
 
 
 def test_an_empty_answer(connected, client, analyses):

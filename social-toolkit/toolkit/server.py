@@ -74,6 +74,7 @@ def _clean_temp() -> None:
             pass
     # Kept for a day, so a page left open across a restart can still use "Try again".
     uploads.remove_old(cutoff)
+    settings.remove_cookie_copies()  # of the saved logins, left by a save the app closing cut short
 
 
 @asynccontextmanager
@@ -291,20 +292,41 @@ def update_settings(body: dict):
         raise HTTPException(400, str(exc)) from exc
 
 
+NOT_COOKIES = "This doesn't look like a cookies.txt file (Netscape format)."
+
+
 @app.post("/api/cookies")
 async def upload_cookies(file: UploadFile = File(...)):
-    raw = await file.read(5 * 1024 * 1024 + 1)
-    if len(raw) > 5 * 1024 * 1024:
+    """Settings' Upload cookies.txt: the file's sites are added to the saved logins, and a site saved before is
+    replaced, unless only the saved one is a login (settings.add_cookies). Answers the settings, what the login check
+    finds, the names of the sites "added", "replaced", "kept" and saved with "no_login", and how many lines of the
+    file were "skipped" (lines yt-dlp can't read). The file works like a password: nothing from it is logged or sent
+    back but site names."""
+    raw = await file.read(settings.MAX_COOKIES_BYTES + 1)
+    if len(raw) > settings.MAX_COOKIES_BYTES:
         raise HTTPException(400, "That file is too big to be a cookies.txt file.")
-    text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
-    rows = [ln for ln in text.split("\n") if ln.count("\t") >= 6]
+    rows, skipped = settings.read_cookies(settings.cookie_text(raw))
     if not rows:
-        raise HTTPException(400, "This doesn't look like a cookies.txt file (Netscape format).")
-    if not text.startswith("# Netscape HTTP Cookie File") and not text.startswith("# HTTP Cookie File"):
-        text = "# Netscape HTTP Cookie File\n" + text
-    settings.ensure_dirs()
-    settings.COOKIES_FILE.write_text(text, encoding="utf-8")
-    return {**settings.public_view(), "login": await run_in_threadpool(ytdlp_utils.check_login)}
+        raise HTTPException(400, NOT_COOKIES)
+    if not await run_in_threadpool(ytdlp_utils.cookies_load, rows):  # never saved: the saved logins stay as they are
+        raise HTTPException(400, "This file has a line Social Toolkit can't read. Export the file again and upload it.")
+    try:
+        done = await run_in_threadpool(settings.add_cookies, rows)  # it may wait for another upload
+    except OSError as exc:
+        raise _cookies_failed("Couldn't save your logins", exc) from None
+    return {**settings.public_view(), "login": await run_in_threadpool(ytdlp_utils.check_login), **done,
+            "skipped": skipped}
+
+
+def _cookies_failed(what: str, exc: OSError) -> HTTPException:
+    """Saving or removing the logins failed: plain words for the page, and the details for the app log (the file's
+    name and the error; never anything from the file)."""
+    applog.exception(what)
+    if exc.errno == errno.ENOSPC:
+        return _save_failed(exc)
+    if isinstance(exc, PermissionError):  # Windows: a virus scanner or another program has it open
+        return HTTPException(500, f"{what}: another program is using the file. Wait a moment and try again.")
+    return HTTPException(500, f"{what}. Try again in a moment.")
 
 
 @app.post("/api/cookies/check")
@@ -315,10 +337,11 @@ async def check_cookies():
 
 @app.delete("/api/cookies")
 def delete_cookies():
+    """Settings' Remove all: every saved login goes."""
     try:
-        settings.COOKIES_FILE.unlink()
-    except FileNotFoundError:
-        pass
+        settings.remove_cookies()
+    except OSError as exc:
+        raise _cookies_failed("Couldn't remove your saved logins", exc) from None
     return settings.public_view()
 
 

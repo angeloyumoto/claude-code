@@ -568,7 +568,9 @@ def test_windows_dpapi_failure_while_reading_points_to_firefox(monkeypatch):
         "Failed to decrypt with DPAPI. See  https://github.com/yt-dlp/yt-dlp/issues/10927  for more info"))
     settings.save({"cookies_browser": "edge"})
     report = ytdlp_utils.check_login()
-    assert report["problem"] == errors.WINDOWS_BROWSER_HINT
+    # Round 5: Check login shows it in the login card itself, between the menu and the steps (a job's note names the
+    # card: errors.WINDOWS_BROWSER_HINT, see tests/test_round5_fixes.py)
+    assert report["problem"] == "Save your Edge login to a file with the steps below, or pick Firefox in the menu above."
 
 
 def test_empty_browser_and_mac_keychain_problems(monkeypatch):

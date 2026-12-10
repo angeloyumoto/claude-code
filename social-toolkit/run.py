@@ -8,15 +8,18 @@ Run it with the Start file for your system rather than directly.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import importlib.metadata
 import importlib.util
+import io
 import json
 import os
 import platform
 import re
 import shutil
+import site
 import socket
 import subprocess
 import sys
@@ -37,6 +40,12 @@ LOCK_FILE = DATA / "app.lock"  # held while this copy of the app runs (see take_
 RUNNING_FILE = DATA / "running.json"  # where it runs: {"port", "pid", "browser"}
 UPDATE_NOW_FILE = DATA / "update-engine-now"  # left by the app when a site changed: update at the next start
 STABLE_FILE = DATA / "stable-engine"  # if it exists, stay on yt-dlp's stable releases (like --stable-engine)
+# Left by the app when the Claude part is installed but didn't load (toolkit/nexlev.py): checked at the next start
+CHECK_CLAUDE_FILE = DATA / "check-claude-part"
+# What the app loads from the Claude part to connect to NexLev (toolkit/nexlev.py, _load_sdk)
+CLAUDE_PART_IMPORTS = "import mcp.client.auth, mcp.client.session, mcp.client.streamable_http"
+CHECK_QUIET_SECONDS = 5  # a check of that part that takes longer says what the black window is waiting for
+ANSI_CODES = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 FIRST_PORT = 8765
 UPDATE_EVERY_SECONDS = 20 * 3600
 WAIT_FOR_OTHER_SECONDS = 600  # a second copy waits this long for the first to finish starting
@@ -144,6 +153,7 @@ def ensure_installed() -> bool:
         say(f"Install Python {ai_python()} from python.org, delete the .venv folder next to the Start file,")
         say("then run the Start file again.")
         return False
+    pth_before = pth_files()  # to read the ones the installs below add (see read_new_pth_files)
     state = load_state()
     # The record lives in data/, which can outlive .venv (deleted, rebuilt, or data/ copied to a new
     # version). Only trust it for this same environment and while the core parts are really there.
@@ -188,8 +198,138 @@ def ensure_installed() -> bool:
             too_new.append(NEEDS_ONNXRUNTIME[name])
     if too_new:
         say_python_too_new(too_new)
+    read_new_pth_files(pth_before)
     importlib.invalidate_caches()  # so modules installed just now are found on import
+    with contextlib.suppress(Exception):  # only a check: it never stops the app from starting
+        check_claude_part(state)
     return True
+
+
+# --------------------------------------------------------------------------- what was installed works right away
+
+def site_folders() -> list[str]:
+    """The folders whose .pth files Python reads when it starts, in its order: the user's own one first (only where
+    this Python uses it), then this environment's site-packages."""
+    folders: list[str] = []
+    with contextlib.suppress(Exception):  # an unusual Python (an old virtualenv's site.py) has no folders to give
+        user = site.getusersitepackages()
+        on_path = {os.path.normcase(os.path.abspath(p)) for p in sys.path if isinstance(p, str) and p}
+        if site.ENABLE_USER_SITE and os.path.normcase(os.path.abspath(user)) in on_path:
+            folders.append(user)
+    with contextlib.suppress(Exception):
+        folders += [folder for folder in site.getsitepackages() if os.path.isdir(folder)]
+    return list(dict.fromkeys(folders))  # Windows lists the environment's own folder too, but never twice
+
+
+def pth_files() -> dict:
+    """The .pth files Python would read at its next start, with their size and time:
+    {(folder, name): (size, modified)}, folder by folder in Python's order. Never fails: at worst it finds none."""
+    found: dict = {}
+    for folder in site_folders():
+        try:
+            names = sorted(name for name in os.listdir(folder) if name.endswith(".pth") and not name.startswith("."))
+        except Exception:  # noqa: BLE001 - an unreadable folder: Python can't read it either
+            continue
+        for name in names:  # the ones site.py reads
+            try:
+                st = os.stat(os.path.join(folder, name))
+            except Exception:  # noqa: BLE001
+                continue
+            found[(folder, name)] = (st.st_size, st.st_mtime_ns)
+    return found
+
+
+def read_new_pth_files(before: dict) -> None:
+    """Python reads .pth files only when it starts. Read the ones the installs just added or changed, the way Python
+    will at the next start, so what was installed works in this start too.
+
+    On Windows the Claude part (which NexLev uses too) needs pywin32, whose modules are found only through the lines
+    of its pywin32.pth: without this, connecting NexLev failed until the app was started again. Path lines are added
+    when their folder exists and isn't on the path yet, and "import" lines run once; files that didn't change aren't
+    read again. Nothing here may stop the app: a problem is passed over without a word.
+
+    Not done: the <name>.start files of Python 3.15 and newer (PEP 829), whose entry points then take the place of a
+    .pth file's import lines. None of the app's parts uses one; if one does, it runs from the next start.
+    """
+    try:
+        now = pth_files()
+        folders = list(dict.fromkeys(folder for folder, _ in now))
+        changed = sorted((key for key, stamp in now.items() if before.get(key) != stamp),
+                         key=lambda key: (folders.index(key[0]), key[1]))
+    except Exception:  # noqa: BLE001
+        return
+    for folder, name in changed:
+        try:
+            # Python's own reader (with known_paths None it starts from the path as it is now). It writes a line that
+            # fails to the black window; that goes nowhere here.
+            with contextlib.redirect_stderr(io.StringIO()):
+                site.addpackage(folder, name, None)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# --------------------------------------------------------------------------- the Claude part, checked again
+
+def check_claude_part(state: dict) -> None:
+    """The app left CHECK_CLAUDE_FILE: the Claude app connection (which NexLev uses too) is installed, but the app
+    couldn't load it. See whether it loads now, in a new Python as the app's next start would.
+
+    If it does, nothing is said. If not, the black window says so and what to do, and the install record lets the
+    next start ask pip for it again (its tries counted as usual). Never with --force-reinstall: on Windows pip
+    replacing files the Claude app's copy of Social Toolkit has open can leave things more broken. Nothing here may
+    stop the app from starting.
+    """
+    if not CHECK_CLAUDE_FILE.exists():
+        return
+    # A quick check says nothing; a slow one says what the wait is for, so the black window doesn't look stuck
+    slow = threading.Timer(CHECK_QUIET_SECONDS, say, ["Checking the Claude app connection (this can take a minute)..."])
+    slow.daemon = True
+    slow.start()
+    try:
+        # Its error in plain text: a Python 3.13 or newer colours it when FORCE_COLOR or PYTHON_COLORS is set
+        done = subprocess.run([sys.executable, "-c", CLAUDE_PART_IMPORTS], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=60,
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHON_COLORS": "0"})
+        error = None if done.returncode == 0 else last_line(done.stderr) or f"it stopped with code {done.returncode}"
+    except subprocess.TimeoutExpired:
+        error = "it took more than a minute to load"
+    except Exception:  # noqa: BLE001 - couldn't check now (the marker stays, so the next start checks)
+        return
+    finally:
+        slow.cancel()
+    if error and installed("mcp"):  # not installed at all: the optional-part step above has said so already
+        try:
+            state["claude_ok"] = False  # the optional-part step installs it again next time
+            save_state(state)
+        except Exception:  # noqa: BLE001 - a read-only data folder: still say what's wrong
+            pass
+        say_claude_part_broken(error)
+    with contextlib.suppress(OSError):
+        CHECK_CLAUDE_FILE.unlink()
+
+
+def last_line(output: bytes | str | None) -> str:
+    """The last line of an error's output ("ModuleNotFoundError: No module named 'pywintypes'"), cut to 160
+    characters."""
+    text = output.decode("utf-8", "replace") if isinstance(output, bytes) else output or ""
+    text = ANSI_CODES.sub("", text)  # colours, which a console that doesn't read them shows as odd characters
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    last = lines[-1] if lines else ""
+    return last if len(last) <= 160 else last[:159].rstrip() + "…"
+
+
+def say_claude_part_broken(error: str) -> None:
+    quit_claude = {"win32": " (right-click its icon near the clock and choose Quit)",
+                   "darwin": " (press Cmd+Q in Claude)"}.get(sys.platform, "")
+    say()
+    say("The Claude app connection (NexLev uses it too) is installed but doesn't start:")
+    say("  " + error)
+    text = (f"If you added Social Toolkit to the Claude app, quit Claude{quit_claude}. Then close this window and "
+            "start Social Toolkit again. If this message comes back, send a picture of this window to whoever "
+            "helps you.")
+    for line in textwrap.wrap(text, 104):
+        say(line)
+    say()
 
 
 def say_python_too_new(parts: list[str]) -> None:

@@ -506,20 +506,41 @@
           </select>
           <button type="button" class="btn small" id="s-cookie-check">Check login</button>
         </div>
+        <p class="small warn-note" id="s-browser-unused" hidden></p>
         <div class="login-check" id="s-cookie-result" aria-live="polite" hidden>
           <p id="s-cookie-summary"></p>
           <p class="bad-note" id="s-cookie-problem" hidden></p>
         </div>
         <p class="small">Used for Instagram, Facebook and Reddit, and for YouTube only when a video needs a login (age-restricted, members-only or a robot check). Reddit works best with Firefox: log in to Reddit in Firefox, then pick Firefox here.</p>
         <p class="small" id="s-safari-note" hidden>Safari needs a one-time Mac permission: open System Settings &gt; Privacy &amp; Security &gt; Full Disk Access, turn on Terminal (or the app you started Social Toolkit from), then close the Terminal window and start the app again. Full Disk Access is broad, so you can pick Firefox or Chrome instead.</p>
-        <p class="small" id="s-windows-note">On Windows, Chrome, Edge and Brave lock away their logins so no other app can read them, even when they're closed (a security feature added in 2024). Use Firefox instead: <a class="ext" href="https://www.mozilla.org/firefox/" target="_blank" rel="noopener noreferrer">install Firefox</a>, log in to Instagram, YouTube or the site you need there once, then pick Firefox here. You can keep using Chrome for everything else.</p>
-        <p class="small" id="s-cookies-txt-note">You can also upload a <b>cookies.txt</b> file instead (from a browser extension such as "Get cookies.txt LOCALLY"; export only the sites you need).</p>
+        <div class="chrome-steps" id="s-windows-note" role="group" aria-labelledby="s-chrome-title" tabindex="-1">
+          <h3 id="s-chrome-title">Use your Chrome login (also Edge or Brave)</h3>
+          <p class="bad-note" id="s-locked-note" hidden></p>
+          <p>On Windows, Chrome, Edge and Brave lock away their logins so no other app can read them, even when they're closed (a security feature added in 2024). Save your login to a file instead:</p>
+          <ol class="steps">
+            <li>Add <a class="ext" href="https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc" target="_blank" rel="noopener noreferrer">Get cookies.txt LOCALLY</a> to Chrome. Its name must end in LOCALLY.</li>
+            <li>In Chrome, open the site you need (Instagram, Facebook, Reddit…) while you're logged in.</li>
+            <li>Click the puzzle-piece icon at the top right of Chrome, then Get cookies.txt LOCALLY, then Export.</li>
+            <li>Press Upload cookies.txt below and pick the file from your Downloads folder.</li>
+          </ol>
+          <p>Do this once for each site: each file adds its site. The file works like a password, so keep it to yourself.</p>
+          <p>Or use Firefox: <a class="ext" href="https://www.mozilla.org/firefox/" target="_blank" rel="noopener noreferrer">install Firefox</a>, log in to the sites you need there once, then pick Firefox above.</p>
+        </div>
+        <p class="small" id="s-cookies-txt-note" hidden>You can also upload a <b>cookies.txt</b> file instead (from a browser extension such as "Get cookies.txt LOCALLY"; export only the sites you need). Each file adds its site.</p>
         <div class="row">
-          <input type="file" id="s-cookie-file" accept=".txt,text/plain" hidden>
+          <input type="file" id="s-cookie-file" accept=".txt,text/plain" multiple hidden>
           <button type="button" class="btn" id="s-cookie-upload">Upload cookies.txt</button>
           <span class="muted small" id="s-cookie-state"></span>
-          <button type="button" class="btn ghost small" id="s-cookie-remove" hidden>Remove file</button>
+          <button type="button" class="btn ghost small" id="s-cookie-remove" aria-describedby="s-cookie-state" hidden>Remove file</button>
         </div>
+        <div class="confirm" id="s-cookie-confirm" role="group" aria-labelledby="s-cookie-confirm-text" hidden>
+          <p id="s-cookie-confirm-text"></p>
+          <div class="row">
+            <button type="button" class="btn small danger-text" id="s-cookie-confirm-yes">Remove</button>
+            <button type="button" class="btn small" id="s-cookie-confirm-no">Cancel</button>
+          </div>
+        </div>
+        <div class="cookie-note" id="s-cookie-note" aria-live="polite"></div>
       </div>
 
       <div class="card setting" id="s-youtube">

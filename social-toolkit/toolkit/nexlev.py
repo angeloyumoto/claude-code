@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import datetime as dt
 import hmac
+import importlib.util
 import json
 import logging
 import math
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -73,6 +75,9 @@ TURNED_DOWN = ("NexLev didn't accept your sign-in the last time Social Toolkit a
                "Press Connect NexLev again and sign in on NexLev's page.")
 SIGN_IN_MARGIN_SECONDS = 90  # past SIGN_IN_SECONDS, how long the steps around the sign-in page may take in all
 NOT_INSTALLED = "The part of Social Toolkit that connects to NexLev isn't installed yet."
+# It is installed, but this run of the app couldn't load it; the reason follows in brackets
+NOT_STARTED = "The part of Social Toolkit that connects to NexLev is installed but didn't start"
+REASON_CHARS = 160
 UNKNOWN_ANSWER = "NexLev sent an answer Social Toolkit doesn't understand."
 UNKNOWN_ANSWER_HINT = "NexLev may have changed something. Try again later; an update of Social Toolkit may be needed."
 
@@ -116,6 +121,11 @@ class NotInPlan(NexLevError):
         super().__init__("Your NexLev plan doesn't include this.", "Check your plan on nexlev.io.")
 
 
+class NotStarted(NexLevError):
+    """The part that connects to NexLev (the Claude part, one of run.py's optional parts) is installed, but this run of
+    the app couldn't load it. Starting the app again usually fixes it, and the Start file checks the part then."""
+
+
 class _Refused(Exception):
     """NexLev turned the stored sign-in down and asked for a new one, which can't happen without the user."""
 
@@ -129,6 +139,19 @@ def _no_answer() -> NexLevError:
 
 def not_installed_hint() -> str:
     return f"Close Social Toolkit and open it again with {python_rule.start_file()} to finish installing it."
+
+
+def not_started_hint() -> str:
+    """What to do when the part is installed but didn't start. On Windows the Claude app's own copy of Social Toolkit
+    keeps the part's files in use, so Claude is quit too; a Mac has no such trouble (and no icon near the clock)."""
+    start = python_rule.start_file()
+    if sys.platform.startswith("win"):
+        steps = ("Close Social Toolkit (the black window). If you added Social Toolkit to the Claude app, quit Claude "
+                 f"too (right-click its icon near the clock and choose Quit). Then open Social Toolkit again with "
+                 f"{start}.")
+    else:
+        steps = f"Close Social Toolkit (the black window), then open it again with {start}."
+    return steps + " If this message comes back, send a picture of it to whoever helps you."
 
 
 # The HTTP libraries log every request at INFO and the SDK logs a full traceback when a sign-in is needed; the black
@@ -294,9 +317,53 @@ def _sdk() -> dict:
     if _SDK is None:
         try:
             _SDK = _load_sdk()
-        except Exception:  # noqa: BLE001 - missing, or installed but broken
-            raise NexLevError(NOT_INSTALLED, not_installed_hint()) from None
+        except Exception as exc:  # noqa: BLE001 - missing, or installed but broken
+            raise _load_failed(exc) from None
     return _SDK
+
+
+def _load_failed(exc: Exception) -> NexLevError:
+    """Why the part that connects to NexLev can't be used: not installed (yet), or installed but it didn't load. Called
+    while exc is handled: the app log gets its traceback (it stays on this computer). The second case also leaves
+    check_part_file() for the Start file, which checks the part again at the next start (run.py)."""
+    applog.exception("The part that connects to NexLev couldn't be loaded")
+    if not _mcp_found():
+        return NexLevError(NOT_INSTALLED, not_installed_hint())
+    reason = _one_line(exc)
+    _leave_check_note(reason)
+    return NotStarted(f"{NOT_STARTED} ({reason}).", not_started_hint())
+
+
+def _mcp_found() -> bool:
+    """The "mcp" package is installed: the same test as the NexLev card's "isn't installed yet" note (/api/status's
+    mcp, claude_setup.mcp_installed)."""
+    try:
+        return importlib.util.find_spec("mcp") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _one_line(exc: BaseException) -> str:
+    """The error's type and message on one line, like "ModuleNotFoundError: No module named 'pywintypes'", cut to
+    about REASON_CHARS and cleaned like the app's other error text (it can't hold a key, but it is shown)."""
+    message = " ".join(str(exc).split())
+    text = applog.hide_keys(f"{type(exc).__name__}: {message}" if message else type(exc).__name__)
+    return text if len(text) <= REASON_CHARS else text[:REASON_CHARS - 1].rstrip() + "…"
+
+
+def check_part_file() -> Path:
+    """Asks the Start file to check the Claude part at the next start (run.py, CHECK_CLAUDE_FILE)."""
+    return settings.DATA_DIR / "check-claude-part"
+
+
+def _leave_check_note(reason: str) -> None:
+    try:
+        path = check_part_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        when = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        path.write_text(json.dumps({"reason": reason, "time": when}), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - only a note: the message on the page still says what to do
+        pass
 
 
 def _load_sdk() -> dict:
@@ -487,7 +554,12 @@ def start_sign_in(redirect_uri: str) -> str:
     redirect_uri (the app's CALLBACK_PATH), where finish_sign_in takes over. A sign-in left half done gives way to
     this one."""
     global _pending, _last_error
-    sdk = _sdk()  # before anything starts: says plainly when the part isn't installed
+    try:
+        sdk = _sdk()  # before anything starts: says plainly when the part isn't installed
+    except NotStarted as exc:  # Settings' "What's set up" says it too, as for a sign-in that failed
+        with _flow_lock:
+            _last_error = f"{exc.message} {exc.hint}"
+        raise
     sign_in = _SignIn(redirect_uri=redirect_uri)
     with _flow_lock:
         _stop(_pending, _REPLACED)

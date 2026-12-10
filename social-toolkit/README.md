@@ -276,11 +276,27 @@ when YouTube asks for a login (an age-restricted or members-only video, or a rob
 can put your Google account at risk and often get fewer video qualities.
 
 - On Windows, Chrome, Edge and Brave lock away their logins so no other app can read them, even when they're
-  closed (a security feature added in 2024). Use **Firefox**: [install it](https://www.mozilla.org/firefox/),
-  log in there once to the sites you need, and pick Firefox in Settings (you can keep using Chrome for
-  everything else). Or:
-- Upload a **cookies.txt** file: install a browser extension such as *Get cookies.txt LOCALLY*, open
-  Instagram (or the site you need) while logged in, export, and upload the file in Settings.
+  closed (a security feature added in 2024), so the app can't borrow them. To use your **Chrome** login, save it
+  to a file instead, once for each site you need:
+  1. Add [Get cookies.txt LOCALLY](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc)
+     to Chrome. Its name must end in LOCALLY.
+  2. In Chrome, open the site you need (Instagram, Facebook, Reddit…) while you're logged in.
+  3. Click the puzzle-piece icon at the top right of Chrome, then **Get cookies.txt LOCALLY**, then **Export**.
+  4. In Settings → Use my browser login, press **Upload cookies.txt** and pick the file from your Downloads
+     folder. You can pick several files at once.
+
+  Each file adds its site to your saved logins, and a new file for a site you saved before replaces that site's
+  login, so you can keep Instagram, Facebook and Reddit side by side. A file exported while you were logged out
+  doesn't replace a login you saved: the card says so. The card lists the saved sites, and the ones a file wasn't
+  logged in to. The file works like a password, so keep it to yourself (you can delete it from Downloads once
+  it's uploaded). **Remove file** (**Remove all** when several sites are saved) asks first, then removes every
+  saved login.
+
+  Or use **Firefox**: [install it](https://www.mozilla.org/firefox/), log in there once to the sites you need,
+  and pick Firefox in Settings (you can keep using Chrome for everything else). Saved logins are used for every
+  site instead of Firefox, so press **Remove all** first if you saved some.
+- On a Mac or Linux, pick Chrome (or your browser) in Settings. A **cookies.txt** file from
+  *Get cookies.txt LOCALLY* works there too: each file adds its site, as above.
 - Press **Check login** to see which sites the app finds you logged in to. Reddit works best with Firefox.
 - Your login only goes to the site it belongs to. Using a spare account for heavy Instagram scanning is wise:
   scanning hundreds of profiles in a row can get an account temporarily limited.
@@ -420,7 +436,7 @@ button at the top right says what and **How to fix**. Common problems:
 | "Sign in to confirm you're not a bot" (YouTube) | Settings → Use my browser login → pick your browser. |
 | Instagram says login required, or only 12 posts | Settings → Use my browser login (or upload cookies.txt). |
 | Reddit "only lets apps read posts for visitors it recognises" | Open Reddit in Firefox and log in (or just open a post), then Settings → Use my browser login → Firefox. If you use a cookies.txt file, log in to Reddit, export the file again and upload it in Settings. The app asks Reddit one thing at a time; heavy use of a logged-in account carries a small risk. |
-| "Could not copy Chrome cookie database" or "Failed to decrypt with DPAPI" (Windows) | Chrome, Edge and Brave logins can't be read on Windows, even with the browser closed. Log in with Firefox and pick it in Settings, or upload a cookies.txt file. |
+| "Could not copy Chrome cookie database" or "Failed to decrypt with DPAPI" (Windows) | Chrome, Edge and Brave logins can't be read on Windows, even with the browser closed. Save your Chrome login to a file and upload it: Settings → Use my browser login shows the steps (see *3. Settings*). Or log in with Firefox and pick it in Settings. |
 | "Operation not permitted" with Safari (Mac) | System Settings → Privacy & Security → Full Disk Access → turn on Terminal, then start the app again. Or pick Firefox or Chrome in Settings. |
 | "This content isn't available, try again later" (YouTube) | YouTube is limiting your connection for up to an hour after many videos. Wait, then do fewer at once. |
 | A site that used to work suddenly fails | Close the black window and start the app again: it checks for fixes to the download engine once a day. |
@@ -441,6 +457,7 @@ button at the top right says what and **How to fix**. Common problems:
 | **Add to Claude app** saved a file, but Claude didn't open | Open the Claude app once, then press **Add to Claude app** again. Or double-click `Social Toolkit.mcpb` (the card says where it is), or use **Other ways → Add it to Claude's settings file instead**. |
 | Claude doesn't show Social Toolkit after adding it to its settings file | Quit Claude completely: on Windows, right-click Claude's icon near the clock and choose **Quit**; on a Mac, press Cmd+Q in Claude. Then press **Add** again (Claude may have written over the change while it was open), and open Claude. |
 | The Claude card or the NexLev card says to open the app again with the Start file | The part that connects to Claude (and NexLev) installs when the app starts. Close the black window and start the app again with the Start file. If the black window then says the app will try again tomorrow, that part failed to install on the last few starts: start the app again the next day, with the internet connected. |
+| "The part of Social Toolkit that connects to NexLev is installed but didn't start" | Close the black window and start the app again with the Start file (on Windows, if you added Social Toolkit to Claude, quit Claude first: right-click Claude's icon near the clock and choose **Quit**). This often happens only on the first start after that part was installed. At the next start the app checks the part again; if the black window then says it doesn't start, start the app once more, and if that doesn't help, send a picture of the black window to whoever helps you. |
 | You moved the `social-toolkit` folder, and Claude can't start Social Toolkit any more | Press **Add to Claude app** again (and **Add** again under *Other ways*, if you used that), so Claude finds the new folder. For Claude Code, run `claude mcp remove social-toolkit -s user` in a terminal, then the line under *Other ways → Claude Code* again. |
 | Claude says it needs "Let Claude use paid services" | Turn it on in **Settings → Use Social Toolkit in Claude**, or switch Settings to free transcription on this computer (or *No AI* for descriptions). |
 | "The connection wasn't allowed on NexLev's page" | Press **Connect NexLev** again and choose **Allow** on NexLev's page. |
@@ -519,6 +536,7 @@ NexLev connection).
   account), renews it before it runs out, and calls only NexLev's caption tool (`get_video_transcript`). The page
   only learns whether NexLev is connected and as which account; support details never include that file.
 - Run the tests: `pip install -r requirements-dev.txt`, then `pytest`.
-- Your settings are in `data/settings.json`, a saved login file (if you upload one) in `data/cookies.txt`,
+- Your settings are in `data/settings.json`, your saved logins (if you upload cookies.txt files) in
+  `data/cookies.txt` (each upload replaces only the rows of its own sites),
   the NexLev sign-in (if you connect it) in `data/nexlev.json`, the file for Claude in `data/claude`, and AI models
   in `data/models`. Don't share the `data` folder: it contains your keys and logins.

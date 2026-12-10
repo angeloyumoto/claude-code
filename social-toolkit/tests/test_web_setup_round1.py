@@ -463,10 +463,14 @@ def test_links_that_open_a_new_tab_are_safe():
     page, js = read("index.html"), read("app.js")
     assert page.count('target="_blank"') == page.count('target="_blank" rel="noopener noreferrer"') > 8
     assert js.count("target: '_blank'") == js.count("target: '_blank', rel: 'noopener")
+    # Round 5: the Windows note became the Chrome steps, with the add-on's page and Firefox's
     windows = page[page.index('id="s-windows-note"'):]
-    windows = windows[:windows.index("</p>")]
+    windows = windows[:windows.index("</div>")]
     assert ('<a class="ext" href="https://www.mozilla.org/firefox/" target="_blank" rel="noopener noreferrer">'
             'install Firefox</a>') in windows
+    assert ('<a class="ext" href="https://chromewebstore.google.com/detail/get-cookiestxt-locally/'
+            'cclelndahbckbenkjhflpdbgdldlbecc" target="_blank" rel="noopener noreferrer">Get cookies.txt LOCALLY</a>'
+            ) in windows
 
 
 # ---------------------------------------------------------------- "What's set up" and "About this computer's setup"
@@ -674,7 +678,9 @@ def test_open_settings_goes_to_the_card_the_hint_names(monkeypatch):
     got = run_js(code, texts)
     login = {"card": "#s-login", "focus": "#s-browser"}
     expected = {
-        "COOKIE_HINT": login, "WINDOWS_BROWSER_HINT": login, "COOKIE_READ_HINT": login,
+        # Round 5: the Chrome steps (on Windows, where this hint is shown), or the browser menu when they're hidden
+        "COOKIE_HINT": login, "WINDOWS_BROWSER_HINT": {"card": "#s-login", "focus": ["#s-windows-note", "#s-browser"]},
+        "COOKIE_READ_HINT": login,
         "SAFARI_HINT": login,  # "System Settings" is the Mac's, but it also says "pick Firefox ... in Settings"
         "MAC_FOLDER_HINT": {"card": "#s-folder", "focus": "#s-download-dir"},
         "CAPTCHA_HINT": login, "403": login,
@@ -737,10 +743,11 @@ def setup_rows(cases: list) -> list:
         "let STATUS = null, SETTINGS = null, refusedKeys = {}, list = [], went = [];",
         *map(js_const, ("pyVersion", "pyNeeded", "pyYet", "startFile", "tooNew", "transcribeEngine", "AI_KEYS",
                         "AI_NAMES", "AI_COMPANIES", "aiKeyRefused", "KEY_INPUT", "ENGINE_KEYS", "ENGINE_NAMES",
-                        "ENGINE_KEY_SETTING", "keyEnd", "lockedOnWindows")),
-        js_const_block("claudeReady"),
+                        "ENGINE_KEY_SETTING", "keyEnd", "lockedOnWindows", "nf", "isNum", "siteNames", "loggedOut",
+                        "UNREADABLE")),
+        js_const_block("claudeReady"), js_const_block("andList"),
         *map(js_function, ("fileSafe", "startAgain", "folderProblemText", "transcriberState", "aiReady", "refusedNote",
-                           "keyRefused", "keyBlocked", "renderSetup")),
+                           "keyRefused", "keyBlocked", "savedSites", "notLoggedIn", "renderSetup")),
         "const $ = sel => ({ click() {} });",
         "function replaceKids(el, kids) { list = kids; }",
         "function goToSetting(where) { went.push(where); return Promise.resolve(); }",
@@ -782,13 +789,15 @@ def test_whats_set_up_says_a_windows_login_from_chrome_cant_work():
                       [windows, {**CLAUDE, "cookies_browser": "chrome", "cookies_file": True}],
                       [windows, {**CLAUDE, "cookies_browser": "firefox"}],
                       [READY, {**CLAUDE, "cookies_browser": "chrome"}]])
+    # Round 5: the button shows the Chrome steps in the card (on Windows; the browser menu when they're hidden)
     assert got[0][LOGIN] == {
         "kind": "warn", "name": LOGIN, "fixes": [], "nowrap": [],
-        "state": "Chrome's login can't be read on Windows. Pick Firefox instead (log in to the sites there once), or "
-                 "upload a cookies.txt file.",
-        "buttons": [["Change browser", "btn small", {"card": "#s-login", "focus": "#s-browser"}]]}
+        "state": "Chrome's login can't be read on Windows. Save it to a file instead, or pick Firefox (log in to the "
+                 "sites there once).",
+        "buttons": [["Show the steps", "btn small", {"card": "#s-login", "focus": ["#s-windows-note", "#s-browser"]}]]}
     assert got[1][LOGIN]["state"].startswith("Brave's login can't be read on Windows.")
-    # cookies.txt is used instead of the browser; Firefox works on Windows; Chrome works elsewhere
+    # cookies.txt is used instead of the browser (an older app version doesn't name its sites); Firefox works on
+    # Windows; Chrome works elsewhere
     assert (got[2][LOGIN]["kind"], got[2][LOGIN]["state"]) == ("ok", "Using your cookies.txt file.")
     assert (got[3][LOGIN]["kind"], got[3][LOGIN]["state"]) == ("ok", "Using your Firefox login.")
     assert (got[4][LOGIN]["kind"], got[4][LOGIN]["state"]) == ("ok", "Using your Chrome login.")

@@ -25,6 +25,7 @@ def launcher(tmp_path, monkeypatch, capsys):
     data = tmp_path / "data"
     monkeypatch.setattr(run, "DATA", data)
     monkeypatch.setattr(run, "STATE_FILE", data / "install-state.json")
+    monkeypatch.setattr(run, "CHECK_CLAUDE_FILE", data / "check-claude-part")  # round 5: never the real data folder
 
     class Fake:
         calls: list[list[str]] = []

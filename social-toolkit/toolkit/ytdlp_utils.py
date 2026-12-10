@@ -17,8 +17,8 @@ from urllib.parse import urlparse
 import yt_dlp
 
 from . import settings
-from .errors import (CAPTCHA_HINT, CAPTCHA_LOGIN_SET_HINT, COOKIE_HINT, COOKIE_READ_HINT, ToolkitError,
-                     clean_message, friendly, hint_for)
+from .errors import (CAPTCHA_HINT, CAPTCHA_LOGIN_SET_HINT, COOKIE_HINT, COOKIE_READ_HINT, WINDOWS_BROWSER_HINT,
+                     ToolkitError, clean_message, friendly, hint_for)
 from .platforms import PLATFORM_NAMES, classify
 
 
@@ -112,16 +112,9 @@ BROWSER_NAMES = {"chrome": "Chrome", "firefox": "Firefox", "edge": "Edge", "safa
 # The name a Chromium browser's key has in the Mac keychain ("<name> Safe Storage").
 _MAC_KEYCHAIN_NAMES = {"chrome": "Chrome", "edge": "Microsoft Edge", "brave": "Brave", "opera": "Opera",
                        "vivaldi": "Vivaldi", "chromium": "Chromium"}
-# site -> (cookie domains, cookies that must all be there, cookies of which one must be there). Sites rename
-# cookies now and then, so this says "looks logged in", never more.
-LOGIN_COOKIES = {
-    "youtube": (("youtube.com",), ("LOGIN_INFO",), ("SAPISID", "__Secure-3PAPISID")),
-    "instagram": (("instagram.com",), ("sessionid",), ()),
-    "tiktok": (("tiktok.com",), ("sessionid",), ()),
-    "facebook": (("facebook.com",), ("c_user",), ()),
-    "x": (("x.com", "twitter.com"), ("auth_token",), ()),
-    "reddit": (("reddit.com",), ("reddit_session",), ()),
-}
+# site -> (cookie domains, cookies that must all be there, cookies of which one must be there), kept with the saved
+# logins' code (settings.py), which tells a file exported while logged out by them too.
+LOGIN_COOKIES = settings.LOGIN_COOKIES
 LOGIN_EXPIRED_HINT = ("Your saved YouTube login has expired. Export a fresh cookies.txt (log in from a private "
                       "window) or use your browser login.")
 _LOGIN_TTL = 600  # seconds a login that was read is reused
@@ -215,6 +208,27 @@ def _read_error_problem(browser: str | None, text: str) -> str:
     return hint_for(text) or COOKIE_READ_HINT
 
 
+# Python's cookie reader quotes the line it couldn't read, with its folder: a cookie's line holds its value, which
+# works like a password, so the page (and the log) only hear that a line is wrong.
+_BAD_COOKIE_LINE = re.compile(r"invalid Netscape format cookies file\b.*", re.I | re.S)
+
+
+def _cookies_file_text(rows: list[str]) -> str:
+    return "\n".join([settings.COOKIES_HEADER, *rows, ""])
+
+
+def cookies_load(rows: list[str]) -> bool:
+    """Whether yt-dlp's reader takes these cookies.txt lines (settings.cookie_row checked them one by one: this is a
+    last look before they are saved, so a file that can't be read is never saved)."""
+    from yt_dlp.cookies import YoutubeDLCookieJar
+
+    try:
+        YoutubeDLCookieJar(io.StringIO(_cookies_file_text(rows))).load()
+    except Exception:  # noqa: BLE001 - whatever it is, the file isn't saved
+        return False
+    return True
+
+
 def _read_login(file_key, browser) -> tuple[str | None, dict]:
     """Read the login now. Returns (cookies.txt text, report); raises LoginReadError."""
     report = {"configured": bool(file_key or browser), "source": "file" if file_key else "browser" if browser else None,
@@ -226,8 +240,11 @@ def _read_login(file_key, browser) -> tuple[str | None, dict]:
 
     logger = _CaptureLogger()
     try:
-        if file_key:
-            jar = YoutubeDLCookieJar(str(settings.COOKIES_FILE))
+        if file_key:  # only its lines yt-dlp can read: it would write the others, cookie and all, to the black window
+            rows, other = settings.saved_cookies()
+            if other and not rows:  # saved by an older version, which kept any file with a line like a cookie's
+                raise ValueError("none of its lines are in the cookies.txt format")
+            jar = YoutubeDLCookieJar(io.StringIO(_cookies_file_text(rows)))
             jar.load()
         else:
             jar = extract_cookies_from_browser(browser, logger=logger)
@@ -235,10 +252,16 @@ def _read_login(file_key, browser) -> tuple[str | None, dict]:
         jar.save(text)
     except Exception as exc:  # noqa: BLE001 - every way of failing gets explained the same way
         raw = str(exc) or exc.__class__.__name__
+        quoted = bool(file_key) and _BAD_COOKIE_LINE.search(raw) is not None
+        if quoted:
+            raw = _BAD_COOKIE_LINE.sub("a line in it isn't in the cookies.txt format", raw)
         what = "Your cookies.txt file" if file_key else "Your browser login"
         hint = ("Upload a fresh cookies.txt file in Settings, or remove it." if file_key
                 else _read_error_problem(browser, raw))
-        raise LoginReadError(f"{what} couldn't be read ({clean_message(raw)}).", hint) from exc
+        error = LoginReadError(f"{what} couldn't be read ({clean_message(raw)}).", hint)
+        if quoted:  # nor in the traceback a failed job writes to the log
+            raise error from None
+        raise error from exc
     report.update(total=len(jar), sites=_logged_in_sites(jar), profile=_profile_name(logger.database),
                   warnings=logger.warnings[:10], problem=_login_problem(browser if not file_key else None,
                                                                          len(jar), logger.warnings))
@@ -330,6 +353,9 @@ def check_login() -> dict:
         report = {"configured": True, "source": "file" if key[0] else "browser", "browser": key[1],
                   "profile": None, "total": 0, "sites": {site: False for site in LOGIN_COOKIES},
                   "problem": exc.hint or str(exc), "warnings": [], "ok": False, "error": str(exc)}
+    if report.get("problem") == WINDOWS_BROWSER_HINT:  # shown in that card, between the menu and the steps
+        name = BROWSER_NAMES.get(report.get("browser") or "", "browser")
+        report["problem"] = f"Save your {name} login to a file with the steps below, or pick Firefox in the menu above."
     report["summary"] = login_summary(report)
     return report
 

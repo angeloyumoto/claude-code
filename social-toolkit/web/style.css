@@ -625,6 +625,17 @@ ol.steps { margin: 0; padding-left: 22px; color: var(--text-2); font-size: 14px;
 .setting p.bad-note { color: var(--critical-text); }
 .login-check { display: grid; gap: 4px; }
 .login-check p { overflow-wrap: anywhere; }
+/* Windows: the steps to save a Chrome login to a file, in a box of their own. "Open Settings" on a job that couldn't
+   read Chrome's login brings the keyboard here. */
+.chrome-steps { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+.chrome-steps:focus { outline: none; }
+.chrome-steps:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chrome-steps ol.steps { gap: 6px; }
+/* The saved sites next to the upload button: a long list wraps under itself, never wider than the card. */
+#s-cookie-state { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+/* What the last upload or Remove did, under the buttons: what worked, then what didn't. */
+.cookie-note { display: grid; gap: 6px; min-width: 0; }
+.cookie-note:empty { display: none; }
 
 /* ---------- "Use Social Toolkit in Claude" and "NexLev" */
 /* Something to do before the card can work (restart with the Start file, get the Claude app): amber, like the notes
