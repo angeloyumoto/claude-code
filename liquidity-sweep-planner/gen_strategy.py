@@ -83,7 +83,7 @@ if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or btPos1 
     // the last exit carries no size and takes what is left, so no contract is ever without a stop and a target
     btPart = math.floor(btQty / (nT == 3 ? 3 : 2))
     // the trade list names how each exit filled: the target at its limit, 'SL' at the stop, 'BE' once the stop sits at the entry
-    // (+ the lock), 'TP1 lock' once it stepped up to TP1 after TP2
+    // (+ the lock), 'TP1 lock' once it sits at TP1
     slTxt = f_slTag(st.plBe, slNow, st.plTps)
     if btSplit and nT >= 2 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - btPart)
         strategy.exit("TP1", "LSP", qty = btPart, limit = array.get(st.plTps, 0), stop = slNow, comment_profit = "TP1", comment_loss = slTxt)

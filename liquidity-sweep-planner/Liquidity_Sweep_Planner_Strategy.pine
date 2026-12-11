@@ -247,7 +247,7 @@ vpLedOn     = input.bool(false, "VP-led entries (VP Hold / VP Retest)", group = 
 p2On        = input.bool(true, "Second plan (same direction)", group = G7, tooltip = "A setup refused only because a plan is live trades as a 2nd plan, same side only")
 trendIn     = input.string("Off", "Trend filter (Balanced · Strict)", options = ["Off", "Daily trend", "Trend-day lock", "Daily + trend-day"], group = G7, tooltip = "Daily: no trade against a day that closed past the day before's range · Trend-day: no reversal against an NY trend day")
 beLockR     = input.float(0.1, "Breakeven lock (R)", minval = 0, maxval = 0.5, step = 0.05, group = G7, tooltip = "The breakeven stop sits this far past the entry, but no further than TP1 or the close of the bar that moves it, and never on the losing side of the entry · 0 = at the entry")
-stepTp2     = input.bool(true, "After TP2, stop to TP1", group = G7, tooltip = "Three targets, Breakeven on: once TP2 is reached and a bar closes past TP1, the stop of what is left moves to TP1")
+stepTp2     = input.bool(true, "After TP2, stop to TP1", group = G7, tooltip = "Three targets, Breakeven on: after TP2, the first close past TP1 (the TP2 bar's own close counts) moves the stop of what is left to TP1")
 
 // Alerts: the NEW IDEA alert() fires whenever a plan (or a 2nd plan) is saved; it does not depend on any checkbox
 // (so a stale setting can never silence them).
@@ -2035,7 +2035,8 @@ f_planEnd(int state, string result) =>
     if (state == 5 or state == 6) and not na(st.plFvg) and result != "Expired · stop swept before entry" and result != "Expired · full fill before entry"
         st.plFvg.used := false
 
-// what a plan's stop is called: 'SL' (where it started), 'BE' (moved to the entry + the lock) or 'TP1 lock' (stepped up after TP2)
+// what a plan's stop is called: 'SL' (where it started), 'BE' (moved to the entry + the lock) or 'TP1 lock' (at TP1: the step
+// after TP2, or a lock that reached TP1)
 f_slTag(bool be, float sl, array<float> tps) =>
     not be ? "SL" : array.size(tps) > 0 and sl == array.get(tps, 0) ? "TP1 lock" : "BE"
 
@@ -2067,8 +2068,8 @@ f_p2End(int state, string result) =>
 
 drawPlanNow = false
 planGo = false      // a pending plan filled on this bar (the ENTRY alert)
-planEv = ""         // a filled plan's news on this bar, for the alert: 'TPn ✓' / 'SL → …' (stop moved) / 'CLOSED' / 'CANCELLED' (resting limit)
-p2New = false       // the 2nd plan: saved on this bar · filled on this bar · its 'TPn ✓' / 'SL → …' / 'CLOSED' / 'CANCELLED' (alerts, strategy)
+planEv = ""         // the plan's news on this bar, for the alert: 'TPn ✓' / 'SL → …' (stop moved, no new target) / 'CLOSED' / 'CANCELLED'
+p2New = false       // the 2nd plan: saved on this bar · filled on this bar · its 'TPn ✓' / 'SL → …' / 'CLOSED' / 'CANCELLED' (alerts only)
 p2Go = false
 p2Ev = ""
 // One lifecycle pass for the live plan (k = 0, mirrored in / out of st.pl*), the shadow idea (k = 1: the same lifecycle
@@ -2097,8 +2098,8 @@ if confirmed
     for k = 0 to 2
         Life L = k == 0 ? pl : k == 1 ? sh : p2
         if L.state == 1 or L.state == 2
-            // the stop before this bar's step: a move on a bar with no new target is an alert of its own ('SL → BE' / 'SL → TP1 lock'),
-            // and for k = 0 it also redraws the plan's stop line
+            // slBefore: the stop before this bar's step. For k = 0 any move redraws the plan's stop line; a move on a bar with no new
+            // target is also an alert of its own ('SL → BE' / 'SL → TP1 lock')
             slBefore = L.sl
             hitBefore = L.hit
             [es, res, act] = f_lifeStep(L, k != 1)
@@ -2122,7 +2123,7 @@ if confirmed
                     st.brkUsed := st.plModel == "Breaker Retest" or st.brkUsed
                     st.oteUsed := st.plModel == "OTE Retest" or st.oteUsed
                 planEv := es == 0 ? (st.plHit > hitBefore ? "TP" + str.tostring(st.plHit) + " ✓" : st.plSl != slBefore ? "SL → " + f_slTag(true, st.plSl, st.plTps) : "") : not str.startswith(res, "Expired") ? "CLOSED" : confirmFill ? "" : "CANCELLED"
-            // the 2nd plan: its own ENTRY / TPn ✓ / CLOSED, and a fill spends the sweep and the zone as the plan's does
+            // the 2nd plan: its own ENTRY / TPn ✓ / SL → … / CLOSED / CANCELLED, and a fill spends the sweep and the zone as the plan's does
             if k == 2
                 p2Go := act
                 p2Ev := es == 0 ? (L.hit > hitBefore ? "TP" + str.tostring(L.hit) + " ✓" : L.sl != slBefore ? "SL → " + f_slTag(true, L.sl, L.tps) : "") : not str.startswith(res, "Expired") ? "CLOSED" : confirmFill ? "" : "CANCELLED"
@@ -2914,7 +2915,7 @@ if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or btPos1 
     // the last exit carries no size and takes what is left, so no contract is ever without a stop and a target
     btPart = math.floor(btQty / (nT == 3 ? 3 : 2))
     // the trade list names how each exit filled: the target at its limit, 'SL' at the stop, 'BE' once the stop sits at the entry
-    // (+ the lock), 'TP1 lock' once it stepped up to TP1 after TP2
+    // (+ the lock), 'TP1 lock' once it sits at TP1
     slTxt = f_slTag(st.plBe, slNow, st.plTps)
     if btSplit and nT >= 2 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - btPart)
         strategy.exit("TP1", "LSP", qty = btPart, limit = array.get(st.plTps, 0), stop = slNow, comment_profit = "TP1", comment_loss = slTxt)
