@@ -2,6 +2,9 @@
 # Round 11: the 2nd plan trades as its own entry id "LSP2" (pyramiding 2, close rule ANY, per-id position reads).
 # Round 12: each exit names how it filled in the trade list (comment_profit / comment_loss): the target name at its limit,
 # 'SL' at the stop, 'BE' once the stop sits at the entry (before, a stop fill showed the exit id, e.g. 'TP1' with a loss).
+# Round 13: the plan's own stop management carries over unchanged: after TP1 the breakeven stop sits at the entry + the
+# 'Breakeven lock (R)' (a stop there is a small win, not a 0.00 trade the tester counts as no win), and with 'After TP2, stop
+# to TP1' the last third's stop steps up to TP1; such a fill reads 'TP1 lock'.
 # The checklist panel, the Edge report table and the alert() messages are left out of the strategy build: they are display only
 # (no order reads them, and the indicator shows them), and without them the build stays under TradingView's compiled-size limit
 # (CE10117: the round-11 strategy build with them counted 103,006 tokens against 100,256).
@@ -40,7 +43,7 @@ out += '''
 // ───────────────────────────── Backtest orders (strategy build only) ─────────────────────────────
 // Enters at the close of the bar on which a plan becomes ACTIVE (the indicator books its entry at that same
 // close), scales out at the targets with the plan's own stop (the Breakeven setting of the plan moves it to
-// the entry after TP1), and flattens when the plan ends or another plan takes its place (a runner handed
+// the entry + the lock after TP1, and to TP1 after TP2), and flattens when the plan ends or another plan takes its place (a runner handed
 // over to a setup that is live at once re-enters on the next bar's close). 'All at TP1' exits everything at TP1,
 // so the tester's win rate comes close to the TP1 hit rate the indicator's panel shows (the tester also counts a plan closed
 // at its time-out, and fills on the raw high / low); 'All at the last target' is one exit at the farthest one.
@@ -79,7 +82,8 @@ if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or btPos1 
     // the last exit carries no size and takes what is left, so no contract is ever without a stop and a target
     btPart = math.floor(btQty / (nT == 3 ? 3 : 2))
     // the trade list names how each exit filled: the target at its limit, 'SL' at the stop, 'BE' once the stop sits at the entry
-    slTxt = st.plBe ? "BE" : "SL"
+    // (+ the lock), 'TP1 lock' once it stepped up to TP1 after TP2
+    slTxt = f_slTag(st.plBe, slNow, st.plTps)
     if btSplit and nT >= 2 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - btPart)
         strategy.exit("TP1", "LSP", qty = btPart, limit = array.get(st.plTps, 0), stop = slNow, comment_profit = "TP1", comment_loss = slTxt)
     if btSplit and nT == 3 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - 2 * btPart)
@@ -96,7 +100,7 @@ if bt2New
 if confirmed and p2.state == 2 and bt2Bar == p2.bar and (bt2New or btPos2 != 0)
     n2 = array.size(p2.tps)
     b2Part = math.floor(btQty / (n2 == 3 ? 3 : 2))
-    s2Txt = p2.be ? "2nd BE" : "2nd SL"
+    s2Txt = "2nd " + f_slTag(p2.be, p2.sl, p2.tps)
     if btSplit and n2 >= 2 and b2Part > 0 and (bt2New or btPos2 * p2.dir > btQty - b2Part)
         strategy.exit("2nd TP1", "LSP2", qty = b2Part, limit = array.get(p2.tps, 0), stop = p2.sl, comment_profit = "2nd TP1", comment_loss = s2Txt)
     if btSplit and n2 == 3 and b2Part > 0 and (bt2New or btPos2 * p2.dir > btQty - 2 * b2Part)

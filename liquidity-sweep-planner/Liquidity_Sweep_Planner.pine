@@ -214,7 +214,7 @@ confirmDistAtr = input.float(0.1, "", minval = 0, step = 0.05, inline = "cf", gr
 ceDowngradeIn = input.bool(true, "CE downgrade", group = GS, tooltip = "Pre-fill CE wick moves entry to CE; a CE close expires it")
 trendLockIn = input.string("Block reversals", "Trend-day lock", options = ["Block reversals", "Score only", "Off"], group = GS, tooltip = "Trend day: IB extended ≥ 100%, ≥90% closes one VWAP side")
 confirmFill = input.bool(true, "Pending entry = zone tapped, then a close back beyond it", group = GS, tooltip = "Entry booked at that close, targets re-picked · Off: limit")
-beMode      = input.string("After TP1", "Breakeven", options = ["After TP1", "After 1R or TP1", "Off"], group = G7, tooltip = "Stop to entry; BE after TP1 = win, before TP1 = scratch")
+beMode      = input.string("After TP1", "Breakeven", options = ["After TP1", "After 1R or TP1", "Off"], group = G7, tooltip = "Stop to entry + the lock; BE after TP1 = win, before TP1 = scratch")
 sesIdeaCapIn = input.int(1, "Ideas per session (0 = unlimited)", minval = 0, group = GS)
 apExtraIn    = input.bool(true, "A+ may add one", group = GS, tooltip = "A+ may exceed the cap by one; unfilled pendings don't count")
 needOptIn    = input.bool(true, "Require an HTF FVG or SMT confluence", group = GS, tooltip = "Sweep/entry must touch a same-side 15m+ FVG, or a fresh SMT")
@@ -241,6 +241,8 @@ markDays    = input.int(3, "", minval = 1, maxval = 30, inline = "mk2", group = 
 vpLedOn     = input.bool(false, "VP-led entries (VP Hold / VP Retest)", group = G7, tooltip = "Off: VP levels stay as context, grade points and targets")
 p2On        = input.bool(true, "Second plan (same direction)", group = G7, tooltip = "A setup refused only because a plan is live trades as a 2nd plan, same side only")
 trendIn     = input.string("Off", "Trend filter (Balanced · Strict)", options = ["Off", "Daily trend", "Trend-day lock", "Daily + trend-day"], group = G7, tooltip = "Daily: no trade against a day that closed past the day before's range · Trend-day: no reversal against an NY trend day")
+beLockR     = input.float(0.1, "Breakeven lock (R)", minval = 0, maxval = 0.5, step = 0.05, group = G7, tooltip = "The breakeven stop sits this far past the entry (never past TP1), so a stop there still banks a little · 0 = at the entry")
+stepTp2     = input.bool(true, "After TP2, stop to TP1", group = G7, tooltip = "Three targets: once TP2 is reached the last third's stop moves up to TP1")
 
 // Alerts: the NEW IDEA alert() fires whenever a plan (or a 2nd plan) is saved; it does not depend on any checkbox
 // (so a stale setting can never silence them).
@@ -1826,16 +1828,16 @@ var array<float>  egA = array.new<float>(198, 0.0)
 var array<string> egN = str.split("All saved|All filtered|Refused · HTF bias|Refused · quality floor|Refused · grade|Refused · HTF FVG / SMT|Refused · late session|Refused · trend day|Refused · session cap|Refused · a plan was live|Refused · window / cooldown|Asia 18–02|London 02–07|Pre-open 07–09:30|NY AM 09:30–11|Midday 11–13:30|NY PM 13:30–16|After 16–18|FVG Retest|IFVG Retest|IFVG Close|Breaker Retest|OTE Retest|VP-led|Long|Short|External sweep|Internal sweep / VP|Grade A+|Grade A|Grade B|Saved · 2nd plan", "|")
 
 // One finished idea (saved or filtered) into the Edge report; returns [decided, base]. Net R: each target banks an equal share at its
-// price, the rest leaves at the stop (−1), at the entry (breakeven, 0) or, for a timed-out idea and a runner handed on (result
+// price, the rest leaves at its stop (−1, or where breakeven / the TP1 lock moved it) or, for a timed-out idea and a runner handed on (result
 // contains xKey), at this close; costs come off. Gate row: from the reason a filtered idea was refused (32 for a plan, 31 for a
 // 2nd plan: why '2nd' matches no reason).
-f_egIdea(bool saved, string why, int cat, string model, string led, int dir, string grade, int state, string result, int hit, array<float> tps, float entry, float R, bool be, string xKey) =>
+f_egIdea(bool saved, string why, int cat, string model, string led, int dir, string grade, int state, string result, int hit, array<float> tps, float entry, float R, float sl, string xKey) =>
     dec = hit >= 1 or state == 4
     // 'base': the chance a driftless walk reaches TP1 before the stop from the booked entry (what these distances win with no edge)
     geo = dec ? R / (R + math.abs(array.get(tps, 0) - entry)) : 0.0
     n = math.max(array.size(tps), 1)
     h = math.min(hit, n)
-    r = (h > 0 ? (array.sum(array.slice(tps, 0, h)) - h * entry) * dir : 0.0) / R / n + (n - h) * ((state == 5 and str.startswith(result, "Stale")) or str.contains(result, xKey) ? (close - entry) * dir / R : be ? 0.0 : -1.0) / n - costPts / R
+    r = (h > 0 ? (array.sum(array.slice(tps, 0, h)) - h * entry) * dir : 0.0) / R / n + (n - h) * ((state == 5 and str.startswith(result, "Stale")) or str.contains(result, xKey) ? (close - entry) * dir / R : (sl - entry) * dir / R) / n - costPts / R
     g = saved ? (why == "" ? 32 : 31) : 10
     // reason prefixes in gate-row order ('a p' = 'a plan is already active' / 'a pending plan is already live'); none is a prefix of another
     pf = str.split("against|quality|grade|no HTF|late|trend|ideas|a p|weaker|same", "|")
@@ -1911,7 +1913,7 @@ f_lifeStep(Life L, bool isPlan) =>
     if L.state == 2 and endState == 0
         if d * adv <= d * L.sl
             endState := L.be ? (L.hit >= 1 ? 4 : 5) : 4
-            result := L.be ? (L.hit >= 1 ? "Breakeven · stopped at entry after TP" + str.tostring(L.hit) : "Breakeven · scratch at entry") : "Setup Invalid · SL hit"
+            result := L.be ? (L.hit >= 1 ? (L.sl == array.get(L.tps, 0) ? "TP1 lock" : "Breakeven") + " · stopped after TP" + str.tostring(L.hit) : "Breakeven · scratch") : "Setup Invalid · SL hit"
         else if L.hit == 0 and bar_index - L.bar > planMaxBars and not (d * fav >= d * array.get(L.tps, 0))
             endState := 5
             result := "Stale · timed out · exit"
@@ -1926,9 +1928,15 @@ f_lifeStep(Life L, bool isPlan) =>
             if L.hit >= n
                 endState := 3
                 result := "TP" + str.tostring(n) + " ✓ · Complete"
-            else if beMode != "Off" and not L.be and (L.hit >= 1 or (beMode == "After 1R or TP1" and d * fav >= d * L.entry + L.R))
-                L.be := true
-                L.sl := L.entry
+            else
+                // breakeven: the stop goes to the entry plus the lock (never past TP1), so a stop there still banks a little
+                if beMode != "Off" and not L.be and (L.hit >= 1 or (beMode == "After 1R or TP1" and d * fav >= d * L.entry + L.R))
+                    L.be := true
+                    L.sl := L.entry + d * math.min(beLockR * L.R, math.abs(array.get(L.tps, 0) - L.entry))
+                // after TP2 (a third target still open) the stop steps up to TP1
+                if stepTp2 and L.hit >= 2 and d * array.get(L.tps, 0) > d * L.sl
+                    L.be := true
+                    L.sl := array.get(L.tps, 0)
     [endState, result, activated]
 
 // the end of a shadow (saved = false) or of the 2nd plan (saved = true: why '2nd' files it under the Edge row 'Saved · 2nd plan',
@@ -1944,7 +1952,7 @@ f_lifeEnd(Life L, bool saved, int state, string result) =>
         if not saved and not na(L.fvg) and (L.model != "FVG Retest" or L.fvg.state != 1)
             L.fvg.shDone := true
         // the rest of a shadow handed over to the next one, of a 2nd-plan runner closed for the next one, or a time-out leaves at this close
-        [dec, geo] = f_egIdea(saved, L.why, L.cat, L.model, L.led, L.dir, L.grade, state, result, L.hit, L.tps, L.entry, L.R, L.be, saved ? "runner closed" : "followed until")
+        [dec, geo] = f_egIdea(saved, L.why, L.cat, L.model, L.led, L.dir, L.grade, state, result, L.hit, L.tps, L.entry, L.R, L.sl, saved ? "runner closed" : "followed until")
         L.nFull += state == 3 ? 1 : 0
         L.nWin += L.hit >= 1 ? 1 : 0
         L.nLoss += L.hit == 0 and state == 4 ? 1 : 0
@@ -1994,9 +2002,9 @@ f_planEnd(int state, string result) =>
     st.ideaCount := math.max(0, st.ideaCount - (unfilled or (isBal and (state != 4 or st.plHit >= 1)) ? 1 : 0))
     if not unfilled
         f_markIdea(state)
-        // net R after costs: the targets bank equal shares; the rest leaves at the stop, at the entry (breakeven) or, for a timed-out
+        // net R after costs: the targets bank equal shares; the rest leaves at the stop (where breakeven / the TP1 lock left it) or, for a timed-out
         // plan and a runner closed for the next idea, at this close
-        [dec, geo] = f_egIdea(true, "", st.plCat, st.plModel, st.plLed, st.plDir, st.plGrade, state, result, st.plHit, st.plTps, st.plEntry, st.plR, st.plBe, "runner closed")
+        [dec, geo] = f_egIdea(true, "", st.plCat, st.plModel, st.plLed, st.plDir, st.plGrade, state, result, st.plHit, st.plTps, st.plEntry, st.plR, st.plSl, "runner closed")
         st.nWin += st.plHit >= 1 ? 1 : 0
         st.nExp += dec ? 0 : 1
         st.nFull += state == 3 ? 1 : 0
@@ -2021,6 +2029,10 @@ f_planEnd(int state, string result) =>
         st.holdExt := st.vpDir == 1 ? loC : hiC
     if (state == 5 or state == 6) and not na(st.plFvg) and result != "Expired · stop swept before entry" and result != "Expired · full fill before entry"
         st.plFvg.used := false
+
+// what a plan's stop is called: 'SL' (where it started), 'BE' (moved to the entry + the lock) or 'TP1 lock' (stepped up after TP2)
+f_slTag(bool be, float sl, array<float> tps) =>
+    not be ? "SL" : array.size(tps) > 0 and sl == array.get(tps, 0) ? "TP1 lock" : "BE"
 
 f_planBe() =>
     if not na(st.lnSl)
@@ -2080,8 +2092,8 @@ if confirmed
     for k = 0 to 2
         Life L = k == 0 ? pl : k == 1 ? sh : p2
         if L.state == 1 or L.state == 2
-            // (beBefore is the plan's for every k: only k = 0 writes st.plBe, so the f_planBe branch below never fires for k = 1 / 2)
-            beBefore = st.plBe
+            // (slBefore is the plan's for every k: only k = 0 writes st.plSl, so the f_planBe branch below never fires for k = 1 / 2)
+            slBefore = st.plSl
             hitBefore = L.hit
             [es, res, act] = f_lifeStep(L, k != 1)
             // (a stale plan was not stepped: its mirror still holds the values it was loaded with)
@@ -2114,7 +2126,7 @@ if confirmed
                     st.oteUsed := L.model == "OTE Retest" or st.oteUsed
             if k == 0 and es != 0
                 f_planEnd(es, res)
-            else if st.plBe and not beBefore
+            else if st.plSl != slBefore
                 f_planBe()
             else if k == 1 and es != 0
                 f_lifeEnd(sh, false, es, res)
@@ -2304,7 +2316,7 @@ f_planLabels() =>
     if usePlanDraw and (st.plState == 1 or st.plState == 2 or (st.plState == 3 and bar_index - st.plEndBar <= resultBars))
         f_edgePush(st.plEntry, (st.plState == 1 ? "PENDING " : "") + st.plGrade + (st.plDir == 1 ? " LONG · " : " SHORT · ") + st.plModel, st.plDir == 1 ? bullCol : bearCol, 1)
         if st.plState != 1
-            f_edgePush(st.plSl, st.plBe ? "BE" : "SL", color.new(chart.fg_color, 15), 1)
+            f_edgePush(st.plSl, f_slTag(st.plBe, st.plSl, st.plTps), color.new(chart.fg_color, 15), 1)
             for [i, tp] in st.plTps
                 f_edgePush(tp, "TP" + str.tostring(i + 1) + (i < st.plHit ? " ✓" : "") + " " + str.tostring(math.abs(tp - st.plEntry) / st.plR, "#.#") + "R", r4Grey, 1)
 
@@ -2842,7 +2854,7 @@ if heavyDraw
         for [i, y] in p2Ys
             cY = i == 0 ? c2 : r4Grey
             array.push(p2Lns, f_dotLine(p2.bar, y, cY))
-            f_edgePush(y, "2nd " + (i == 0 ? p2.grade + " " + p2.model : i == 1 ? (p2.be ? "BE" : "SL") : "TP" + str.tostring(i - 1) + (i - 2 < p2.hit ? " ✓" : "")), cY, 2)
+            f_edgePush(y, "2nd " + (i == 0 ? p2.grade + " " + p2.model : i == 1 ? f_slTag(p2.be, p2.sl, p2.tps) : "TP" + str.tostring(i - 1) + (i - 2 < p2.hit ? " ✓" : "")), cY, 2)
     f_planLabels()
     f_edgeFlush()
 
