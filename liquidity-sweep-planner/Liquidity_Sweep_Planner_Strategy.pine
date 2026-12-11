@@ -245,6 +245,7 @@ btExit      = input.string("Scale out at each target", "Exits", options = ["Scal
 // added after every older input so a saved chart keeps its settings (TradingView matches inputs by their order)
 vpLedOn     = input.bool(false, "VP-led entries (VP Hold / VP Retest)", group = G7, tooltip = "Off: VP levels stay as context, grade points and targets")
 p2On        = input.bool(true, "Second plan (same direction)", group = G7, tooltip = "A setup refused only because a plan is live trades as a 2nd plan, same side only")
+trendIn     = input.string("Off", "Trend filter (Balanced · Strict)", options = ["Off", "Daily trend", "Trend-day lock", "Daily + trend-day"], group = G7, tooltip = "Daily: no trade against a day that closed past the day before's range · Trend-day: no reversal against an NY trend day")
 
 // Alerts: the NEW IDEA alert() fires whenever a plan (or a 2nd plan) is saved; it does not depend on any checkbox
 // (so a stale setting can never silence them).
@@ -277,7 +278,10 @@ needMss       = isPre or isCustom and needMssIn
 sesIdeaCap    = isStrict ? 1 : isBal ? 2 : isWide ? 0 : sesIdeaCapIn
 apExtra       = not isCustom or apExtraIn
 qualityFloor  = isStrict ? "External sweep (VP-led ideas pass)" : isBal ? "External sweep or VP context" : isWide ? "Off" : qualityFloorIn
-htfBias       = isPre ? "Value location (OV / PD)" : isWide ? "Off" : htfBiasIn
+// Trend filter (Balanced · Strict): 'Daily' adds yesterday's close to the value-location bias (Value + Daily), 'Trend-day' blocks reversals on an NY trend day
+trDaily       = isPre and (trendIn == "Daily trend" or trendIn == "Daily + trend-day")
+trDayLock     = isPre and (trendIn == "Trend-day lock" or trendIn == "Daily + trend-day")
+htfBias       = trDaily ? "Value + Daily" : isPre ? "Value location (OV / PD)" : isWide ? "Off" : htfBiasIn
 resweepMode   = isStrict ? "Skip" : isCustom ? resweepModeIn : "Off"
 slBufLegPct   = isPre ? 4.0 : isWide ? 0.0 : slBufLegPctIn
 oneIdeaPerSweep = isStrict or isCustom and oneIdeaPerSweepIn
@@ -287,7 +291,7 @@ replacePending = isPre or isCustom and replacePendingIn
 mssMode       = isPre ? "Either" : isWide ? "10-bar high / low" : mssModeIn
 confirmBars   = isStrict ? 2 : isCustom ? confirmBarsIn : 1
 ceDowngrade   = isPre or isCustom and ceDowngradeIn
-trendLock     = isStrict ? "Block reversals" : isBal ? "Score only" : isWide ? "Off" : trendLockIn
+trendLock     = isStrict or trDayLock ? "Block reversals" : isBal ? "Score only" : isWide ? "Off" : trendLockIn
 coolStop      = isPre or isCustom and coolStopIn
 openQuietMin  = isPre ? 5 : isWide ? 0 : openQuietMinIn
 reviewQuiet   = isPre ? 15 : isWide ? 0 : reviewQuietIn
@@ -2896,11 +2900,13 @@ if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or btPos1 
     // and it is only sent while the position still holds its share (on the entry bar, then until it has filled);
     // the last exit carries no size and takes what is left, so no contract is ever without a stop and a target
     btPart = math.floor(btQty / (nT == 3 ? 3 : 2))
+    // the trade list names how each exit filled: the target at its limit, 'SL' at the stop, 'BE' once the stop sits at the entry
+    slTxt = st.plBe ? "BE" : "SL"
     if btSplit and nT >= 2 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - btPart)
-        strategy.exit("TP1", "LSP", qty = btPart, limit = array.get(st.plTps, 0), stop = slNow)
+        strategy.exit("TP1", "LSP", qty = btPart, limit = array.get(st.plTps, 0), stop = slNow, comment_profit = "TP1", comment_loss = slTxt)
     if btSplit and nT == 3 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - 2 * btPart)
-        strategy.exit("TP2", "LSP", qty = btPart, limit = array.get(st.plTps, 1), stop = slNow)
-    strategy.exit("TP last", "LSP", limit = array.get(st.plTps, btExit == "All at TP1" ? 0 : nT - 1), stop = slNow)
+        strategy.exit("TP2", "LSP", qty = btPart, limit = array.get(st.plTps, 1), stop = slNow, comment_profit = "TP2", comment_loss = slTxt)
+    strategy.exit("TP last", "LSP", limit = array.get(st.plTps, btExit == "All at TP1" ? 0 : nT - 1), stop = slNow, comment_profit = btExit == "All at TP1" ? "TP1" : "TP last", comment_loss = slTxt)
 if confirmed and btPos1 != 0 and (st.plState != 2 or btPlanBar != st.plBar)
     strategy.close("LSP", comment = "plan ended")
 // the 2nd plan: the same rules on its own id, exit ids and bar (a 2nd plan handed over gets a new bar, so the old trade is flattened)
@@ -2912,10 +2918,11 @@ if bt2New
 if confirmed and p2.state == 2 and bt2Bar == p2.bar and (bt2New or btPos2 != 0)
     n2 = array.size(p2.tps)
     b2Part = math.floor(btQty / (n2 == 3 ? 3 : 2))
+    s2Txt = p2.be ? "2nd BE" : "2nd SL"
     if btSplit and n2 >= 2 and b2Part > 0 and (bt2New or btPos2 * p2.dir > btQty - b2Part)
-        strategy.exit("2nd TP1", "LSP2", qty = b2Part, limit = array.get(p2.tps, 0), stop = p2.sl)
+        strategy.exit("2nd TP1", "LSP2", qty = b2Part, limit = array.get(p2.tps, 0), stop = p2.sl, comment_profit = "2nd TP1", comment_loss = s2Txt)
     if btSplit and n2 == 3 and b2Part > 0 and (bt2New or btPos2 * p2.dir > btQty - 2 * b2Part)
-        strategy.exit("2nd TP2", "LSP2", qty = b2Part, limit = array.get(p2.tps, 1), stop = p2.sl)
-    strategy.exit("2nd TP last", "LSP2", limit = array.get(p2.tps, btExit == "All at TP1" ? 0 : n2 - 1), stop = p2.sl)
+        strategy.exit("2nd TP2", "LSP2", qty = b2Part, limit = array.get(p2.tps, 1), stop = p2.sl, comment_profit = "2nd TP2", comment_loss = s2Txt)
+    strategy.exit("2nd TP last", "LSP2", limit = array.get(p2.tps, btExit == "All at TP1" ? 0 : n2 - 1), stop = p2.sl, comment_profit = btExit == "All at TP1" ? "2nd TP1" : "2nd TP last", comment_loss = s2Txt)
 if confirmed and btPos2 != 0 and (p2.state != 2 or bt2Bar != p2.bar)
     strategy.close("LSP2", comment = "2nd plan ended")

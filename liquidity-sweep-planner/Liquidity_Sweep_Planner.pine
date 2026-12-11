@@ -240,6 +240,7 @@ markDays    = input.int(3, "", minval = 1, maxval = 30, inline = "mk2", group = 
 // added after every older input so a saved chart keeps its settings (TradingView matches inputs by their order)
 vpLedOn     = input.bool(false, "VP-led entries (VP Hold / VP Retest)", group = G7, tooltip = "Off: VP levels stay as context, grade points and targets")
 p2On        = input.bool(true, "Second plan (same direction)", group = G7, tooltip = "A setup refused only because a plan is live trades as a 2nd plan, same side only")
+trendIn     = input.string("Off", "Trend filter (Balanced · Strict)", options = ["Off", "Daily trend", "Trend-day lock", "Daily + trend-day"], group = G7, tooltip = "Daily: no trade against a day that closed past the day before's range · Trend-day: no reversal against an NY trend day")
 
 // Alerts: the NEW IDEA alert() fires whenever a plan (or a 2nd plan) is saved; it does not depend on any checkbox
 // (so a stale setting can never silence them).
@@ -272,7 +273,10 @@ needMss       = isPre or isCustom and needMssIn
 sesIdeaCap    = isStrict ? 1 : isBal ? 2 : isWide ? 0 : sesIdeaCapIn
 apExtra       = not isCustom or apExtraIn
 qualityFloor  = isStrict ? "External sweep (VP-led ideas pass)" : isBal ? "External sweep or VP context" : isWide ? "Off" : qualityFloorIn
-htfBias       = isPre ? "Value location (OV / PD)" : isWide ? "Off" : htfBiasIn
+// Trend filter (Balanced · Strict): 'Daily' adds yesterday's close to the value-location bias (Value + Daily), 'Trend-day' blocks reversals on an NY trend day
+trDaily       = isPre and (trendIn == "Daily trend" or trendIn == "Daily + trend-day")
+trDayLock     = isPre and (trendIn == "Trend-day lock" or trendIn == "Daily + trend-day")
+htfBias       = trDaily ? "Value + Daily" : isPre ? "Value location (OV / PD)" : isWide ? "Off" : htfBiasIn
 resweepMode   = isStrict ? "Skip" : isCustom ? resweepModeIn : "Off"
 slBufLegPct   = isPre ? 4.0 : isWide ? 0.0 : slBufLegPctIn
 oneIdeaPerSweep = isStrict or isCustom and oneIdeaPerSweepIn
@@ -282,7 +286,7 @@ replacePending = isPre or isCustom and replacePendingIn
 mssMode       = isPre ? "Either" : isWide ? "10-bar high / low" : mssModeIn
 confirmBars   = isStrict ? 2 : isCustom ? confirmBarsIn : 1
 ceDowngrade   = isPre or isCustom and ceDowngradeIn
-trendLock     = isStrict ? "Block reversals" : isBal ? "Score only" : isWide ? "Off" : trendLockIn
+trendLock     = isStrict or trDayLock ? "Block reversals" : isBal ? "Score only" : isWide ? "Off" : trendLockIn
 coolStop      = isPre or isCustom and coolStopIn
 openQuietMin  = isPre ? 5 : isWide ? 0 : openQuietMinIn
 reviewQuiet   = isPre ? 15 : isWide ? 0 : reviewQuietIn

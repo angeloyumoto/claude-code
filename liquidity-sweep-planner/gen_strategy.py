@@ -1,5 +1,7 @@
 # Builds the Strategy Tester variant from the indicator so both stay in sync.
 # Round 11: the 2nd plan trades as its own entry id "LSP2" (pyramiding 2, close rule ANY, per-id position reads).
+# Round 12: each exit names how it filled in the trade list (comment_profit / comment_loss): the target name at its limit,
+# 'SL' at the stop, 'BE' once the stop sits at the entry (before, a stop fill showed the exit id, e.g. 'TP1' with a loss).
 # The checklist panel, the Edge report table and the alert() messages are left out of the strategy build: they are display only
 # (no order reads them, and the indicator shows them), and without them the build stays under TradingView's compiled-size limit
 # (CE10117: the round-11 strategy build with them counted 103,006 tokens against 100,256).
@@ -76,11 +78,13 @@ if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or btPos1 
     // and it is only sent while the position still holds its share (on the entry bar, then until it has filled);
     // the last exit carries no size and takes what is left, so no contract is ever without a stop and a target
     btPart = math.floor(btQty / (nT == 3 ? 3 : 2))
+    // the trade list names how each exit filled: the target at its limit, 'SL' at the stop, 'BE' once the stop sits at the entry
+    slTxt = st.plBe ? "BE" : "SL"
     if btSplit and nT >= 2 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - btPart)
-        strategy.exit("TP1", "LSP", qty = btPart, limit = array.get(st.plTps, 0), stop = slNow)
+        strategy.exit("TP1", "LSP", qty = btPart, limit = array.get(st.plTps, 0), stop = slNow, comment_profit = "TP1", comment_loss = slTxt)
     if btSplit and nT == 3 and btPart > 0 and (btNew or btPos1 * st.plDir > btQty - 2 * btPart)
-        strategy.exit("TP2", "LSP", qty = btPart, limit = array.get(st.plTps, 1), stop = slNow)
-    strategy.exit("TP last", "LSP", limit = array.get(st.plTps, btExit == "All at TP1" ? 0 : nT - 1), stop = slNow)
+        strategy.exit("TP2", "LSP", qty = btPart, limit = array.get(st.plTps, 1), stop = slNow, comment_profit = "TP2", comment_loss = slTxt)
+    strategy.exit("TP last", "LSP", limit = array.get(st.plTps, btExit == "All at TP1" ? 0 : nT - 1), stop = slNow, comment_profit = btExit == "All at TP1" ? "TP1" : "TP last", comment_loss = slTxt)
 if confirmed and btPos1 != 0 and (st.plState != 2 or btPlanBar != st.plBar)
     strategy.close("LSP", comment = "plan ended")
 // the 2nd plan: the same rules on its own id, exit ids and bar (a 2nd plan handed over gets a new bar, so the old trade is flattened)
@@ -92,11 +96,12 @@ if bt2New
 if confirmed and p2.state == 2 and bt2Bar == p2.bar and (bt2New or btPos2 != 0)
     n2 = array.size(p2.tps)
     b2Part = math.floor(btQty / (n2 == 3 ? 3 : 2))
+    s2Txt = p2.be ? "2nd BE" : "2nd SL"
     if btSplit and n2 >= 2 and b2Part > 0 and (bt2New or btPos2 * p2.dir > btQty - b2Part)
-        strategy.exit("2nd TP1", "LSP2", qty = b2Part, limit = array.get(p2.tps, 0), stop = p2.sl)
+        strategy.exit("2nd TP1", "LSP2", qty = b2Part, limit = array.get(p2.tps, 0), stop = p2.sl, comment_profit = "2nd TP1", comment_loss = s2Txt)
     if btSplit and n2 == 3 and b2Part > 0 and (bt2New or btPos2 * p2.dir > btQty - 2 * b2Part)
-        strategy.exit("2nd TP2", "LSP2", qty = b2Part, limit = array.get(p2.tps, 1), stop = p2.sl)
-    strategy.exit("2nd TP last", "LSP2", limit = array.get(p2.tps, btExit == "All at TP1" ? 0 : n2 - 1), stop = p2.sl)
+        strategy.exit("2nd TP2", "LSP2", qty = b2Part, limit = array.get(p2.tps, 1), stop = p2.sl, comment_profit = "2nd TP2", comment_loss = s2Txt)
+    strategy.exit("2nd TP last", "LSP2", limit = array.get(p2.tps, btExit == "All at TP1" ? 0 : n2 - 1), stop = p2.sl, comment_profit = btExit == "All at TP1" ? "2nd TP1" : "2nd TP last", comment_loss = s2Txt)
 if confirmed and btPos2 != 0 and (p2.state != 2 or bt2Bar != p2.bar)
     strategy.close("LSP2", comment = "2nd plan ended")
 '''
