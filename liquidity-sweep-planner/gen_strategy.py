@@ -8,7 +8,8 @@
 # the plan at that close: 'plan ended'), and with 'After TP2, stop to TP1'
 # (Breakeven on) the stop of what is left steps to TP1 on the first close past TP1 after TP2; such a fill reads 'TP1 lock'.
 # Round 14: each plan is sized so that its stop loses 'Risk per plan (% of balance)' (default 1 %) of the starting capital plus
-# closed profit, in whole contracts (at least one); at 0 the fixed 'Contracts per trade' is used as before. The scale-out shares
+# closed profit, in whole contracts (at least one), measured over the larger of the plan's risk and the distance from the close it
+# fills at to its stop; at 0 the fixed 'Contracts per trade' is used as before. The scale-out shares
 # split that size within one contract of equal parts, and the header charges 0.5 per contract on every order (1 point a round
 # trip at $1 a point, the cost the Edge report deducts by default).
 # The checklist panel, the Edge report table and the alert() messages are left out of the strategy build: they are display only
@@ -67,11 +68,13 @@ out += '''
 // size, and is flattened when it ends; "LSP" reads only its own open size, so an open "LSP2" never changes
 // the plan's orders. An entry waits a bar while the other id still holds a position on the other side (the bar one plan's
 // close order is still unfilled), so the tester never holds a long and a short at once. With the 2nd plan off no "LSP2"
-// order is ever sent and every "LSP" order is the round-10 one.
+// order is ever sent and the "LSP" orders are exactly those of a one-id build.
 // Size: with 'Risk per plan (% of balance)' above 0 (default 1), each plan and each 2nd plan gets the whole number of contracts,
-// at least one, whose loss at its stop (the plan's risk R in points × the point value) is that share of the balance: the starting
-// capital plus closed profit, so it compounds and a running plan's open profit does not count. The size is fixed at the entry;
-// a 2nd plan risks the same again. At 0 every plan gets 'Contracts per trade'.
+// at least one, whose loss at its stop is that share of the balance: the starting capital plus closed profit, so it compounds and
+// a running plan's open profit does not count. The loss is measured over the larger of the plan's risk R and the distance from the
+// close the tester fills at to the stop, × the point value: on a plan entered at its own activation close the two are the same,
+// and a late re-entry or a limit-mode fill that closes past its limit never risks more than the setting. The size is fixed at the
+// entry; a 2nd plan risks the same again. At 0 every plan gets 'Contracts per trade'.
 // (The ⑩ Backtest inputs are declared after the markDays input, and 'Risk per plan' after stepTp2: see there.)
 btSplit = btExit == "Scale out at each target"
 // signed size of the open trades of one entry id (the tester's position_size adds both plans together)
@@ -99,7 +102,7 @@ if btNew
     // the trade list carries what R needs: grade · model · sweep (ext / int) · the plan's risk in points (entry → original stop,
     // so a late entry after the stop moved to breakeven still shows it) · TP1 in R
     btRisk = st.plR
-    btQ1 := f_btSize(btRisk)
+    btQ1 := f_btSize(math.max(btRisk, math.abs(close - st.plSl)))
     strategy.entry("LSP", st.plDir == 1 ? strategy.long : strategy.short, qty = btQ1, comment = st.plGrade + " " + st.plModel + (nz(st.plCat) >= 10 ? " ext " : " int ") + str.tostring(btRisk, "#.##") + "pt TP1 " + str.tostring(math.abs(array.get(st.plTps, 0) - st.plEntry) / btRisk, "#.##") + "R")
 // the exits are sent on the entry bar and again on every bar in the position, so they follow the plan's stop; none while the tester is flat
 if confirmed and st.plState == 2 and btPlanBar == st.plBar and (btNew or btPos1 != 0)
@@ -128,7 +131,7 @@ var int bt2Bar = na
 bt2New = confirmed and p2.state == 2 and btPos2 == 0 and btPos1 * p2.dir >= 0 and (na(bt2Bar) or bt2Bar != p2.bar)
 bt2Bar := bt2New ? p2.bar : bt2Bar
 if bt2New
-    btQ2 := f_btSize(p2.R)
+    btQ2 := f_btSize(math.max(p2.R, math.abs(close - p2.sl)))
     strategy.entry("LSP2", p2.dir == 1 ? strategy.long : strategy.short, qty = btQ2, comment = "2nd " + p2.grade + " " + p2.model + (nz(p2.cat) >= 10 ? " ext " : " int ") + str.tostring(p2.R, "#.##") + "pt TP1 " + str.tostring(math.abs(array.get(p2.tps, 0) - p2.entry) / p2.R, "#.##") + "R")
 if confirmed and p2.state == 2 and bt2Bar == p2.bar and (bt2New or btPos2 != 0)
     n2 = array.size(p2.tps)
