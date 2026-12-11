@@ -3,8 +3,9 @@
 # Round 12: each exit names how it filled in the trade list (comment_profit / comment_loss): the target name at its limit,
 # 'SL' at the stop, 'BE' once the stop sits at the entry (before, a stop fill showed the exit id, e.g. 'TP1' with a loss).
 # Round 13: the plan's own stop management carries over unchanged: after TP1 the breakeven stop sits at the entry + the
-# 'Breakeven lock (R)' (a stop there is a small win, not a 0.00 trade the tester counts as no win), and with 'After TP2, stop
-# to TP1' the last third's stop steps up to TP1; such a fill reads 'TP1 lock'.
+# 'Breakeven lock (R)', cut back to the close of the bar that moves it (usually a small win rather than a 0.00 trade the tester
+# counts as no win; a TP1 bar that closes at or short of the entry leaves it at the entry), and with 'After TP2, stop to TP1'
+# (Breakeven on) the stop of what is left steps to TP1 on the first close past TP1 after TP2; such a fill reads 'TP1 lock'.
 # The checklist panel, the Edge report table and the alert() messages are left out of the strategy build: they are display only
 # (no order reads them, and the indicator shows them), and without them the build stays under TradingView's compiled-size limit
 # (CE10117: the round-11 strategy build with them counted 103,006 tokens against 100,256).
@@ -42,8 +43,8 @@ out = out.replace(md[0] + "\n", md[0] + "\n" + BT_INPUTS + "\n", 1)
 out += '''
 // ───────────────────────────── Backtest orders (strategy build only) ─────────────────────────────
 // Enters at the close of the bar on which a plan becomes ACTIVE (the indicator books its entry at that same
-// close), scales out at the targets with the plan's own stop (the Breakeven setting of the plan moves it to
-// the entry + the lock after TP1, and to TP1 after TP2), and flattens when the plan ends or another plan takes its place (a runner handed
+// close), scales out at the targets with the plan's own stop (the plan's Breakeven setting moves it to the entry + the
+// lock after TP1, and 'After TP2, stop to TP1' moves it to TP1 on a close past TP1 after TP2), and flattens when the plan ends or another plan takes its place (a runner handed
 // over to a setup that is live at once re-enters on the next bar's close). 'All at TP1' exits everything at TP1,
 // so the tester's win rate comes close to the TP1 hit rate the indicator's panel shows (the tester also counts a plan closed
 // at its time-out, and fills on the raw high / low); 'All at the last target' is one exit at the farthest one.
