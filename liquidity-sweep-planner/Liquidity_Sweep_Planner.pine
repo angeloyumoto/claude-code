@@ -241,7 +241,7 @@ markDays    = input.int(3, "", minval = 1, maxval = 30, inline = "mk2", group = 
 vpLedOn     = input.bool(false, "VP-led entries (VP Hold / VP Retest)", group = G7, tooltip = "Off: VP levels stay as context, grade points and targets")
 p2On        = input.bool(true, "Second plan (same direction)", group = G7, tooltip = "A setup refused only because a plan is live trades as a 2nd plan, same side only")
 trendIn     = input.string("Off", "Trend filter (Balanced · Strict)", options = ["Off", "Daily trend", "Trend-day lock", "Daily + trend-day"], group = G7, tooltip = "Daily: no trade against a day that closed past the day before's range · Trend-day: no reversal against an NY trend day")
-beLockR     = input.float(0.1, "Breakeven lock (R)", minval = 0, maxval = 0.5, step = 0.05, group = G7, tooltip = "The breakeven stop sits this far past the entry, but no further than TP1 or the close of the bar that moves it, and never on the losing side of the entry · 0 = at the entry")
+beLockR     = input.float(0.1, "Breakeven lock (R)", minval = 0, maxval = 0.5, step = 0.05, group = G7, tooltip = "The breakeven stop sits this far past the entry, but no further than TP1 or the close of the bar that moves it; if that bar closed back through the entry, the plan ends at that close · 0 = at the entry")
 stepTp2     = input.bool(true, "After TP2, stop to TP1", group = G7, tooltip = "Three targets, Breakeven on: after TP2, the first close past TP1 (the TP2 bar's own close counts) moves the stop of what is left to TP1")
 
 // Alerts: the NEW IDEA alert() fires whenever a plan (or a 2nd plan) is saved; it does not depend on any checkbox
@@ -1930,10 +1930,15 @@ f_lifeStep(Life L, bool isPlan) =>
                 result := "TP" + str.tostring(n) + " ✓ · Complete"
             else
                 // breakeven: the stop goes to the entry plus the lock, cut back to TP1 and to this close, but never to the losing side of
-                // the entry (a close short of the entry leaves it at the entry)
+                // the entry. A bar that closed back through the entry leaves no place for a resting stop: the rest leaves at this close,
+                // where the strategy build's stop order fills too
                 if beMode != "Off" and not L.be and (L.hit >= 1 or (beMode == "After 1R or TP1" and d * fav >= d * L.entry + L.R))
                     L.be := true
                     L.sl := L.entry + d * math.max(0, math.min(beLockR * L.R, math.abs(array.get(L.tps, 0) - L.entry), d * (close - L.entry)))
+                    if d * close < d * L.entry
+                        L.sl := close
+                        endState := L.hit >= 1 ? 4 : 5
+                        result := "Breakeven · exit at close" + (L.hit >= 1 ? " after TP" + str.tostring(L.hit) : "")
                 // after TP2 (a third target still open) the breakeven stop steps to TP1, on a bar that closes past TP1
                 if stepTp2 and L.be and L.hit >= 2 and d * close > d * array.get(L.tps, 0) and d * array.get(L.tps, 0) > d * L.sl
                     L.sl := array.get(L.tps, 0)
@@ -3026,23 +3031,18 @@ if barstate.islast
 // one alert() stream for the whole plan: NEW IDEA (armed) · ENTRY (filled at this close) · TPn ✓ · SL → BE / TP1 lock (the stop
 // moved on a bar with no new target) · CLOSED. The 2nd plan's messages
 // start '2nd PLAN · '; on a bar where both plans have one, the 2nd plan's rides in the same alert() call after ' ‖ '
-// a live plan's stop that this bar already closed through (moved to the entry on a TP1 or 1R bar that closed back past it) cannot
-// rest as an order: the message says so (the Strategy Tester exits at that close)
-f_pastTxt(int d, float sl) =>
-    d * close < d * sl ? " (past the close: exit at market)" : ""
-
 p2Msg = ""
 if p2New or p2Go or p2Ev != ""
     [t2, t2Shown] = f_trig(p2.dir, p2.entry, p2.zTop, p2.zBot)
     tp2Txt = ""
     for [i, tp] in p2.tps
         tp2Txt += " · TP" + str.tostring(i + 1) + " " + f_price(tp)
-    p2Msg := "2nd PLAN · " + (p2New ? (p2Ev != "" ? "PREVIOUS 2nd PLAN CLOSED · " : "") + "NEW IDEA" : p2Go ? "ENTRY" : p2Ev) + " · LSP " + (p2.dir == 1 ? "Bull · LONG" : "Bear · SHORT") + " · Grade " + p2.grade + " · " + p2.family + " · " + p2.model + " · " + syminfo.ticker + " " + chartTfLabel + " · Entry " + (p2.state == 1 and confirmFill ? (p2.touched ? "on " : "after a zone tap, on ") + f_closesTxt(confirmBars, p2.dir, t2Shown) : f_price(p2.entry)) + " · SL " + f_price(p2.sl) + (p2.state == 2 ? f_pastTxt(p2.dir, p2.sl) : "") + tp2Txt + " · " + (p2.state == 2 ? "ACTIVE" : p2.state == 1 ? "Pending" : p2.res)
+    p2Msg := "2nd PLAN · " + (p2New ? (p2Ev != "" ? "PREVIOUS 2nd PLAN CLOSED · " : "") + "NEW IDEA" : p2Go ? "ENTRY" : p2Ev) + " · LSP " + (p2.dir == 1 ? "Bull · LONG" : "Bear · SHORT") + " · Grade " + p2.grade + " · " + p2.family + " · " + p2.model + " · " + syminfo.ticker + " " + chartTfLabel + " · Entry " + (p2.state == 1 and confirmFill ? (p2.touched ? "on " : "after a zone tap, on ") + f_closesTxt(confirmBars, p2.dir, t2Shown) : f_price(p2.entry)) + " · SL " + f_price(p2.sl) + tp2Txt + " · " + (p2.state == 2 ? "ACTIVE" : p2.state == 1 ? "Pending" : p2.res)
 if newPlan or planGo or planEv != ""
     tpTxt = ""
     for [i, tp] in st.plTps
         tpTxt := tpTxt + " · TP" + str.tostring(i + 1) + " " + f_price(tp)
-    alert((newPlan ? (planEv != "" ? "PREVIOUS PLAN CLOSED · " : "") + "NEW IDEA" : planGo ? "ENTRY" : planEv) + " · LSP " + (st.plDir == 1 ? "Bull · LONG" : "Bear · SHORT") + " · Grade " + st.plGrade + " · " + st.plFamily + " · " + st.plModel + " (" + st.plLed + ") · " + syminfo.ticker + " " + chartTfLabel + " · Entry " + (r6Pend and confirmFill ? (st.plTouched ? "on " : "after a zone tap, on ") + f_closesTxt(confirmBars, st.plDir, trigShown) : f_price(st.plEntry)) + " · SL " + f_price(st.plSl) + (r6Act ? f_pastTxt(st.plDir, st.plSl) : "") + tpTxt + " · " + (r6Act ? "ACTIVE" : r6Pend ? "Pending" : st.lastResult) + (p2Msg == "" ? "" : " ‖ " + p2Msg), alert.freq_once_per_bar_close)
+    alert((newPlan ? (planEv != "" ? "PREVIOUS PLAN CLOSED · " : "") + "NEW IDEA" : planGo ? "ENTRY" : planEv) + " · LSP " + (st.plDir == 1 ? "Bull · LONG" : "Bear · SHORT") + " · Grade " + st.plGrade + " · " + st.plFamily + " · " + st.plModel + " (" + st.plLed + ") · " + syminfo.ticker + " " + chartTfLabel + " · Entry " + (r6Pend and confirmFill ? (st.plTouched ? "on " : "after a zone tap, on ") + f_closesTxt(confirmBars, st.plDir, trigShown) : f_price(st.plEntry)) + " · SL " + f_price(st.plSl) + tpTxt + " · " + (r6Act ? "ACTIVE" : r6Pend ? "Pending" : st.lastResult) + (p2Msg == "" ? "" : " ‖ " + p2Msg), alert.freq_once_per_bar_close)
 else if p2Msg != ""
     alert(p2Msg, alert.freq_once_per_bar_close)
 

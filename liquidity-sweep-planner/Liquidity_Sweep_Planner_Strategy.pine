@@ -246,7 +246,7 @@ btExit      = input.string("Scale out at each target", "Exits", options = ["Scal
 vpLedOn     = input.bool(false, "VP-led entries (VP Hold / VP Retest)", group = G7, tooltip = "Off: VP levels stay as context, grade points and targets")
 p2On        = input.bool(true, "Second plan (same direction)", group = G7, tooltip = "A setup refused only because a plan is live trades as a 2nd plan, same side only")
 trendIn     = input.string("Off", "Trend filter (Balanced · Strict)", options = ["Off", "Daily trend", "Trend-day lock", "Daily + trend-day"], group = G7, tooltip = "Daily: no trade against a day that closed past the day before's range · Trend-day: no reversal against an NY trend day")
-beLockR     = input.float(0.1, "Breakeven lock (R)", minval = 0, maxval = 0.5, step = 0.05, group = G7, tooltip = "The breakeven stop sits this far past the entry, but no further than TP1 or the close of the bar that moves it, and never on the losing side of the entry · 0 = at the entry")
+beLockR     = input.float(0.1, "Breakeven lock (R)", minval = 0, maxval = 0.5, step = 0.05, group = G7, tooltip = "The breakeven stop sits this far past the entry, but no further than TP1 or the close of the bar that moves it; if that bar closed back through the entry, the plan ends at that close · 0 = at the entry")
 stepTp2     = input.bool(true, "After TP2, stop to TP1", group = G7, tooltip = "Three targets, Breakeven on: after TP2, the first close past TP1 (the TP2 bar's own close counts) moves the stop of what is left to TP1")
 
 // Alerts: the NEW IDEA alert() fires whenever a plan (or a 2nd plan) is saved; it does not depend on any checkbox
@@ -1935,10 +1935,15 @@ f_lifeStep(Life L, bool isPlan) =>
                 result := "TP" + str.tostring(n) + " ✓ · Complete"
             else
                 // breakeven: the stop goes to the entry plus the lock, cut back to TP1 and to this close, but never to the losing side of
-                // the entry (a close short of the entry leaves it at the entry)
+                // the entry. A bar that closed back through the entry leaves no place for a resting stop: the rest leaves at this close,
+                // where the strategy build's stop order fills too
                 if beMode != "Off" and not L.be and (L.hit >= 1 or (beMode == "After 1R or TP1" and d * fav >= d * L.entry + L.R))
                     L.be := true
                     L.sl := L.entry + d * math.max(0, math.min(beLockR * L.R, math.abs(array.get(L.tps, 0) - L.entry), d * (close - L.entry)))
+                    if d * close < d * L.entry
+                        L.sl := close
+                        endState := L.hit >= 1 ? 4 : 5
+                        result := "Breakeven · exit at close" + (L.hit >= 1 ? " after TP" + str.tostring(L.hit) : "")
                 // after TP2 (a third target still open) the breakeven stop steps to TP1, on a bar that closes past TP1
                 if stepTp2 and L.be and L.hit >= 2 and d * close > d * array.get(L.tps, 0) and d * array.get(L.tps, 0) > d * L.sl
                     L.sl := array.get(L.tps, 0)

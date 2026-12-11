@@ -4,7 +4,8 @@
 # 'SL' at the stop, 'BE' once the stop sits at the entry (before, a stop fill showed the exit id, e.g. 'TP1' with a loss).
 # Round 13: the plan's own stop management carries over unchanged: after TP1 the breakeven stop sits at the entry + the
 # 'Breakeven lock (R)', cut back to the close of the bar that moves it (usually a small win rather than a 0.00 trade the tester
-# counts as no win; a TP1 bar that closes at or short of the entry leaves it at the entry), and with 'After TP2, stop to TP1'
+# counts as no win; a TP1 bar that closes at the entry leaves it at the entry, and one that closes back through the entry ends
+# the plan at that close: 'plan ended'), and with 'After TP2, stop to TP1'
 # (Breakeven on) the stop of what is left steps to TP1 on the first close past TP1 after TP2; such a fill reads 'TP1 lock'.
 # The checklist panel, the Edge report table and the alert() messages are left out of the strategy build: they are display only
 # (no order reads them, and the indicator shows them), and without them the build stays under TradingView's compiled-size limit
