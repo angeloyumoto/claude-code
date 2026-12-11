@@ -246,8 +246,8 @@ btExit      = input.string("Scale out at each target", "Exits", options = ["Scal
 vpLedOn     = input.bool(false, "VP-led entries (VP Hold / VP Retest)", group = G7, tooltip = "Off: VP levels stay as context, grade points and targets")
 p2On        = input.bool(true, "Second plan (same direction)", group = G7, tooltip = "A setup refused only because a plan is live trades as a 2nd plan, same side only")
 trendIn     = input.string("Off", "Trend filter (Balanced · Strict)", options = ["Off", "Daily trend", "Trend-day lock", "Daily + trend-day"], group = G7, tooltip = "Daily: no trade against a day that closed past the day before's range · Trend-day: no reversal against an NY trend day")
-beLockR     = input.float(0.1, "Breakeven lock (R)", minval = 0, maxval = 0.5, step = 0.05, group = G7, tooltip = "The breakeven stop sits this far past the entry (never past TP1), so a stop there still banks a little · 0 = at the entry")
-stepTp2     = input.bool(true, "After TP2, stop to TP1", group = G7, tooltip = "Three targets: once TP2 is reached the last third's stop moves up to TP1")
+beLockR     = input.float(0.1, "Breakeven lock (R)", minval = 0, maxval = 0.5, step = 0.05, group = G7, tooltip = "The breakeven stop sits this far past the entry (never past TP1 or the close of the bar that moves it), so a stop there still banks a little · 0 = at the entry")
+stepTp2     = input.bool(true, "After TP2, stop to TP1", group = G7, tooltip = "Three targets, Breakeven on: once TP2 is reached and a bar closes past TP1, the stop of what is left moves up to TP1")
 
 // Alerts: the NEW IDEA alert() fires whenever a plan (or a 2nd plan) is saved; it does not depend on any checkbox
 // (so a stale setting can never silence them).
@@ -1766,7 +1766,7 @@ f_pickTargets(int d, float entry, float R, array<float> pri, array<float> poolA,
     array.sort(tps, d == 1 ? order.ascending : order.descending)
     if array.size(tps) > 0 and math.abs(array.last(tps) - entry) < minLastR * R
         array.clear(tps)
-    // no level within 1.5 R: TP1 is a 1 R partial (the stop goes to the entry there), the levels follow as TP2 / TP3
+    // no level within 1.5 R: TP1 is a 1 R partial (the stop goes to breakeven there), the levels follow as TP2 / TP3
     p1R = entry + d * R
     if array.size(tps) > 0 and math.abs(array.get(tps, 0) - entry) > 1.5 * R and minTp1R <= 1 and d * (p1R - close) > 0
         if array.size(tps) > 2
@@ -1934,13 +1934,12 @@ f_lifeStep(Life L, bool isPlan) =>
                 endState := 3
                 result := "TP" + str.tostring(n) + " ✓ · Complete"
             else
-                // breakeven: the stop goes to the entry plus the lock (never past TP1), so a stop there still banks a little
+                // breakeven: the stop goes to the entry plus the lock (never past TP1 or this close), so a stop there still banks a little
                 if beMode != "Off" and not L.be and (L.hit >= 1 or (beMode == "After 1R or TP1" and d * fav >= d * L.entry + L.R))
                     L.be := true
-                    L.sl := L.entry + d * math.min(beLockR * L.R, math.abs(array.get(L.tps, 0) - L.entry))
-                // after TP2 (a third target still open) the stop steps up to TP1
-                if stepTp2 and L.hit >= 2 and d * array.get(L.tps, 0) > d * L.sl
-                    L.be := true
+                    L.sl := L.entry + d * math.max(0, math.min(beLockR * L.R, math.abs(array.get(L.tps, 0) - L.entry), d * (close - L.entry)))
+                // after TP2 (a third target still open) the breakeven stop steps up to TP1, on a bar that closes past TP1
+                if stepTp2 and L.be and L.hit >= 2 and d * close > d * array.get(L.tps, 0) and d * array.get(L.tps, 0) > d * L.sl
                     L.sl := array.get(L.tps, 0)
     [endState, result, activated]
 
@@ -2097,7 +2096,7 @@ if confirmed
     for k = 0 to 2
         Life L = k == 0 ? pl : k == 1 ? sh : p2
         if L.state == 1 or L.state == 2
-            // (slBefore is the plan's for every k: only k = 0 writes st.plSl, so the f_planBe branch below never fires for k = 1 / 2)
+            // (slBefore is the plan's stop: only k = 0 writes st.plSl, and it is na until the first plan, so the redraw is k = 0's only)
             slBefore = st.plSl
             hitBefore = L.hit
             [es, res, act] = f_lifeStep(L, k != 1)
@@ -2131,7 +2130,7 @@ if confirmed
                     st.oteUsed := L.model == "OTE Retest" or st.oteUsed
             if k == 0 and es != 0
                 f_planEnd(es, res)
-            else if st.plSl != slBefore
+            else if k == 0 and st.plSl != slBefore
                 f_planBe()
             else if k == 1 and es != 0
                 f_lifeEnd(sh, false, es, res)
@@ -2363,11 +2362,11 @@ windowOK = (tradeWindow == "Any" or (tradeWindow == "Killzones" ? inKzAm or inKz
 cooled = coolStop and dirNow == nz(st.coolDir) and ((st.swDir == dirNow and st.swBar == nz(st.coolSwBar, -1)) or (st.vpDir == dirNow and st.vpBar == nz(st.coolVpBar, -1) and not (st.swDir == dirNow and st.reactOK and (not needMss or st.mssOK))))
 newPlan = false
 // the 2nd plan gives way to a plan on the other side as the plan does (replace pending on): a pending one is cancelled, a free
-// runner (TP1 banked, stop at the entry) is closed as the win it is; an active one holds the other side until it ends
+// runner (TP1 banked, stop at breakeven) is closed as the win it is; an active one holds the other side until it ends
 p2Run   = replacePending and p2.state == 2 and p2.hit >= 1 and p2.be
 p2Yield = replacePending and p2.state == 1 or p2Run
 slotWhy = p2.state != 0 and dirNow == -p2.dir and not p2Yield ? "a plan is already live on the other side" : not windowOK ? (quietNow ? "quiet period (open / review / close / halt)" : "outside the trading window") : cooled ? "cooldown after a stop-out" : ""
-// a plan with TP1 banked and its stop at the entry is a free runner: it gives the slot to the next idea and is closed there as the win it is
+// a plan with TP1 banked and its stop at breakeven (or the TP1 lock) is a free runner: it gives the slot to the next idea and is closed there as the win it is
 runner = replacePending and st.plState == 2 and st.plHit >= 1 and st.plBe
 // a plan may be saved on this bar (save slot; against a live 2nd plan's side only when it gives way); otherwise a complete
 // candidate can still become the 2nd plan or be followed as a shadow idea
