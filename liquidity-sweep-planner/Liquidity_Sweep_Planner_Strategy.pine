@@ -1936,7 +1936,7 @@ f_lifeStep(Life L, bool isPlan) =>
             else
                 // breakeven: the stop goes to the entry plus the lock, cut back to TP1 and to this close, but never to the losing side of
                 // the entry. A bar that closed back through the entry leaves no place for a resting stop: the rest leaves at this close,
-                // where the strategy build's stop order fills too
+                // where the strategy build flattens it too ('plan ended')
                 if beMode != "Off" and not L.be and (L.hit >= 1 or (beMode == "After 1R or TP1" and d * fav >= d * L.entry + L.R))
                     L.be := true
                     L.sl := L.entry + d * math.max(0, math.min(beLockR * L.R, math.abs(array.get(L.tps, 0) - L.entry), d * (close - L.entry)))
